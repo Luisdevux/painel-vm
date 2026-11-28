@@ -21,6 +21,7 @@ export const ALLOWED_BINARIES: Readonly<Record<string, AllowedBinaryRule>> = {
   'apt-cache': { allowSudo: false },
   ufw: { allowSudo: true },
   crictl: { allowSudo: true },
+  kubectl: { allowSudo: false },
   tar: { allowSudo: false },
   last: { allowSudo: false },
   ping: { allowSudo: false },

@@ -12,6 +12,9 @@ import { AuditService } from './application/audit/audit.service.js';
 import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
 import { SudoPinService } from './application/auth/sudo-pin.service.js';
 import { MetricsCollector } from './application/metrics/metrics.collector.js';
+import { CloudflareMonitorService } from './application/monitoring/cloudflare.service.js';
+import { DiskService } from './application/monitoring/disk.service.js';
+import { HealthCheckService } from './application/monitoring/health-check.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
 import { SystemStatusService } from './application/system/system-status.service.js';
 import type { AppEnv } from './config/env.js';
@@ -27,6 +30,7 @@ import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
 import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
+import { registerMonitoringRoutes } from './presentation/routes/monitoring.routes.js';
 import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js';
 import { registerSystemRoutes } from './presentation/routes/system.routes.js';
 
@@ -34,6 +38,7 @@ export interface AppContext {
   app: FastifyInstance;
   mongo: MongoManager;
   metricsCollector: MetricsCollector;
+  healthCheckService: HealthCheckService;
   sudoPin: SudoPinService;
 }
 
@@ -102,6 +107,9 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     env.METRICS_COLLECT_INTERVAL_MS,
     env.METRICS_FLUSH_INTERVAL_MS,
   );
+  const diskService = new DiskService(runner, env.APLICACOES_ROOT);
+  const cloudflareMonitor = new CloudflareMonitorService(runner);
+  const healthCheckService = new HealthCheckService(mongo);
   const snippets = new SnippetsService(mongo);
 
   // Rota pública de liveness
@@ -118,6 +126,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerAuthRoutes(protectedApp, { env, sudoPin, audit });
     await registerSystemRoutes(protectedApp, systemStatus);
     await registerMetricsRoutes(protectedApp, metricsCollector);
+    await registerMonitoringRoutes(protectedApp, {
+      disk: diskService,
+      cloudflare: cloudflareMonitor,
+      healthChecks: healthCheckService,
+      audit,
+    });
     await registerAuditRoutes(protectedApp, audit);
     await registerSnippetsRoutes(protectedApp, snippets, audit);
   });
@@ -140,5 +154,5 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
   }
 
-  return { app, mongo, metricsCollector, sudoPin };
+  return { app, mongo, metricsCollector, healthCheckService, sudoPin };
 }

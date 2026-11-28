@@ -28,6 +28,7 @@ describe('API Integration (Fase 1)', () => {
 
   afterEach(async () => {
     ctx.metricsCollector.stop();
+    ctx.healthCheckService.stop();
     await ctx.app.close();
     await ctx.mongo.disconnect();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -109,5 +110,51 @@ describe('API Integration (Fase 1)', () => {
     const auditRes = await ctx.app.inject({ method: 'GET', url: '/api/audit?limit=10' });
     expect(auditRes.statusCode).toBe(200);
     expect(auditRes.json().source).toBe('memory');
+  });
+
+  it('exige modo elevado (PIN) para limpeza de disco e libera após unlock', async () => {
+    const blocked = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/disk/cleanup',
+      payload: { target: 'images' },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    const allowed = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/disk/cleanup',
+      headers: { cookie: cookiePair },
+      payload: { target: 'images' },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toMatchObject({ ok: true });
+  });
+
+  it('expõe endpoints de monitoramento (disk, cloudflare, health-checks)', async () => {
+    const diskRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/disk' });
+    expect(diskRes.statusCode).toBe(200);
+    expect(diskRes.json()).toHaveProperty('mounts');
+
+    const cfRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/cloudflare' });
+    expect(cfRes.statusCode).toBe(200);
+    expect(cfRes.json()).toHaveProperty('mode');
+
+    const hcRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/health-checks' });
+    expect(hcRes.statusCode).toBe(200);
+    expect(Array.isArray(hcRes.json().targets)).toBe(true);
   });
 });

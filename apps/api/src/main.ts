@@ -3,15 +3,17 @@ import { loadEnv } from './config/env.js';
 
 async function main() {
   const env = loadEnv();
-  const { app, mongo, metricsCollector } = await buildApp(env);
+  const { app, mongo, metricsCollector, healthCheckService } = await buildApp(env);
 
   // Conexão não-bloqueante com MongoDB Atlas (graceful degradation)
   await mongo.connect();
   await metricsCollector.start();
+  await healthCheckService.start();
 
   const shutdown = async (signal: string) => {
     app.log.info({ signal }, 'Encerrando VM Control v2...');
     metricsCollector.stop();
+    healthCheckService.stop();
     await app.close();
     await mongo.disconnect();
     process.exit(0);

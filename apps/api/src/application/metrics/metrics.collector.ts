@@ -10,6 +10,18 @@ import type { ProcReader } from '../../infrastructure/os/proc-reader.js';
 
 const MAX_RING_POINTS = 360;
 
+function downsampleEvenly<T>(items: T[], maxPoints: number): T[] {
+  if (items.length <= maxPoints) return items;
+  const result: T[] = [];
+  const step = (items.length - 1) / (maxPoints - 1);
+  for (let i = 0; i < maxPoints; i++) {
+    const idx = Math.round(i * step);
+    const item = items[idx];
+    if (item !== undefined) result.push(item);
+  }
+  return result;
+}
+
 const RANGE_MS: Record<MetricsRange, number> = {
   '15m': 15 * 60 * 1000,
   '1h': 60 * 60 * 1000,
@@ -74,29 +86,36 @@ export class MetricsCollector {
 
   async getHistory(range: MetricsRange): Promise<MetricsHistoryResponse> {
     const sinceMs = Date.now() - RANGE_MS[range];
+    const memoryPoints = this.ring.filter((p) => Date.parse(p.ts) >= sinceMs);
 
-    if (range !== '15m' && this.mongo.isConnected()) {
+    if (this.mongo.isConnected()) {
       try {
         const docs = await HostMetricModel.find({
           ts: { $gte: new Date(sinceMs) },
         })
           .sort({ ts: 1 })
-          .limit(1500)
+          .limit(3000)
           .lean();
 
         if (docs.length > 0) {
+          const mongoPoints: HostMetricSnapshot[] = docs.map((d) => ({
+            ts: d.ts.toISOString(),
+            cpu: d.cpu,
+            memory: d.memory,
+            load: d.load,
+            disk: d.disk,
+            network: d.network,
+            keepalive: d.keepalive,
+          }));
+
+          const lastMongoTs = Date.parse(mongoPoints[mongoPoints.length - 1]!.ts);
+          const newerMemory = memoryPoints.filter((p) => Date.parse(p.ts) > lastMongoTs);
+          const merged = [...mongoPoints, ...newerMemory];
+
           return {
             range,
             source: 'mongodb',
-            points: docs.map((d) => ({
-              ts: d.ts.toISOString(),
-              cpu: d.cpu,
-              memory: d.memory,
-              load: d.load,
-              disk: d.disk,
-              network: d.network,
-              keepalive: d.keepalive,
-            })),
+            points: downsampleEvenly(merged, 180),
           };
         }
       } catch {
@@ -104,11 +123,10 @@ export class MetricsCollector {
       }
     }
 
-    const points = this.ring.filter((p) => Date.parse(p.ts) >= sinceMs);
     return {
       range,
       source: 'memory',
-      points,
+      points: downsampleEvenly(memoryPoints, 180),
     };
   }
 
