@@ -1,0 +1,104 @@
+import { z } from 'zod';
+
+export const DiskMountSchema = z.object({
+  filesystem: z.string(),
+  mount: z.string(),
+  totalBytes: z.number().nonnegative(),
+  usedBytes: z.number().nonnegative(),
+  availableBytes: z.number().nonnegative(),
+  usedPercent: z.number(),
+});
+
+export const DiskDirectoryUsageSchema = z.object({
+  label: z.string(),
+  path: z.string(),
+  bytes: z.number().nonnegative(),
+});
+
+export const ContainerImageItemSchema = z.object({
+  repo: z.string(),
+  tag: z.string(),
+  id: z.string(),
+  sizeBytes: z.number().nonnegative(),
+  dangling: z.boolean(),
+});
+
+export const DiskOverviewSchema = z.object({
+  mounts: z.array(DiskMountSchema),
+  directories: z.array(DiskDirectoryUsageSchema),
+  images: z.array(ContainerImageItemSchema),
+  danglingBytes: z.number().nonnegative(),
+  aptCacheBytes: z.number().nonnegative(),
+  reclaimableBytes: z.number().nonnegative(),
+  collectedAt: z.string().datetime(),
+});
+
+export const DiskCleanupTargetSchema = z.enum(['images', 'apt', 'all']);
+
+export const DiskCleanupBodySchema = z.object({
+  target: DiskCleanupTargetSchema,
+});
+
+export const DiskCleanupResultSchema = z.object({
+  ok: z.boolean(),
+  imagesRemoved: z.number().int().nonnegative(),
+  aptCleaned: z.boolean(),
+  messages: z.array(z.string()),
+});
+
+export const CloudflareTunnelModeSchema = z.enum(['k3s', 'systemd', 'unavailable']);
+
+export const CloudflareTunnelStatusSchema = z.object({
+  mode: CloudflareTunnelModeSchema,
+  healthy: z.boolean(),
+  podName: z.string().nullable(),
+  version: z.string().nullable(),
+  latestVersionHint: z.string().nullable(),
+  activeConnections: z.number().int().nonnegative(),
+  edgeLocations: z.array(z.string()),
+  recentLogs: z.array(z.string()),
+  error: z.string().nullable(),
+  checkedAt: z.string().datetime(),
+});
+
+export const HealthCheckSampleSchema = z.object({
+  ts: z.string().datetime(),
+  ok: z.boolean(),
+  statusCode: z.number().int().nullable(),
+  latencyMs: z.number().nonnegative(),
+  error: z.string().nullable(),
+});
+
+export const HealthCheckTargetViewSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  url: z.string().url(),
+  enabled: z.boolean(),
+  latest: HealthCheckSampleSchema.nullable(),
+  uptime24hPercent: z.number().nullable(),
+  history: z.array(HealthCheckSampleSchema),
+});
+
+export const HealthCheckListResponseSchema = z.object({
+  source: z.enum(['mongodb', 'memory']),
+  targets: z.array(HealthCheckTargetViewSchema),
+});
+
+export const CreateHealthCheckBodySchema = z.object({
+  name: z.string().trim().min(1, 'Nome obrigatório').max(80),
+  url: z.string().trim().url('URL inválida'),
+  enabled: z.boolean().default(true),
+});
+
+export type DiskMount = z.infer<typeof DiskMountSchema>;
+export type DiskDirectoryUsage = z.infer<typeof DiskDirectoryUsageSchema>;
+export type ContainerImageItem = z.infer<typeof ContainerImageItemSchema>;
+export type DiskOverview = z.infer<typeof DiskOverviewSchema>;
+export type DiskCleanupTarget = z.infer<typeof DiskCleanupTargetSchema>;
+export type DiskCleanupBody = z.infer<typeof DiskCleanupBodySchema>;
+export type DiskCleanupResult = z.infer<typeof DiskCleanupResultSchema>;
+export type CloudflareTunnelStatus = z.infer<typeof CloudflareTunnelStatusSchema>;
+export type HealthCheckSample = z.infer<typeof HealthCheckSampleSchema>;
+export type HealthCheckTargetView = z.infer<typeof HealthCheckTargetViewSchema>;
+export type HealthCheckListResponse = z.infer<typeof HealthCheckListResponseSchema>;
+export type CreateHealthCheckBody = z.infer<typeof CreateHealthCheckBodySchema>;
