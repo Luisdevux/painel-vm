@@ -1,0 +1,98 @@
+import type {
+  ErrorCode,
+  FileChmodBody,
+  FileDeleteBody,
+  FileExtractBody,
+  FileListResponse,
+  FileMkdirBody,
+  FileReadResponse,
+  FileRenameBody,
+  FileSearchResponse,
+  FileWriteBody,
+} from '@vmcontrol/shared';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
+
+export function uploadMultipartWithProgress<T>(
+  url: string,
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        onProgress(Math.round((ev.loaded / ev.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      let data: unknown = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as T);
+        return;
+      }
+
+      const payload = (data ?? {}) as { code?: ErrorCode; message?: string };
+      reject(
+        new ApiClientError(
+          xhr.status,
+          payload.code ?? 'INTERNAL_ERROR',
+          payload.message ?? `Falha no upload (HTTP ${xhr.status}).`,
+        ),
+      );
+    };
+
+    xhr.onerror = () => reject(new ApiClientError(0, 'NETWORK_ERROR', 'Erro de rede durante o upload.'));
+
+    const form = new FormData();
+    form.append('file', file, file.name);
+    xhr.send(form);
+  });
+}
+
+export const filesApi = {
+  list: (dirPath: string, rootMode: boolean) =>
+    apiClient.get<FileListResponse>(
+      `/api/files/list?path=${encodeURIComponent(dirPath)}&rootMode=${rootMode ? 'true' : 'false'}`,
+    ),
+  read: (filePath: string, rootMode: boolean) =>
+    apiClient.get<FileReadResponse>(
+      `/api/files/read?path=${encodeURIComponent(filePath)}&rootMode=${rootMode ? 'true' : 'false'}`,
+    ),
+  search: (dirPath: string, q: string, rootMode: boolean) =>
+    apiClient.get<FileSearchResponse>(
+      `/api/files/search?path=${encodeURIComponent(dirPath)}&q=${encodeURIComponent(q)}&rootMode=${rootMode ? 'true' : 'false'}`,
+    ),
+  write: (body: FileWriteBody) =>
+    apiClient.post<{ path: string; sizeBytes: number }>('/api/files/write', body),
+  mkdir: (body: FileMkdirBody) => apiClient.post<{ path: string }>('/api/files/mkdir', body),
+  rename: (body: FileRenameBody) =>
+    apiClient.post<{ fromPath: string; toPath: string }>('/api/files/rename', body),
+  delete: (body: FileDeleteBody) => apiClient.post<{ ok: boolean }>('/api/files/delete', body),
+  chmod: (body: FileChmodBody) =>
+    apiClient.post<{ path: string; modeOctal: string }>('/api/files/chmod', body),
+  extract: (body: FileExtractBody) =>
+    apiClient.post<{ extractedTo: string; entriesCount: number }>('/api/files/extract', body),
+  downloadUrl: (filePath: string, rootMode: boolean) =>
+    `/api/files/download?path=${encodeURIComponent(filePath)}&rootMode=${rootMode ? 'true' : 'false'}`,
+  upload: (
+    dirPath: string,
+    rootMode: boolean,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ) =>
+    uploadMultipartWithProgress<{ path: string; name: string; sizeBytes: number }>(
+      `/api/files/upload?path=${encodeURIComponent(dirPath)}&rootMode=${rootMode ? 'true' : 'false'}`,
+      file,
+      onProgress,
+    ),
+};

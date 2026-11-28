@@ -1,0 +1,1079 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { json as jsonLang } from '@codemirror/lang-json';
+import { oneDark } from '@codemirror/theme-one-dark';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import CodeMirror from '@uiw/react-codemirror';
+import {
+  Archive,
+  Download,
+  Gamepad2,
+  Package,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Save,
+  Search,
+  Send,
+  Settings2,
+  Sliders,
+  Square,
+  Terminal,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import type { MinecraftConfig, MinecraftJsonConfigName } from '@vmcontrol/shared';
+import { useSudo } from '@/app/providers/SudoProvider';
+import { useTheme } from '@/app/providers/ThemeProvider';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ApiClientError } from '@/core/api/api-client';
+import { queryKeys } from '@/core/query/query-client';
+import { formatBytes, formatDateTime } from '@/core/utils/format';
+import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { appsApi } from '../api/apps.api';
+
+interface RconHistoryItem {
+  id: string;
+  ts: string;
+  command: string;
+  output: string;
+  isError?: boolean;
+}
+
+const RCON_QUICK_COMMANDS = ['list', 'save-all', 'whitelist list', 'time set day', 'weather clear'];
+
+const JSON_FILES: MinecraftJsonConfigName[] = ['ops.json', 'whitelist.json', 'banned-players.json'];
+
+export function MinecraftHubPage() {
+  const qc = useQueryClient();
+  const { theme } = useTheme();
+  const { data: session } = useAuthSession();
+  const { requestSudo } = useSudo();
+
+  const modInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const logsEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Config modal
+  const [configOpen, setConfigOpen] = useState(false);
+  const [cfgForm, setCfgForm] = useState<MinecraftConfig>({
+    namespace: '',
+    workloadKind: 'deployment',
+    workloadName: '',
+    containerName: '',
+    serverDir: '',
+    backupsDir: '',
+  });
+
+  // RCON & live logs
+  const [rconCmd, setRconCmd] = useState('');
+  const [rconHistory, setRconHistory] = useState<RconHistoryItem[]>([]);
+  const [liveLogs, setLiveLogs] = useState<string[]>([]);
+  const [logsConnected, setLogsConnected] = useState(false);
+  const [autoScrollLogs, setAutoScrollLogs] = useState(true);
+
+  // Mods & Backups upload progress
+  const [modSearch, setModSearch] = useState('');
+  const [modUploadPct, setModUploadPct] = useState<number | null>(null);
+  const [backupUploadPct, setBackupUploadPct] = useState<number | null>(null);
+
+  // Properties & JSON config editors
+  const [propEntries, setPropEntries] = useState<Array<{ key: string; value: string }>>([]);
+  const [propFilter, setPropFilter] = useState('');
+  const [selectedJsonFile, setSelectedJsonFile] = useState<MinecraftJsonConfigName>('ops.json');
+  const [jsonText, setJsonText] = useState('[]\n');
+
+  const statusQuery = useQuery({
+    queryKey: queryKeys.apps.minecraftStatus,
+    queryFn: appsApi.getMinecraftStatus,
+    refetchInterval: 10_000,
+  });
+
+  const configured = Boolean(statusQuery.data?.configured);
+  const activeConfig = statusQuery.data?.config ?? null;
+
+  const modsQuery = useQuery({
+    queryKey: queryKeys.apps.minecraftMods,
+    queryFn: appsApi.listMods,
+    enabled: configured,
+  });
+
+  const propertiesQuery = useQuery({
+    queryKey: queryKeys.apps.minecraftProperties,
+    queryFn: appsApi.getProperties,
+    enabled: configured,
+  });
+
+  const jsonQuery = useQuery({
+    queryKey: queryKeys.apps.minecraftJson(selectedJsonFile),
+    queryFn: () => appsApi.getJsonConfig(selectedJsonFile),
+    enabled: configured,
+  });
+
+  const backupsQuery = useQuery({
+    queryKey: queryKeys.apps.minecraftBackups,
+    queryFn: appsApi.listBackups,
+    enabled: configured,
+  });
+
+  useEffect(() => {
+    if (propertiesQuery.data) {
+      setPropEntries(propertiesQuery.data.entries);
+    }
+  }, [propertiesQuery.data]);
+
+  useEffect(() => {
+    if (jsonQuery.data) {
+      setJsonText(jsonQuery.data.raw);
+    }
+  }, [jsonQuery.data]);
+
+  // Live Pod Logs WebSocket conectado ao endpoint nativo K8s da Fase 4
+  const podNs = activeConfig?.namespace;
+  const podName = statusQuery.data?.podName;
+  const containerName = activeConfig?.containerName;
+
+  useEffect(() => {
+    if (!podNs || !podName) {
+      setLogsConnected(false);
+      return;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const q = new URLSearchParams({
+      ns: podNs,
+      pod: podName,
+      tail: '120',
+    });
+    if (containerName) q.set('container', containerName);
+
+    const ws = new WebSocket(`${proto}://${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
+    ws.onopen = () => {
+      setLogsConnected(true);
+      setLiveLogs([]);
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string };
+        if (msg.type === 'log' && msg.data) {
+          const lines = msg.data.split(/\r?\n/).filter((l) => l.length > 0);
+          setLiveLogs((prev) => [...prev.slice(-400), ...lines]);
+        } else if (msg.type === 'error' && msg.message) {
+          setLiveLogs((prev) => [...prev, `[erro] ${msg.message}`]);
+        }
+      } catch {
+        // noop
+      }
+    };
+    ws.onclose = () => setLogsConnected(false);
+
+    return () => {
+      ws.close();
+    };
+  }, [podNs, podName, containerName]);
+
+  useEffect(() => {
+    if (autoScrollLogs) {
+      logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [liveLogs, autoScrollLogs]);
+
+  const refreshAll = () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftMods });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftBackups });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
+  };
+
+  const openConfigDialog = () => {
+    if (activeConfig) {
+      setCfgForm(activeConfig);
+    } else if (statusQuery.data?.candidates[0]) {
+      const c = statusQuery.data.candidates[0];
+      const serverDir = c.hostDataPath ?? '';
+      const backupsDir = serverDir ? `${serverDir.replace(/\/[^/]+$/, '')}/backups` : '';
+      setCfgForm({
+        namespace: c.namespace,
+        workloadKind: c.workloadKind,
+        workloadName: c.workloadName,
+        containerName: c.containerName,
+        serverDir,
+        backupsDir,
+      });
+    }
+    setConfigOpen(true);
+  };
+
+  const saveConfigMutation = useMutation({
+    mutationFn: () => appsApi.saveMinecraftConfig(cfgForm),
+    onSuccess: () => {
+      toast.success('Configuração do Hub Minecraft salva no MongoDB.');
+      setConfigOpen(false);
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar configuração.'),
+  });
+
+  const powerMutation = useMutation({
+    mutationFn: (action: 'start' | 'stop' | 'restart') => appsApi.minecraftPower(action),
+    onSuccess: (_, action) => {
+      toast.success(
+        action === 'start'
+          ? 'Servidor iniciando (replicas=1)...'
+          : action === 'stop'
+            ? 'Servidor desligando (replicas=0)...'
+            : 'Rollout restart enviado ao servidor.',
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no controle de energia.'),
+  });
+
+  const rconMutation = useMutation({
+    mutationFn: (cmd: string) => appsApi.minecraftRcon(cmd),
+    onSuccess: (res) => {
+      setRconHistory((prev) => [
+        ...prev.slice(-49),
+        {
+          id: `${Date.now()}`,
+          ts: new Date().toLocaleTimeString('pt-BR'),
+          command: res.command,
+          output: res.output,
+        },
+      ]);
+      setRconCmd('');
+    },
+    onError: (err, cmd) => {
+      const msg = err instanceof ApiClientError ? err.message : 'Erro ao executar RCON.';
+      setRconHistory((prev) => [
+        ...prev.slice(-49),
+        {
+          id: `${Date.now()}`,
+          ts: new Date().toLocaleTimeString('pt-BR'),
+          command: cmd,
+          output: msg,
+          isError: true,
+        },
+      ]);
+      toast.error(msg);
+    },
+  });
+
+  const toggleModMutation = useMutation({
+    mutationFn: ({ fileName, enable }: { fileName: string; enable: boolean }) =>
+      appsApi.toggleMod(fileName, enable),
+    onSuccess: (_, { fileName, enable }) => {
+      toast.success(`Mod ${fileName} ${enable ? 'ativado' : 'desativado'} (reinicie o servidor para aplicar).`);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftMods });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao alternar mod.'),
+  });
+
+  const deleteModMutation = useMutation({
+    mutationFn: (fileName: string) => appsApi.deleteMod(fileName),
+    onSuccess: (_, fileName) => {
+      toast.success(`Mod ${fileName} removido.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftMods });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover mod.'),
+  });
+
+  const savePropertiesMutation = useMutation({
+    mutationFn: () => appsApi.updateProperties(propEntries),
+    onSuccess: () => {
+      toast.success('server.properties salvo com sucesso.');
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar server.properties.'),
+  });
+
+  const saveJsonMutation = useMutation({
+    mutationFn: () => appsApi.updateJsonConfig(selectedJsonFile, jsonText),
+    onSuccess: () => {
+      toast.success(`${selectedJsonFile} salvo com sucesso.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(selectedJsonFile) });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : `Erro ao salvar ${selectedJsonFile}.`),
+  });
+
+  const createBackupMutation = useMutation({
+    mutationFn: appsApi.createBackup,
+    onSuccess: (res) => {
+      toast.success(res.message);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftBackups });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar backup.'),
+  });
+
+  const restoreBackupMutation = useMutation({
+    mutationFn: (fileName: string) => appsApi.restoreBackup(fileName),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao restaurar backup.'),
+  });
+
+  const deleteBackupMutation = useMutation({
+    mutationFn: (fileName: string) => appsApi.deleteBackup(fileName),
+    onSuccess: (_, fileName) => {
+      toast.success(`Backup ${fileName} removido.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftBackups });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover backup.'),
+  });
+
+  const handleUploadMod = async (file: File | undefined) => {
+    if (!file) return;
+    if (!session?.sudoActive) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    setModUploadPct(0);
+    try {
+      const uploaded = await appsApi.uploadMod(file, setModUploadPct);
+      toast.success(`Mod ${uploaded.fileName} enviado (${formatBytes(uploaded.sizeBytes)}).`);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftMods });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Falha no upload do mod.');
+    } finally {
+      setModUploadPct(null);
+    }
+  };
+
+  const handleUploadBackup = async (file: File | undefined) => {
+    if (!file) return;
+    if (!session?.sudoActive) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    setBackupUploadPct(0);
+    try {
+      const uploaded = await appsApi.uploadBackup(file, setBackupUploadPct);
+      toast.success(`Backup ${uploaded.fileName} enviado (${formatBytes(uploaded.sizeBytes)}).`);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftBackups });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Falha no upload do backup.');
+    } finally {
+      setBackupUploadPct(null);
+    }
+  };
+
+  const filteredMods = useMemo(() => {
+    const q = modSearch.trim().toLowerCase();
+    return (modsQuery.data ?? []).filter((m) => !q || m.fileName.toLowerCase().includes(q));
+  }, [modsQuery.data, modSearch]);
+
+  const filteredProps = useMemo(() => {
+    const q = propFilter.trim().toLowerCase();
+    return propEntries
+      .map((entry, index) => ({ ...entry, index }))
+      .filter((item) => !q || item.key.toLowerCase().includes(q) || item.value.toLowerCase().includes(q));
+  }, [propEntries, propFilter]);
+
+  const st = statusQuery.data;
+  const isOnline = Boolean(st && st.readyReplicas > 0 && st.podPhase === 'Running');
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Hub Minecraft"
+        description="Descoberta dinâmica no K3s, console RCON + logs ao vivo, gerenciador de mods .jar, configs e backups seguros."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" onClick={openConfigDialog}>
+              <Settings2 className="h-3.5 w-3.5" /> Configurar Alvo
+            </Button>
+            <Button size="sm" variant="outline" onClick={refreshAll}>
+              <RefreshCw className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        }
+      />
+
+      {statusQuery.isLoading ? (
+        <Skeleton className="h-44 w-full" />
+      ) : !configured || !st?.config ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Gamepad2 className="h-5 w-5 text-primary" /> Nenhum servidor Minecraft detectado automaticamente
+            </CardTitle>
+            <CardDescription>
+              Quando conectado ao K3s da VM, o painel detecta automaticamente workloads com imagem Minecraft e volume{' '}
+              <code>/data</code>. Você também pode configurar manualmente o alvo abaixo.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button onClick={openConfigDialog}>
+              <Settings2 className="h-4 w-4" /> Configurar Servidor Minecraft (PIN)
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {/* Barra de Status & Energia */}
+          <Card>
+            <CardContent className="flex flex-col gap-4 p-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Gamepad2 className="h-4 w-4 text-primary" />
+                  <span className="font-mono text-sm font-semibold">
+                    {st.config.namespace} / {st.config.workloadName}
+                  </span>
+                  <Badge variant={isOnline ? 'success' : st.desiredReplicas > 0 ? 'warning' : 'secondary'}>
+                    {isOnline ? 'Online' : st.desiredReplicas > 0 ? st.podPhase ?? 'Iniciando' : 'Offline'}
+                  </Badge>
+                  <Badge variant="outline" className="text-[10px]">
+                    {st.discoveredAutomatically ? 'Autodescoberto' : 'Personalizado'}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                  <span>Pod: {st.podName ?? '—'}</span>
+                  <span>Mods: {st.modsCount} ativos / {st.disabledModsCount} inativos</span>
+                  <span>Backups: {st.backupsCount}</span>
+                  <span className="truncate">Dir: {st.config.serverDir}</span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={powerMutation.isPending || st.desiredReplicas > 0}
+                  onClick={() => powerMutation.mutate('start')}
+                >
+                  <Play className="h-3.5 w-3.5 text-emerald-500" /> Ligar (PIN)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={powerMutation.isPending || st.desiredReplicas === 0}
+                  onClick={() => powerMutation.mutate('restart')}
+                >
+                  <RotateCw className="h-3.5 w-3.5" /> Reiniciar (PIN)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={powerMutation.isPending || st.desiredReplicas === 0}
+                  onClick={() => {
+                    if (window.confirm('Desligar o servidor Minecraft (scale=0)?')) {
+                      powerMutation.mutate('stop');
+                    }
+                  }}
+                >
+                  <Square className="h-3.5 w-3.5" /> Desligar (PIN)
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Tabs defaultValue="console" className="space-y-4">
+            <TabsList className="flex-wrap">
+              <TabsTrigger value="console" className="gap-1.5">
+                <Terminal className="h-3.5 w-3.5" /> Console RCON & Logs
+              </TabsTrigger>
+              <TabsTrigger value="mods" className="gap-1.5">
+                <Package className="h-3.5 w-3.5" /> Mods ({st.modsCount + st.disabledModsCount})
+              </TabsTrigger>
+              <TabsTrigger value="configs" className="gap-1.5">
+                <Sliders className="h-3.5 w-3.5" /> Configurações
+              </TabsTrigger>
+              <TabsTrigger value="backups" className="gap-1.5">
+                <Archive className="h-3.5 w-3.5" /> Backups ({st.backupsCount})
+              </TabsTrigger>
+            </TabsList>
+
+            {/* CONSOLE RCON + LOGS LADO A LADO */}
+            <TabsContent value="console">
+              <div className="grid gap-4 lg:grid-cols-2">
+                {/* RCON */}
+                <Card className="flex flex-col">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm">Console RCON (via K8s Exec sem shell)</CardTitle>
+                    <CardDescription className="text-xs">
+                      Envia comandos diretamente ao <code>rcon-cli</code> do pod ativo (exige PIN).
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex flex-1 flex-col gap-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {RCON_QUICK_COMMANDS.map((cmd) => (
+                        <Button
+                          key={cmd}
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 px-2 font-mono text-[11px]"
+                          disabled={!isOnline || rconMutation.isPending}
+                          onClick={() => rconMutation.mutate(cmd)}
+                        >
+                          /{cmd}
+                        </Button>
+                      ))}
+                    </div>
+
+                    <div className="h-80 overflow-y-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
+                      {rconHistory.length === 0 ? (
+                        <p className="text-zinc-500">
+                          {isOnline
+                            ? 'Digite um comando RCON abaixo ou use os atalhos acima.'
+                            : 'Servidor offline. Ligue o servidor para usar RCON.'}
+                        </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {rconHistory.map((item) => (
+                            <div key={item.id} className="space-y-0.5">
+                              <div className="text-emerald-400">
+                                <span className="text-zinc-500">[{item.ts}]</span> &gt; /{item.command}
+                              </div>
+                              <pre
+                                className={`whitespace-pre-wrap break-words pl-3 text-[11px] ${
+                                  item.isError ? 'text-rose-400' : 'text-zinc-200'
+                                }`}
+                              >
+                                {item.output}
+                              </pre>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <form
+                      className="flex gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (rconCmd.trim()) rconMutation.mutate(rconCmd.trim());
+                      }}
+                    >
+                      <Input
+                        value={rconCmd}
+                        onChange={(e) => setRconCmd(e.target.value)}
+                        placeholder="Ex: say Olá jogadores! ou op NomeJogador"
+                        disabled={!isOnline || rconMutation.isPending}
+                        className="font-mono text-xs"
+                      />
+                      <Button type="submit" size="sm" disabled={!isOnline || !rconCmd.trim() || rconMutation.isPending}>
+                        <Send className="h-3.5 w-3.5" />
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
+
+                {/* LIVE LOGS */}
+                <Card className="flex flex-col">
+                  <CardHeader className="flex flex-row items-center justify-between pb-2">
+                    <div>
+                      <CardTitle className="flex items-center gap-2 text-sm">
+                        Logs ao Vivo do Pod
+                        <Badge variant={logsConnected ? 'success' : 'secondary'} className="text-[10px]">
+                          {logsConnected ? 'Stream ativo' : 'Desconectado'}
+                        </Badge>
+                      </CardTitle>
+                      <CardDescription className="font-mono text-[11px]">
+                        {st.podName ?? 'Nenhum pod ativo'}
+                      </CardDescription>
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs">
+                      <Switch checked={autoScrollLogs} onCheckedChange={setAutoScrollLogs} />
+                      <span>Auto-scroll</span>
+                    </label>
+                  </CardHeader>
+                  <CardContent className="flex-1">
+                    <div className="h-[395px] overflow-y-auto rounded-md border bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
+                      {liveLogs.length === 0 ? (
+                        <p className="text-zinc-500">Aguardando linhas de log do container...</p>
+                      ) : (
+                        liveLogs.map((line, i) => (
+                          <div key={i} className="whitespace-pre-wrap break-all">
+                            {line}
+                          </div>
+                        ))
+                      )}
+                      <div ref={logsEndRef} />
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+            </TabsContent>
+
+            {/* MODS */}
+            <TabsContent value="mods" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="relative w-full max-w-sm">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={modSearch}
+                    onChange={(e) => setModSearch(e.target.value)}
+                    placeholder="Filtrar mods (.jar)..."
+                    className="pl-8 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <Button size="sm" onClick={() => modInputRef.current?.click()}>
+                    <Upload className="h-3.5 w-3.5" /> Enviar Mod .jar (PIN)
+                  </Button>
+                  <input
+                    ref={modInputRef}
+                    type="file"
+                    accept=".jar"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadMod(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+              </div>
+
+              {modUploadPct !== null && (
+                <div className="space-y-1">
+                  <div className="flex justify-between font-mono text-xs text-muted-foreground">
+                    <span>Enviando .jar via streaming...</span>
+                    <span>{modUploadPct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div className="h-full bg-primary transition-all" style={{ width: `${modUploadPct}%` }} />
+                  </div>
+                </div>
+              )}
+
+              <Card>
+                <CardContent className="p-0">
+                  {modsQuery.isLoading ? (
+                    <div className="p-4">
+                      <Skeleton className="h-44 w-full" />
+                    </div>
+                  ) : filteredMods.length === 0 ? (
+                    <p className="py-12 text-center text-sm text-muted-foreground">
+                      Nenhum arquivo .jar encontrado em mods/ ou mods-disabled/.
+                    </p>
+                  ) : (
+                    <div className="divide-y font-mono text-xs">
+                      {filteredMods.map((mod) => (
+                        <div key={`${mod.enabled}-${mod.fileName}`} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-semibold">{mod.fileName}</span>
+                              <Badge variant={mod.enabled ? 'success' : 'secondary'}>
+                                {mod.enabled ? 'Ativo' : 'Desativado'}
+                              </Badge>
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {formatBytes(mod.sizeBytes)} · {formatDateTime(mod.modifiedAt)}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-3">
+                            <Switch
+                              checked={mod.enabled}
+                              disabled={toggleModMutation.isPending}
+                              onCheckedChange={(checked) =>
+                                toggleModMutation.mutate({ fileName: mod.fileName, enable: checked })
+                              }
+                            />
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-rose-500"
+                              title="Excluir Mod (PIN)"
+                              onClick={() => {
+                                if (window.confirm(`Excluir mod "${mod.fileName}"?`)) {
+                                  deleteModMutation.mutate(mod.fileName);
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            {/* CONFIGS VISUAIS */}
+            <TabsContent value="configs" className="space-y-4">
+              <div className="grid gap-4 lg:grid-cols-2">
+                {/* server.properties */}
+                <Card>
+                  <CardHeader className="pb-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <CardTitle className="font-mono text-sm">server.properties</CardTitle>
+                        <CardDescription className="text-xs">
+                          Preserva comentários originais ao salvar (PIN).
+                        </CardDescription>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setPropEntries((prev) => [{ key: '', value: '' }, ...prev])}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={savePropertiesMutation.isPending}
+                          onClick={() => savePropertiesMutation.mutate()}
+                        >
+                          <Save className="h-3.5 w-3.5" /> Salvar
+                        </Button>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <Input
+                      value={propFilter}
+                      onChange={(e) => setPropFilter(e.target.value)}
+                      placeholder="Filtrar propriedade (ex: motd, max-players, difficulty)..."
+                      className="h-8 font-mono text-xs"
+                    />
+                    <div className="max-h-96 space-y-1.5 overflow-y-auto pr-1">
+                      {filteredProps.map((item) => (
+                        <div key={item.index} className="grid grid-cols-[1fr_1fr] gap-2">
+                          <Input
+                            value={item.key}
+                            onChange={(e) =>
+                              setPropEntries((prev) =>
+                                prev.map((p, idx) => (idx === item.index ? { ...p, key: e.target.value } : p)),
+                              )
+                            }
+                            className="h-8 font-mono text-xs"
+                            placeholder="chave"
+                          />
+                          <Input
+                            value={item.value}
+                            onChange={(e) =>
+                              setPropEntries((prev) =>
+                                prev.map((p, idx) => (idx === item.index ? { ...p, value: e.target.value } : p)),
+                              )
+                            }
+                            className="h-8 font-mono text-xs"
+                            placeholder="valor"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* ops.json / whitelist.json / banned-players.json */}
+                <Card>
+                  <CardHeader className="pb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {JSON_FILES.map((name) => (
+                          <Button
+                            key={name}
+                            size="sm"
+                            variant={selectedJsonFile === name ? 'default' : 'outline'}
+                            className="h-7 px-2 font-mono text-[11px]"
+                            onClick={() => setSelectedJsonFile(name)}
+                          >
+                            {name}
+                          </Button>
+                        ))}
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={saveJsonMutation.isPending}
+                        onClick={() => saveJsonMutation.mutate()}
+                      >
+                        <Save className="h-3.5 w-3.5" /> Salvar JSON
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <CodeMirror
+                      value={jsonText}
+                      height="415px"
+                      theme={theme === 'dark' ? oneDark : 'light'}
+                      extensions={[jsonLang()]}
+                      onChange={setJsonText}
+                      className="text-xs"
+                    />
+                  </CardContent>
+                </Card>
+              </div>
+            </TabsContent>
+
+            {/* BACKUPS & RESTORE */}
+            <TabsContent value="backups" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-muted-foreground">
+                  Restore seguro: desliga o pod → cria backup de segurança automático → valida Zip Slip → extrai →
+                  religa o servidor.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={() => backupInputRef.current?.click()}>
+                    <Upload className="h-3.5 w-3.5" /> Enviar .tar.gz (PIN)
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={createBackupMutation.isPending}
+                    onClick={() => createBackupMutation.mutate()}
+                  >
+                    <Archive className="h-3.5 w-3.5" />{' '}
+                    {createBackupMutation.isPending ? 'Gerando backup...' : 'Criar Backup Agora (PIN)'}
+                  </Button>
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept=".tar.gz,.tgz"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadBackup(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+              </div>
+
+              {backupUploadPct !== null && (
+                <div className="space-y-1">
+                  <div className="flex justify-between font-mono text-xs text-muted-foreground">
+                    <span>Enviando backup .tar.gz via streaming...</span>
+                    <span>{backupUploadPct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div className="h-full bg-primary transition-all" style={{ width: `${backupUploadPct}%` }} />
+                  </div>
+                </div>
+              )}
+
+              <Card>
+                <CardContent className="p-0">
+                  {backupsQuery.isLoading ? (
+                    <div className="p-4">
+                      <Skeleton className="h-44 w-full" />
+                    </div>
+                  ) : !backupsQuery.data?.length ? (
+                    <p className="py-12 text-center text-sm text-muted-foreground">
+                      Nenhum backup encontrado em <span className="font-mono">{st.config.backupsDir}</span>.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                            <th className="px-4 py-2.5">Arquivo</th>
+                            <th className="px-4 py-2.5">Tamanho</th>
+                            <th className="px-4 py-2.5">Data</th>
+                            <th className="px-4 py-2.5 text-right">Ações</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y font-mono tabular-nums">
+                          {backupsQuery.data.map((bk) => (
+                            <tr key={bk.fileName} className="hover:bg-muted/30">
+                              <td className="px-4 py-2.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold">{bk.fileName}</span>
+                                  {bk.isSafetyBackup && <Badge variant="warning">Segurança</Badge>}
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-2.5">{formatBytes(bk.sizeBytes)}</td>
+                              <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
+                                {formatDateTime(bk.createdAt)}
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                                <div className="inline-flex gap-1">
+                                  <Button size="sm" variant="ghost" className="h-7 px-2" asChild title="Baixar backup">
+                                    <a href={appsApi.backupDownloadUrl(bk.fileName)}>
+                                      <Download className="h-3.5 w-3.5" />
+                                    </a>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-xs"
+                                    disabled={restoreBackupMutation.isPending}
+                                    onClick={() => {
+                                      if (
+                                        window.confirm(
+                                          `Restaurar o mundo a partir de "${bk.fileName}"?\n\nO servidor será desligado, um backup de segurança do mundo atual será salvo, e o servidor será religado automaticamente.`,
+                                        )
+                                      ) {
+                                        restoreBackupMutation.mutate(bk.fileName);
+                                      }
+                                    }}
+                                  >
+                                    <RotateCcw className="h-3 w-3" /> Restaurar
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-rose-500"
+                                    disabled={deleteBackupMutation.isPending}
+                                    onClick={() => {
+                                      if (window.confirm(`Excluir backup "${bk.fileName}"?`)) {
+                                        deleteBackupMutation.mutate(bk.fileName);
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </>
+      )}
+
+      {/* Dialog Configurar Alvo Minecraft (Dinâmico / MongoDB) */}
+      <Dialog open={configOpen} onOpenChange={setConfigOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Configurar Alvo do Hub Minecraft</DialogTitle>
+            <DialogDescription>
+              Escolha um workload detectado no K3s ou informe os parâmetros manualmente (salvo no MongoDB).
+            </DialogDescription>
+          </DialogHeader>
+
+          {Boolean(st?.candidates.length) && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-muted-foreground">Detectados no Cluster:</p>
+              <div className="flex flex-wrap gap-1.5">
+                {st!.candidates.map((c) => (
+                  <Button
+                    key={`${c.namespace}-${c.workloadName}`}
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 font-mono text-[11px]"
+                    onClick={() => {
+                      const sDir = c.hostDataPath ?? '';
+                      const bDir = sDir ? `${sDir.replace(/\/[^/]+$/, '')}/backups` : '';
+                      setCfgForm({
+                        namespace: c.namespace,
+                        workloadKind: c.workloadKind,
+                        workloadName: c.workloadName,
+                        containerName: c.containerName,
+                        serverDir: sDir,
+                        backupsDir: bDir,
+                      });
+                    }}
+                  >
+                    {c.namespace}/{c.workloadName}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Namespace</label>
+                <Input
+                  value={cfgForm.namespace}
+                  onChange={(e) => setCfgForm((p) => ({ ...p, namespace: e.target.value }))}
+                  placeholder="minecraft-server"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Tipo</label>
+                <select
+                  value={cfgForm.workloadKind}
+                  onChange={(e) =>
+                    setCfgForm((p) => ({
+                      ...p,
+                      workloadKind: e.target.value as 'deployment' | 'statefulset',
+                    }))
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs"
+                >
+                  <option value="deployment">deployment</option>
+                  <option value="statefulset">statefulset</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Workload</label>
+                <Input
+                  value={cfgForm.workloadName}
+                  onChange={(e) => setCfgForm((p) => ({ ...p, workloadName: e.target.value }))}
+                  placeholder="meu-servidor"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Container</label>
+                <Input
+                  value={cfgForm.containerName}
+                  onChange={(e) => setCfgForm((p) => ({ ...p, containerName: e.target.value }))}
+                  placeholder="minecraft"
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Diretório de Dados do Servidor</label>
+              <Input
+                value={cfgForm.serverDir}
+                onChange={(e) => setCfgForm((p) => ({ ...p, serverDir: e.target.value }))}
+                placeholder="/home/ubuntu/aplicacoes/minecraft/..."
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Diretório de Backups</label>
+              <Input
+                value={cfgForm.backupsDir}
+                onChange={(e) => setCfgForm((p) => ({ ...p, backupsDir: e.target.value }))}
+                placeholder="/home/ubuntu/aplicacoes/minecraft/backups"
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfigOpen(false)}>
+              Cancelar
+            </Button>
+            <Button disabled={saveConfigMutation.isPending} onClick={() => saveConfigMutation.mutate()}>
+              Salvar Configuração (PIN)
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

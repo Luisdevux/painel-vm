@@ -1,0 +1,833 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { javascript } from '@codemirror/lang-javascript';
+import { json } from '@codemirror/lang-json';
+import { markdown } from '@codemirror/lang-markdown';
+import { python } from '@codemirror/lang-python';
+import { yaml } from '@codemirror/lang-yaml';
+import { oneDark } from '@codemirror/theme-one-dark';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import CodeMirror from '@uiw/react-codemirror';
+import {
+  Archive,
+  ArrowUp,
+  ChevronRight,
+  Download,
+  FileCode2,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderPlus,
+  GitCompareArrows,
+  Pencil,
+  RefreshCw,
+  Save,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import type { FileEntry, FileSearchResponse } from '@vmcontrol/shared';
+import { useSudo } from '@/app/providers/SudoProvider';
+import { useTheme } from '@/app/providers/ThemeProvider';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { ApiClientError } from '@/core/api/api-client';
+import { queryKeys } from '@/core/query/query-client';
+import { formatBytes, formatDateTime } from '@/core/utils/format';
+import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { filesApi } from '../api/files.api';
+
+function getLanguageExtension(fileName: string) {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return [yaml()];
+  if (lower.endsWith('.json')) return [json()];
+  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return [javascript({ typescript: true, jsx: true })];
+  if (lower.endsWith('.js') || lower.endsWith('.jsx') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return [javascript({ jsx: true })];
+  }
+  if (lower.endsWith('.md')) return [markdown()];
+  if (lower.endsWith('.py')) return [python()];
+  return [];
+}
+
+function isArchiveName(name: string): boolean {
+  const l = name.toLowerCase();
+  return l.endsWith('.tar.gz') || l.endsWith('.tgz') || l.endsWith('.tar') || l.endsWith('.zip');
+}
+
+function joinClientPath(dir: string, name: string): string {
+  const cleanDir = dir.endsWith('/') ? dir.slice(0, -1) : dir;
+  return `${cleanDir}/${name}`.replace(/\/+/g, '/');
+}
+
+interface DiffLine {
+  type: 'same' | 'added' | 'removed';
+  lineNum: number;
+  text: string;
+}
+
+function computeSimpleLineDiff(before: string, after: string): DiffLine[] {
+  const oldLines = before.split('\n');
+  const newLines = after.split('\n');
+  const maxLen = Math.max(oldLines.length, newLines.length);
+  const diff: DiffLine[] = [];
+
+  for (let i = 0; i < maxLen; i++) {
+    const a = oldLines[i];
+    const b = newLines[i];
+    if (a === b) {
+      if (a !== undefined) diff.push({ type: 'same', lineNum: i + 1, text: a });
+    } else {
+      if (a !== undefined) diff.push({ type: 'removed', lineNum: i + 1, text: a });
+      if (b !== undefined) diff.push({ type: 'added', lineNum: i + 1, text: b });
+    }
+  }
+  return diff;
+}
+
+export function FilesPage() {
+  const qc = useQueryClient();
+  const { theme } = useTheme();
+  const { data: session } = useAuthSession();
+  const { requestSudo } = useSudo();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [rootMode, setRootMode] = useState(false);
+  const [currentPath, setCurrentPath] = useState('/');
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [originalContent, setOriginalContent] = useState('');
+  const [editorContent, setEditorContent] = useState('');
+  const [showDiffDialog, setShowDiffDialog] = useState(false);
+
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<FileSearchResponse | null>(null);
+
+  // Action dialogs
+  const [createDialog, setCreateDialog] = useState<'file' | 'folder' | null>(null);
+  const [newName, setNewName] = useState('');
+  const [renameTarget, setRenameTarget] = useState<FileEntry | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [chmodTarget, setChmodTarget] = useState<FileEntry | null>(null);
+  const [chmodValue, setChmodValue] = useState('0644');
+
+  const listQuery = useQuery({
+    queryKey: queryKeys.files.list(currentPath, rootMode),
+    queryFn: () => filesApi.list(currentPath, rootMode),
+  });
+
+  const fileQuery = useQuery({
+    queryKey: selectedFile ? queryKeys.files.read(selectedFile, rootMode) : ['files', 'read', 'none'],
+    queryFn: () => filesApi.read(selectedFile!, rootMode),
+    enabled: Boolean(selectedFile),
+  });
+
+  useEffect(() => {
+    if (fileQuery.data && !fileQuery.data.isBinary) {
+      setOriginalContent(fileQuery.data.content);
+      setEditorContent(fileQuery.data.content);
+    }
+  }, [fileQuery.data]);
+
+  const isDirty = Boolean(selectedFile && !fileQuery.data?.isBinary && editorContent !== originalContent);
+
+  const invalidateDir = () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.files.list(currentPath, rootMode) });
+  };
+
+  const writeMutation = useMutation({
+    mutationFn: () =>
+      filesApi.write({
+        path: selectedFile!,
+        rootMode,
+        content: editorContent,
+      }),
+    onSuccess: (res) => {
+      setOriginalContent(editorContent);
+      setShowDiffDialog(false);
+      toast.success(`Arquivo salvo (${formatBytes(res.sizeBytes)}).`);
+      invalidateDir();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar arquivo.'),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      const target = joinClientPath(currentPath, newName.trim());
+      if (createDialog === 'folder') {
+        await filesApi.mkdir({ path: target, rootMode });
+        return { kind: 'folder' as const, path: target };
+      }
+      await filesApi.write({ path: target, rootMode, content: '' });
+      return { kind: 'file' as const, path: target };
+    },
+    onSuccess: (res) => {
+      toast.success(res.kind === 'folder' ? 'Pasta criada.' : 'Arquivo criado.');
+      setCreateDialog(null);
+      setNewName('');
+      invalidateDir();
+      if (res.kind === 'file') setSelectedFile(res.path);
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar item.'),
+  });
+
+  const renameMutation = useMutation({
+    mutationFn: () => {
+      const dir = renameTarget!.path.slice(0, renameTarget!.path.lastIndexOf('/')) || '/';
+      return filesApi.rename({
+        fromPath: renameTarget!.path,
+        toPath: joinClientPath(dir, renameValue.trim()),
+        rootMode,
+      });
+    },
+    onSuccess: (res) => {
+      toast.success(`Renomeado para ${res.toPath}.`);
+      if (selectedFile === renameTarget?.path) setSelectedFile(res.toPath);
+      setRenameTarget(null);
+      invalidateDir();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao renomear.'),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (entry: FileEntry) => filesApi.delete({ path: entry.path, rootMode }),
+    onSuccess: (_, entry) => {
+      toast.success(`${entry.name} excluído.`);
+      if (selectedFile === entry.path) setSelectedFile(null);
+      invalidateDir();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir.'),
+  });
+
+  const chmodMutation = useMutation({
+    mutationFn: () =>
+      filesApi.chmod({
+        path: chmodTarget!.path,
+        mode: chmodValue.trim(),
+        rootMode,
+      }),
+    onSuccess: (res) => {
+      toast.success(`Permissão alterada para ${res.modeOctal}.`);
+      setChmodTarget(null);
+      invalidateDir();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao alterar permissão.'),
+  });
+
+  const extractMutation = useMutation({
+    mutationFn: (entry: FileEntry) =>
+      filesApi.extract({
+        archivePath: entry.path,
+        rootMode,
+      }),
+    onSuccess: (res) => {
+      toast.success(`Extraído ${res.entriesCount} item(ns) em ${res.extractedTo}.`);
+      invalidateDir();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao extrair arquivo.'),
+  });
+
+  const searchMutation = useMutation({
+    mutationFn: () => filesApi.search(currentPath, searchQuery, rootMode),
+    onSuccess: (res) => setSearchResults(res),
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro na busca.'),
+  });
+
+  const handleToggleRootMode = async (checked: boolean) => {
+    if (checked && !session?.sudoActive) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    setRootMode(checked);
+    setCurrentPath(checked ? '/' : '/');
+    setSelectedFile(null);
+    setSearchResults(null);
+  };
+
+  const handleUploadFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    if (rootMode && !session?.sudoActive) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+
+    for (const file of Array.from(fileList)) {
+      setUploadProgress(0);
+      try {
+        const res = await filesApi.upload(currentPath, rootMode, file, setUploadProgress);
+        toast.success(`Upload concluído: ${res.name} (${formatBytes(res.sizeBytes)})`);
+      } catch (err) {
+        toast.error(err instanceof ApiClientError ? err.message : `Falha no upload de ${file.name}.`);
+      }
+    }
+    setUploadProgress(null);
+    invalidateDir();
+  };
+
+  // Atalho Ctrl+S no editor
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && selectedFile && isDirty) {
+        e.preventDefault();
+        writeMutation.mutate();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedFile, isDirty, writeMutation]);
+
+  const breadcrumbs = useMemo(() => {
+    const parts = currentPath.split('/').filter(Boolean);
+    const items: Array<{ label: string; path: string }> = [
+      { label: rootMode ? '/' : 'aplicacoes', path: '/' },
+    ];
+    let acc = '';
+    for (const part of parts) {
+      acc += `/${part}`;
+      items.push({ label: part, path: acc });
+    }
+    return items;
+  }, [currentPath, rootMode]);
+
+  const diffLines = useMemo(
+    () => (showDiffDialog ? computeSimpleLineDiff(originalContent, editorContent) : []),
+    [showDiffDialog, originalContent, editorContent],
+  );
+
+  const extensions = useMemo(
+    () => (selectedFile ? getLanguageExtension(selectedFile) : []),
+    [selectedFile],
+  );
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Explorador de Arquivos (Mini-IDE)"
+        description="Upload/download streaming real, editor CodeMirror 6 multi-linguagem com diff e modo Raiz / protegido por PIN."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+              <Switch checked={rootMode} onCheckedChange={(c) => void handleToggleRootMode(c)} />
+              <span className="font-mono">{rootMode ? 'Modo Raiz (/)' : 'Escopo /aplicacoes'}</span>
+            </label>
+            <Button size="sm" variant="outline" onClick={invalidateDir}>
+              <RefreshCw className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        }
+      />
+
+      {rootMode && (
+        <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
+          <ShieldAlert className="h-4 w-4 shrink-0" />
+          <span>
+            <strong>Modo Raiz (/) Ativo:</strong> navegação completa no filesystem da VM habilitada via PIN.
+            Diretórios críticos do Linux permanecem protegidos contra exclusão pela <code>PathPolicy</code>.
+          </span>
+        </div>
+      )}
+
+      {/* Toolbar: Breadcrumbs + Ações + Busca */}
+      <Card>
+        <CardContent className="space-y-3 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1 font-mono text-xs">
+              {listQuery.data?.parentPath && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7"
+                  onClick={() => setCurrentPath(listQuery.data!.parentPath!)}
+                  title="Subir um nível"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </Button>
+              )}
+              {breadcrumbs.map((bc, idx) => (
+                <span key={bc.path} className="inline-flex items-center">
+                  {idx > 0 && <ChevronRight className="mx-0.5 h-3 w-3 text-muted-foreground" />}
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPath(bc.path)}
+                    className="rounded px-1.5 py-0.5 hover:bg-muted"
+                  >
+                    {bc.label}
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                onClick={() => {
+                  setCreateDialog('file');
+                  setNewName('');
+                }}
+              >
+                <FilePlus className="h-3.5 w-3.5" /> Arquivo
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                onClick={() => {
+                  setCreateDialog('folder');
+                  setNewName('');
+                }}
+              >
+                <FolderPlus className="h-3.5 w-3.5" /> Pasta
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload className="h-3.5 w-3.5" /> Upload
+              </Button>
+              <Button size="sm" variant="outline" className="h-8 text-xs" asChild>
+                <a href={filesApi.downloadUrl(currentPath, rootMode)}>
+                  <Download className="h-3.5 w-3.5" /> Baixar Pasta (.zip)
+                </a>
+              </Button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void handleUploadFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+          </div>
+
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (searchQuery.trim().length >= 2) searchMutation.mutate();
+            }}
+          >
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar conteúdo nos arquivos desta pasta (mín. 2 caracteres)..."
+                className="h-8 pl-8 font-mono text-xs"
+              />
+            </div>
+            <Button size="sm" variant="secondary" className="h-8 text-xs" type="submit" disabled={searchMutation.isPending}>
+              Buscar
+            </Button>
+            {searchResults && (
+              <Button size="sm" variant="ghost" className="h-8 text-xs" type="button" onClick={() => setSearchResults(null)}>
+                Limpar
+              </Button>
+            )}
+          </form>
+
+          {uploadProgress !== null && (
+            <div className="space-y-1">
+              <div className="flex justify-between font-mono text-[11px] text-muted-foreground">
+                <span>Enviando arquivo via streaming...</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div className="h-full bg-primary transition-all" style={{ width: `${uploadProgress}%` }} />
+              </div>
+            </div>
+          )}
+
+          {searchResults && (
+            <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border bg-muted/30 p-2 font-mono text-xs">
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <span>
+                  {searchResults.matches.length} ocorrência(s) para &ldquo;{searchResults.query}&rdquo;
+                  {searchResults.truncated ? ' (truncado em 200)' : ''}
+                </span>
+              </div>
+              {searchResults.matches.length === 0 ? (
+                <p className="py-2 text-muted-foreground">Nenhuma correspondência encontrada.</p>
+              ) : (
+                searchResults.matches.map((m, idx) => (
+                  <button
+                    key={`${m.path}-${m.line}-${idx}`}
+                    type="button"
+                    onClick={() => setSelectedFile(m.path)}
+                    className="flex w-full items-start gap-2 rounded px-2 py-1 text-left hover:bg-muted"
+                  >
+                    <span className="shrink-0 text-primary">
+                      {m.path}:{m.line}
+                    </span>
+                    <span className="truncate text-muted-foreground">{m.preview}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Split Pane: Lista de Arquivos + Editor CodeMirror 6 */}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+        {/* Lista com Drag & Drop Upload */}
+        <Card
+          className={isDragging ? 'ring-2 ring-primary' : ''}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragging(false);
+            void handleUploadFiles(e.dataTransfer.files);
+          }}
+        >
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center justify-between text-xs font-mono text-muted-foreground">
+              <span>{listQuery.data?.entries.length ?? 0} item(ns) · Arraste arquivos para upload</span>
+              <span className="truncate">{listQuery.data?.baseDir}</span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            {listQuery.isLoading ? (
+              <div className="p-4">
+                <Skeleton className="h-72 w-full" />
+              </div>
+            ) : listQuery.isError ? (
+              <p className="p-6 text-center text-xs text-rose-500">
+                {listQuery.error instanceof ApiClientError ? listQuery.error.message : 'Erro ao listar diretório.'}
+              </p>
+            ) : !listQuery.data?.entries.length ? (
+              <p className="py-16 text-center text-xs text-muted-foreground">Diretório vazio.</p>
+            ) : (
+              <div className="max-h-[560px] divide-y overflow-y-auto font-mono text-xs">
+                {listQuery.data.entries.map((entry) => {
+                  const isSelected = selectedFile === entry.path;
+                  return (
+                    <div
+                      key={entry.path}
+                      className={`group flex items-center justify-between gap-2 px-3 py-2 hover:bg-muted/40 ${
+                        isSelected ? 'bg-primary/10' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (entry.isDirectory) {
+                            setCurrentPath(entry.path);
+                          } else {
+                            setSelectedFile(entry.path);
+                          }
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        {entry.isDirectory ? (
+                          <Folder className="h-4 w-4 shrink-0 text-amber-500" />
+                        ) : (
+                          <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">
+                            {entry.name}
+                            {entry.isSymlink && (
+                              <Badge variant="outline" className="ml-1.5 text-[9px]">
+                                symlink
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground">
+                            {entry.isDirectory ? 'dir' : formatBytes(entry.sizeBytes)} · {entry.modeOctal} ·{' '}
+                            {formatDateTime(entry.modifiedAt)}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                        {!entry.isDirectory && isArchiveName(entry.name) && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            title="Extrair arquivo (PIN)"
+                            onClick={() => extractMutation.mutate(entry)}
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        <Button size="icon" variant="ghost" className="h-7 w-7" asChild title="Download streaming">
+                          <a href={filesApi.downloadUrl(entry.path, rootMode)}>
+                            <Download className="h-3.5 w-3.5" />
+                          </a>
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          title="Permissões chmod (PIN)"
+                          onClick={() => {
+                            setChmodTarget(entry);
+                            setChmodValue(entry.modeOctal);
+                          }}
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          title="Renomear"
+                          onClick={() => {
+                            setRenameTarget(entry);
+                            setRenameValue(entry.name);
+                          }}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-500"
+                          title="Excluir (PIN)"
+                          onClick={() => {
+                            if (window.confirm(`Excluir permanentemente "${entry.path}"?`)) {
+                              deleteMutation.mutate(entry);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Editor CodeMirror 6 */}
+        <Card className="flex flex-col overflow-hidden">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <FileCode2 className="h-4 w-4 shrink-0 text-primary" />
+              <span className="truncate font-mono text-xs font-semibold">
+                {selectedFile ?? 'Selecione um arquivo para editar'}
+              </span>
+              {isDirty && <Badge variant="warning">Modificado</Badge>}
+            </div>
+            {selectedFile && !fileQuery.data?.isBinary && (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  disabled={!isDirty}
+                  onClick={() => setShowDiffDialog(true)}
+                >
+                  <GitCompareArrows className="h-3 w-3" /> Diff
+                </Button>
+                <Button
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={!isDirty || writeMutation.isPending || fileQuery.data?.truncated}
+                  onClick={() => writeMutation.mutate()}
+                >
+                  <Save className="h-3 w-3" /> Salvar
+                </Button>
+              </div>
+            )}
+          </CardHeader>
+          <CardContent className="flex-1 p-0">
+            {!selectedFile ? (
+              <div className="flex h-[540px] flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                <FileCode2 className="h-8 w-8 opacity-40" />
+                <p>Clique em qualquer arquivo de texto à esquerda para abrir no CodeMirror 6.</p>
+                <p>Suporte nativo a YAML, JSON, JS/TS, Python, Markdown, .env, .sh e .properties.</p>
+              </div>
+            ) : fileQuery.isLoading ? (
+              <div className="p-4">
+                <Skeleton className="h-[500px] w-full" />
+              </div>
+            ) : fileQuery.data?.isBinary ? (
+              <div className="flex h-[540px] flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
+                <p>
+                  Arquivo binário ({formatBytes(fileQuery.data.sizeBytes)}). Edição de texto desabilitada.
+                </p>
+                <Button size="sm" asChild>
+                  <a href={filesApi.downloadUrl(selectedFile, rootMode)}>
+                    <Download className="h-3.5 w-3.5" /> Baixar Arquivo
+                  </a>
+                </Button>
+              </div>
+            ) : (
+              <div>
+                {fileQuery.data?.truncated && (
+                  <div className="border-b bg-amber-500/10 px-3 py-1.5 text-xs text-amber-600 dark:text-amber-300">
+                    Arquivo maior que 2 MiB (visualização parcial somente leitura). Use o download streaming para
+                    baixar o arquivo completo.
+                  </div>
+                )}
+                <CodeMirror
+                  value={editorContent}
+                  height="540px"
+                  theme={theme === 'dark' ? oneDark : 'light'}
+                  extensions={extensions}
+                  readOnly={Boolean(fileQuery.data?.truncated)}
+                  onChange={(val) => setEditorContent(val)}
+                  basicSetup={{
+                    lineNumbers: true,
+                    foldGutter: true,
+                    highlightActiveLine: true,
+                    tabSize: 2,
+                  }}
+                  className="text-xs"
+                />
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Dialog Preview Diff antes de salvar */}
+      <Dialog open={showDiffDialog} onOpenChange={setShowDiffDialog}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">Diff antes de Salvar — {selectedFile}</DialogTitle>
+            <DialogDescription>Revise as linhas alteradas antes de gravar no disco da VM.</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[55vh] overflow-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
+            {diffLines.filter((l) => l.type !== 'same').length === 0 ? (
+              <p className="text-zinc-400">Nenhuma diferença detectada.</p>
+            ) : (
+              diffLines.map((line, i) => (
+                <div
+                  key={i}
+                  className={
+                    line.type === 'added'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : line.type === 'removed'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'text-zinc-500'
+                  }
+                >
+                  <span className="mr-2 inline-block w-8 select-none text-right opacity-60">{line.lineNum}</span>
+                  <span className="mr-2 select-none">
+                    {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
+                  </span>
+                  <span className="whitespace-pre-wrap break-all">{line.text}</span>
+                </div>
+              ))
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowDiffDialog(false)}>
+              Voltar ao Editor
+            </Button>
+            <Button disabled={writeMutation.isPending} onClick={() => writeMutation.mutate()}>
+              Confirmar e Salvar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Novo Arquivo / Pasta */}
+      <Dialog open={Boolean(createDialog)} onOpenChange={(o) => !o && setCreateDialog(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{createDialog === 'folder' ? 'Nova Pasta' : 'Novo Arquivo'}</DialogTitle>
+            <DialogDescription className="font-mono text-xs">Destino: {currentPath}</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder={createDialog === 'folder' ? 'nome-da-pasta' : 'arquivo.yaml'}
+            className="font-mono text-xs"
+            autoFocus
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateDialog(null)}>
+              Cancelar
+            </Button>
+            <Button disabled={!newName.trim() || createMutation.isPending} onClick={() => createMutation.mutate()}>
+              Criar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Renomear */}
+      <Dialog open={Boolean(renameTarget)} onOpenChange={(o) => !o && setRenameTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Renomear</DialogTitle>
+            <DialogDescription className="font-mono text-xs">{renameTarget?.path}</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            className="font-mono text-xs"
+            autoFocus
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenameTarget(null)}>
+              Cancelar
+            </Button>
+            <Button disabled={!renameValue.trim() || renameMutation.isPending} onClick={() => renameMutation.mutate()}>
+              Renomear
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Chmod */}
+      <Dialog open={Boolean(chmodTarget)} onOpenChange={(o) => !o && setChmodTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Alterar Permissões (chmod — PIN)</DialogTitle>
+            <DialogDescription className="font-mono text-xs">{chmodTarget?.path}</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={chmodValue}
+            onChange={(e) => setChmodValue(e.target.value)}
+            placeholder="0644 ou 0755"
+            className="font-mono text-xs"
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setChmodTarget(null)}>
+              Cancelar
+            </Button>
+            <Button disabled={chmodMutation.isPending} onClick={() => chmodMutation.mutate()}>
+              Aplicar chmod
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

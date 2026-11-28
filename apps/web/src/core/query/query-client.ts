@@ -48,6 +48,18 @@ export const queryKeys = {
     secrets: (ns: string) => ['k8s', 'secrets', ns] as const,
     pvcs: (ns: string) => ['k8s', 'pvcs', ns] as const,
   },
+  files: {
+    list: (path: string, rootMode: boolean) => ['files', 'list', path, rootMode] as const,
+    read: (path: string, rootMode: boolean) => ['files', 'read', path, rootMode] as const,
+  },
+  apps: {
+    projects: ['apps', 'projects'] as const,
+    minecraftStatus: ['apps', 'minecraft', 'status'] as const,
+    minecraftMods: ['apps', 'minecraft', 'mods'] as const,
+    minecraftProperties: ['apps', 'minecraft', 'properties'] as const,
+    minecraftJson: (fileName: string) => ['apps', 'minecraft', 'json', fileName] as const,
+    minecraftBackups: ['apps', 'minecraft', 'backups'] as const,
+  },
   audit: {
     list: (limit: number) => ['audit', 'list', limit] as const,
   },
