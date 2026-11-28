@@ -16,6 +16,10 @@ import { NetworkSecurityService } from './application/host/network-security.serv
 import { PackagesPowerService } from './application/host/packages-power.service.js';
 import { ProcessService } from './application/host/process.service.js';
 import { SystemdService } from './application/host/systemd.service.js';
+import { K8sClusterService } from './application/k8s/k8s-cluster.service.js';
+import { K8sConfigNetworkService } from './application/k8s/k8s-config-network.service.js';
+import { K8sWorkloadService } from './application/k8s/k8s-workload.service.js';
+import { K8sYamlService } from './application/k8s/k8s-yaml.service.js';
 import { MetricsCollector } from './application/metrics/metrics.collector.js';
 import { CloudflareMonitorService } from './application/monitoring/cloudflare.service.js';
 import { DiskService } from './application/monitoring/disk.service.js';
@@ -25,6 +29,7 @@ import { SystemStatusService } from './application/system/system-status.service.
 import type { AppEnv } from './config/env.js';
 import { ForbiddenError } from './domain/errors/app-error.js';
 import { MongoManager } from './infrastructure/database/mongo.js';
+import { K8sClientProvider } from './infrastructure/k8s/k8s-client.js';
 import { CommandRunner } from './infrastructure/os/command-runner.js';
 import { ProcReader } from './infrastructure/os/proc-reader.js';
 import { PtyManager } from './infrastructure/os/pty-manager.js';
@@ -36,11 +41,14 @@ import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
 import { registerHostRoutes } from './presentation/routes/host.routes.js';
+import { registerK8sRoutes } from './presentation/routes/k8s.routes.js';
 import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
 import { registerMonitoringRoutes } from './presentation/routes/monitoring.routes.js';
 import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js';
 import { registerSystemRoutes } from './presentation/routes/system.routes.js';
 import { registerHostTerminalWs } from './presentation/ws/host-terminal.ws.js';
+import { registerK8sExecWs } from './presentation/ws/k8s-exec.ws.js';
+import { registerK8sLogsWs } from './presentation/ws/k8s-logs.ws.js';
 
 export interface AppContext {
   app: FastifyInstance;
@@ -61,8 +69,10 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);
 
-  // Segurança HTTP base
+  // Segurança HTTP base (OWASP A05)
   await app.register(helmet, {
+    frameguard: { action: 'deny' },
+    referrerPolicy: { policy: 'no-referrer' },
     contentSecurityPolicy:
       env.NODE_ENV === 'production'
         ? {
@@ -73,9 +83,20 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
               fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
               imgSrc: ["'self'", 'data:', 'blob:'],
               connectSrc: ["'self'", 'wss:', 'ws:'],
+              frameAncestors: ["'none'"],
+              objectSrc: ["'none'"],
+              baseUri: ["'self'"],
             },
           }
         : false,
+  });
+
+  // OWASP A02/A05: Impede cache de respostas sensíveis da API
+  app.addHook('onSend', async (request, reply) => {
+    if (request.url.startsWith('/api/')) {
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Pragma', 'no-cache');
+    }
   });
 
   const allowedOrigins = buildAllowedOrigins(env);
@@ -125,6 +146,11 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const cronService = new CronService(runner);
   const packagesPowerService = new PackagesPowerService(runner);
   const networkSecurityService = new NetworkSecurityService(runner);
+  const k8sProvider = new K8sClientProvider(env.KUBECONFIG_PATH);
+  const k8sCluster = new K8sClusterService(k8sProvider);
+  const k8sWorkloads = new K8sWorkloadService(k8sProvider);
+  const k8sConfigNet = new K8sConfigNetworkService(k8sProvider, runner);
+  const k8sYaml = new K8sYamlService(k8sProvider);
   const snippets = new SnippetsService(mongo);
 
   // Rota pública de liveness
@@ -155,7 +181,16 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       networkSecurity: networkSecurityService,
       audit,
     });
+    await registerK8sRoutes(protectedApp, {
+      cluster: k8sCluster,
+      workloads: k8sWorkloads,
+      configNet: k8sConfigNet,
+      yaml: k8sYaml,
+      audit,
+    });
     await registerHostTerminalWs(protectedApp, { ptyManager, audit });
+    await registerK8sExecWs(protectedApp, { provider: k8sProvider, audit });
+    await registerK8sLogsWs(protectedApp, { provider: k8sProvider });
     await registerAuditRoutes(protectedApp, audit);
     await registerSnippetsRoutes(protectedApp, snippets, audit);
   });

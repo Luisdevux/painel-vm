@@ -184,4 +184,28 @@ describe('API Integration (Fase 1)', () => {
     expect(blockedReboot.statusCode).toBe(403);
     expect(blockedReboot.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
+
+  it('aplica cabeçalhos OWASP (no-store, X-Frame-Options, Referrer-Policy) e protege rotas K8s sensíveis com PIN', async () => {
+    const overview = await ctx.app.inject({ method: 'GET', url: '/api/k8s/overview' });
+    expect(overview.statusCode).toBe(200);
+    expect(overview.headers['cache-control']).toContain('no-store');
+    expect(overview.headers['x-frame-options']).toBe('DENY');
+    expect(overview.headers['referrer-policy']).toBe('no-referrer');
+    expect(overview.headers['x-content-type-options']).toBe('nosniff');
+
+    const blockedReveal = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/k8s/namespaces/tools/secrets/vmcontrol-auth/reveal',
+    });
+    expect(blockedReveal.statusCode).toBe(403);
+    expect(blockedReveal.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedApply = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/k8s/yaml/apply',
+      payload: { yaml: 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: test\n', dryRun: true },
+    });
+    expect(blockedApply.statusCode).toBe(403);
+    expect(blockedApply.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });
