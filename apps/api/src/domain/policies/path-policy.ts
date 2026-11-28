@@ -1,0 +1,124 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { PathDeniedError, SudoRequiredError } from '../errors/app-error.js';
+
+const PROTECTED_SYSTEM_DELETE_TARGETS = new Set([
+  '/',
+  '/bin',
+  '/boot',
+  '/dev',
+  '/etc',
+  '/home',
+  '/home/ubuntu',
+  '/lib',
+  '/lib64',
+  '/proc',
+  '/root',
+  '/run',
+  '/sbin',
+  '/srv',
+  '/sys',
+  '/tmp',
+  '/usr',
+  '/var',
+]);
+
+export interface ResolvePathOptions {
+  baseDir: string;
+  requestedPath: string;
+  rootMode?: boolean;
+  sudoActive?: boolean;
+  allowMissingLeaf?: boolean;
+}
+
+/**
+ * Resolve o realpath de um caminho mesmo que o arquivo/pasta folha ainda não exista,
+ * subindo até o ancestral existente mais próximo para impedir fuga via symlinks.
+ */
+function resolveRealPathAllowingMissingLeaf(target: string): string {
+  const normalized = path.resolve(target);
+  const missingSegments: string[] = [];
+  let cursor = normalized;
+
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return normalized;
+    }
+    missingSegments.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+
+  const realExisting = fs.realpathSync(cursor);
+  return missingSegments.length > 0 ? path.join(realExisting, ...missingSegments) : realExisting;
+}
+
+function isInsideOrEqual(candidate: string, base: string): boolean {
+  const rel = path.relative(base, candidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export class PathPolicy {
+  static resolveSafePath(options: ResolvePathOptions): string {
+    const {
+      baseDir,
+      requestedPath,
+      rootMode = false,
+      sudoActive = false,
+      allowMissingLeaf = false,
+    } = options;
+
+    if (requestedPath.includes('\0') || baseDir.includes('\0')) {
+      throw new PathDeniedError('Caminho inválido contendo byte nulo.');
+    }
+
+    if (rootMode) {
+      if (!sudoActive) {
+        throw new SudoRequiredError('O modo Raiz (/) exige desbloqueio via PIN.');
+      }
+      const normalizedRoot = path.resolve('/', requestedPath);
+      if (allowMissingLeaf) {
+        return resolveRealPathAllowingMissingLeaf(normalizedRoot);
+      }
+      return fs.existsSync(normalizedRoot) ? fs.realpathSync(normalizedRoot) : normalizedRoot;
+    }
+
+    const resolvedBase = fs.existsSync(baseDir) ? fs.realpathSync(baseDir) : path.resolve(baseDir);
+
+    // Strip leading slashes so requestedPath is always relative to baseDir in scoped mode
+    const cleanRel = requestedPath.replace(/^[/\\]+/, '');
+    const joined = path.resolve(resolvedBase, cleanRel);
+
+    if (!isInsideOrEqual(joined, resolvedBase)) {
+      throw new PathDeniedError('Acesso negado: tentativa de navegação fora do diretório permitido.');
+    }
+
+    const finalReal = allowMissingLeaf
+      ? resolveRealPathAllowingMissingLeaf(joined)
+      : fs.existsSync(joined)
+        ? fs.realpathSync(joined)
+        : resolveRealPathAllowingMissingLeaf(joined);
+
+    if (!isInsideOrEqual(finalReal, resolvedBase)) {
+      throw new PathDeniedError('Acesso negado: link simbólico aponta para fora do diretório permitido.');
+    }
+
+    return finalReal;
+  }
+
+  static assertSafeDeleteTarget(resolvedPath: string, scopedBaseDir?: string): void {
+    const posixNormalized = resolvedPath.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+    if (PROTECTED_SYSTEM_DELETE_TARGETS.has(posixNormalized)) {
+      throw new PathDeniedError(`Exclusão bloqueada por segurança no caminho crítico: ${posixNormalized}`);
+    }
+
+    if (scopedBaseDir) {
+      const realBase = fs.existsSync(scopedBaseDir)
+        ? fs.realpathSync(scopedBaseDir)
+        : path.resolve(scopedBaseDir);
+      if (path.resolve(resolvedPath) === path.resolve(realBase)) {
+        throw new PathDeniedError('Não é permitido excluir o diretório raiz da aplicação.');
+      }
+    }
+  }
+}

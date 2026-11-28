@@ -1,0 +1,51 @@
+import { CommandDeniedError } from '../errors/app-error.js';
+
+export interface AllowedBinaryRule {
+  allowSudo: boolean;
+}
+
+/**
+ * Allowlist explícita de executáveis permitidos via execFile (sem shell).
+ * Qualquer comando fora desta lista é rejeitado antes de tocar o SO.
+ */
+export const ALLOWED_BINARIES: Readonly<Record<string, AllowedBinaryRule>> = {
+  df: { allowSudo: false },
+  du: { allowSudo: true },
+  ss: { allowSudo: true },
+  ps: { allowSudo: false },
+  kill: { allowSudo: true },
+  systemctl: { allowSudo: true },
+  journalctl: { allowSudo: true },
+  crontab: { allowSudo: false },
+  'apt-get': { allowSudo: true },
+  'apt-cache': { allowSudo: false },
+  ufw: { allowSudo: true },
+  crictl: { allowSudo: true },
+  tar: { allowSudo: false },
+  last: { allowSudo: false },
+  ping: { allowSudo: false },
+  dig: { allowSudo: false },
+  reboot: { allowSudo: true },
+  git: { allowSudo: false },
+};
+
+export function assertCommandAllowed(binary: string, args: readonly string[], useSudo: boolean): void {
+  if (!binary || binary.includes('/') || binary.includes('\\') || binary.includes('\0')) {
+    throw new CommandDeniedError(`Binário inválido: ${binary}`);
+  }
+
+  const rule = ALLOWED_BINARIES[binary];
+  if (!rule) {
+    throw new CommandDeniedError(`Executável não autorizado: ${binary}`);
+  }
+
+  if (useSudo && !rule.allowSudo) {
+    throw new CommandDeniedError(`Elevação sudo não permitida para o binário: ${binary}`);
+  }
+
+  for (const arg of args) {
+    if (arg.includes('\0')) {
+      throw new CommandDeniedError('Argumento contém byte nulo proibido.');
+    }
+  }
+}

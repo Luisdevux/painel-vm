@@ -1,0 +1,133 @@
+import os from 'node:os';
+import type {
+  HostMetricSnapshot,
+  MetricsHistoryResponse,
+  MetricsRange,
+} from '@vmcontrol/shared';
+import { HostMetricModel } from '../../infrastructure/database/models/host-metric.model.js';
+import type { MongoManager } from '../../infrastructure/database/mongo.js';
+import type { ProcReader } from '../../infrastructure/os/proc-reader.js';
+
+const MAX_RING_POINTS = 360;
+
+const RANGE_MS: Record<MetricsRange, number> = {
+  '15m': 15 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+  '6h': 6 * 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+
+export class MetricsCollector {
+  private readonly ring: HostMetricSnapshot[] = [];
+  private collectTimer: NodeJS.Timeout | null = null;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private latest: HostMetricSnapshot | null = null;
+  private readonly hostname = os.hostname();
+
+  constructor(
+    private readonly procReader: ProcReader,
+    private readonly mongo: MongoManager,
+    private readonly collectIntervalMs: number,
+    private readonly flushIntervalMs: number,
+  ) {}
+
+  async start(): Promise<void> {
+    await this.collectOnce();
+    this.collectTimer = setInterval(() => {
+      void this.collectOnce();
+    }, this.collectIntervalMs);
+    this.collectTimer.unref();
+
+    this.flushTimer = setInterval(() => {
+      void this.flushLatestToMongo();
+    }, this.flushIntervalMs);
+    this.flushTimer.unref();
+  }
+
+  stop(): void {
+    if (this.collectTimer) {
+      clearInterval(this.collectTimer);
+      this.collectTimer = null;
+    }
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+  }
+
+  async collectOnce(): Promise<HostMetricSnapshot> {
+    const snapshot = await this.procReader.readSnapshot();
+    this.latest = snapshot;
+    this.ring.push(snapshot);
+    if (this.ring.length > MAX_RING_POINTS) {
+      this.ring.shift();
+    }
+    return snapshot;
+  }
+
+  async getLatest(): Promise<HostMetricSnapshot> {
+    if (this.latest) return this.latest;
+    return this.collectOnce();
+  }
+
+  async getHistory(range: MetricsRange): Promise<MetricsHistoryResponse> {
+    const sinceMs = Date.now() - RANGE_MS[range];
+
+    if (range !== '15m' && this.mongo.isConnected()) {
+      try {
+        const docs = await HostMetricModel.find({
+          ts: { $gte: new Date(sinceMs) },
+        })
+          .sort({ ts: 1 })
+          .limit(1500)
+          .lean();
+
+        if (docs.length > 0) {
+          return {
+            range,
+            source: 'mongodb',
+            points: docs.map((d) => ({
+              ts: d.ts.toISOString(),
+              cpu: d.cpu,
+              memory: d.memory,
+              load: d.load,
+              disk: d.disk,
+              network: d.network,
+              keepalive: d.keepalive,
+            })),
+          };
+        }
+      } catch {
+        // Fallback silencioso para memória
+      }
+    }
+
+    const points = this.ring.filter((p) => Date.parse(p.ts) >= sinceMs);
+    return {
+      range,
+      source: 'memory',
+      points,
+    };
+  }
+
+  private async flushLatestToMongo(): Promise<void> {
+    if (!this.latest || !this.mongo.isConnected()) return;
+    const snap = this.latest;
+    try {
+      await HostMetricModel.create({
+        ts: new Date(snap.ts),
+        meta: { host: this.hostname },
+        cpu: snap.cpu,
+        memory: snap.memory,
+        load: snap.load,
+        disk: snap.disk,
+        network: snap.network,
+        keepalive: snap.keepalive,
+      });
+    } catch {
+      // Ignora falha transitória para não impactar a coleta em memória
+    }
+  }
+}

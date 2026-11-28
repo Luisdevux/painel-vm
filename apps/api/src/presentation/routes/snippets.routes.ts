@@ -1,0 +1,65 @@
+import type { FastifyInstance } from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { CommandSnippetSchema, CreateSnippetBodySchema } from '@vmcontrol/shared';
+import type { AuditService } from '../../application/audit/audit.service.js';
+import type { SnippetsService } from '../../application/snippets/snippets.service.js';
+
+export async function registerSnippetsRoutes(
+  app: FastifyInstance,
+  snippets: SnippetsService,
+  audit: AuditService,
+): Promise<void> {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  typed.get(
+    '/api/snippets',
+    {
+      schema: { response: { 200: z.array(CommandSnippetSchema) } },
+    },
+    async () => snippets.list(),
+  );
+
+  typed.post(
+    '/api/snippets',
+    {
+      schema: {
+        body: CreateSnippetBodySchema,
+        response: { 201: CommandSnippetSchema },
+      },
+    },
+    async (request, reply) => {
+      const created = await snippets.create(request.body);
+      await audit.record({
+        actorEmail: request.actor!.email,
+        action: 'snippets.create',
+        resource: 'snippets',
+        target: created.name,
+        status: 'success',
+        ip: request.ip,
+      });
+      return reply.status(201).send(created);
+    },
+  );
+
+  typed.delete(
+    '/api/snippets/:id',
+    {
+      schema: {
+        params: z.object({ id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'ID inválido') }),
+      },
+    },
+    async (request) => {
+      await snippets.remove(request.params.id);
+      await audit.record({
+        actorEmail: request.actor!.email,
+        action: 'snippets.delete',
+        resource: 'snippets',
+        target: request.params.id,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+}

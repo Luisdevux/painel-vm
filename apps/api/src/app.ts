@@ -1,0 +1,144 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import websocket from '@fastify/websocket';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { AuditService } from './application/audit/audit.service.js';
+import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
+import { SudoPinService } from './application/auth/sudo-pin.service.js';
+import { MetricsCollector } from './application/metrics/metrics.collector.js';
+import { SnippetsService } from './application/snippets/snippets.service.js';
+import { SystemStatusService } from './application/system/system-status.service.js';
+import type { AppEnv } from './config/env.js';
+import { ForbiddenError } from './domain/errors/app-error.js';
+import { MongoManager } from './infrastructure/database/mongo.js';
+import { CommandRunner } from './infrastructure/os/command-runner.js';
+import { ProcReader } from './infrastructure/os/proc-reader.js';
+import { LocalSecurityStore } from './infrastructure/security/local-security-store.js';
+import { createAuthMiddleware } from './presentation/middlewares/auth.middleware.js';
+import { errorHandler } from './presentation/middlewares/error-handler.js';
+import { buildAllowedOrigins, createOriginGuard } from './presentation/middlewares/origin-guard.js';
+import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
+import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
+import { registerHealthRoutes } from './presentation/routes/health.routes.js';
+import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
+import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js';
+import { registerSystemRoutes } from './presentation/routes/system.routes.js';
+
+export interface AppContext {
+  app: FastifyInstance;
+  mongo: MongoManager;
+  metricsCollector: MetricsCollector;
+  sudoPin: SudoPinService;
+}
+
+export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promise<AppContext> {
+  const app = Fastify({
+    logger: opts?.logger ?? env.NODE_ENV !== 'test',
+    trustProxy: true,
+  });
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+  app.setErrorHandler(errorHandler);
+
+  // Segurança HTTP base
+  await app.register(helmet, {
+    contentSecurityPolicy:
+      env.NODE_ENV === 'production'
+        ? {
+            directives: {
+              defaultSrc: ["'self'"],
+              scriptSrc: ["'self'"],
+              styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+              fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+              imgSrc: ["'self'", 'data:', 'blob:'],
+              connectSrc: ["'self'", 'wss:', 'ws:'],
+            },
+          }
+        : false,
+  });
+
+  const allowedOrigins = buildAllowedOrigins(env);
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      if (!origin || allowedOrigins.has(origin)) {
+        cb(null, true);
+        return;
+      }
+      cb(new ForbiddenError(`Origin não autorizado: ${origin}`), false);
+    },
+    credentials: true,
+  });
+
+  await app.register(cookie);
+  await app.register(rateLimit, {
+    max: 300,
+    timeWindow: '1 minute',
+  });
+  await app.register(websocket);
+
+  // Infraestrutura e serviços (DI explícito)
+  const mongo = new MongoManager(env.MONGODB_URI);
+  const runner = new CommandRunner();
+  const procReader = new ProcReader(runner);
+  const localStore = new LocalSecurityStore(env.localSecurityStoreAbs);
+  const cfJwt = new CloudflareJwtService({
+    teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
+    audience: env.CF_ACCESS_AUD,
+    allowedEmails: env.allowedEmails,
+  });
+  const sudoPin = new SudoPinService(env.SUDO_COOKIE_SECRET, env.SUDO_TTL_SECONDS, mongo, localStore);
+  const audit = new AuditService(mongo);
+  const systemStatus = new SystemStatusService(env, mongo);
+  const metricsCollector = new MetricsCollector(
+    procReader,
+    mongo,
+    env.METRICS_COLLECT_INTERVAL_MS,
+    env.METRICS_FLUSH_INTERVAL_MS,
+  );
+  const snippets = new SnippetsService(mongo);
+
+  // Rota pública de liveness
+  await registerHealthRoutes(app);
+
+  // Rotas autenticadas da API
+  const originGuard = createOriginGuard(env);
+  const authenticate = createAuthMiddleware(env, cfJwt, sudoPin);
+
+  await app.register(async (protectedApp) => {
+    protectedApp.addHook('onRequest', originGuard);
+    protectedApp.addHook('onRequest', authenticate);
+
+    await registerAuthRoutes(protectedApp, { env, sudoPin, audit });
+    await registerSystemRoutes(protectedApp, systemStatus);
+    await registerMetricsRoutes(protectedApp, metricsCollector);
+    await registerAuditRoutes(protectedApp, audit);
+    await registerSnippetsRoutes(protectedApp, snippets, audit);
+  });
+
+  // Em produção (ou quando dist do frontend existir), serve a SPA React compilada
+  const webDistDir = path.resolve(env.repoRoot, 'apps/web/dist');
+  if (fs.existsSync(webDistDir)) {
+    await app.register(fastifyStatic, {
+      root: webDistDir,
+      prefix: '/',
+      wildcard: false,
+    });
+
+    app.setNotFoundHandler((request, reply) => {
+      if (request.url.startsWith('/api/')) {
+        void reply.status(404).send({ code: 'NOT_FOUND', message: 'Endpoint não encontrado.' });
+        return;
+      }
+      void reply.sendFile('index.html');
+    });
+  }
+
+  return { app, mongo, metricsCollector, sudoPin };
+}

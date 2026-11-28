@@ -1,0 +1,113 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp, type AppContext } from './app.js';
+import { loadEnv } from './config/env.js';
+
+describe('API Integration (Fase 1)', () => {
+  let tmpDir: string;
+  let ctx: AppContext;
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmcontrol-app-test-'));
+    const env = loadEnv({
+      NODE_ENV: 'test',
+      HOST: '127.0.0.1',
+      PORT: '3099',
+      PUBLIC_ORIGIN: 'https://luisfelipe.dpdns.org',
+      CF_ACCESS_TEAM_DOMAIN: 'https://luisfelipevm.cloudflareaccess.com',
+      DEV_AUTH_BYPASS: 'true',
+      DEV_USER_EMAIL: 'tester@vmcontrol.local',
+      SUDO_COOKIE_SECRET: 'integration-test-secret-key-0123456789abcdef',
+      LOCAL_SECURITY_STORE: path.join(tmpDir, 'security.json'),
+      MONGODB_URI: '',
+    });
+    ctx = await buildApp(env, { logger: false });
+  });
+
+  afterEach(async () => {
+    ctx.metricsCollector.stop();
+    await ctx.app.close();
+    await ctx.mongo.disconnect();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('responde /api/health sem autenticação', async () => {
+    const res = await ctx.app.inject({ method: 'GET', url: '/api/health' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true });
+  });
+
+  it('retorna sessão autenticada e completa fluxo setup PIN -> unlock -> lock', async () => {
+    const sess1 = await ctx.app.inject({ method: 'GET', url: '/api/auth/session' });
+    expect(sess1.statusCode).toBe(200);
+    expect(sess1.json()).toMatchObject({
+      authenticated: true,
+      email: 'tester@vmcontrol.local',
+      pinConfigured: false,
+      sudoActive: false,
+    });
+
+    const setup = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    expect(setup.statusCode).toBe(200);
+
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    expect(unlock.statusCode).toBe(200);
+    expect(unlock.json()).toMatchObject({ active: true });
+    const setCookie = unlock.headers['set-cookie'];
+    expect(setCookie).toBeDefined();
+
+    const cookieHeader = Array.isArray(setCookie) ? setCookie[0]! : String(setCookie);
+    const cookiePair = cookieHeader.split(';')[0]!;
+
+    const sess2 = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/auth/session',
+      headers: { cookie: cookiePair },
+    });
+    expect(sess2.statusCode).toBe(200);
+    expect(sess2.json()).toMatchObject({ pinConfigured: true, sudoActive: true });
+
+    const lock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/lock',
+      headers: { cookie: cookiePair },
+    });
+    expect(lock.statusCode).toBe(200);
+    expect(lock.json()).toMatchObject({ active: false });
+  });
+
+  it('bloqueia mutações vindas de Origin não autorizado (anti-CSRF)', async () => {
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      headers: { origin: 'https://evil.attacker.com' },
+      payload: { pin: '654321' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('retorna status do sistema, métricas ao vivo e eventos de auditoria', async () => {
+    const statusRes = await ctx.app.inject({ method: 'GET', url: '/api/system/status' });
+    expect(statusRes.statusCode).toBe(200);
+    expect(statusRes.json().services.mongodb.status).toBe('disabled');
+
+    const metricsRes = await ctx.app.inject({ method: 'GET', url: '/api/metrics/latest' });
+    expect(metricsRes.statusCode).toBe(200);
+    expect(metricsRes.json().cpu.cores).toBeGreaterThan(0);
+
+    const auditRes = await ctx.app.inject({ method: 'GET', url: '/api/audit?limit=10' });
+    expect(auditRes.statusCode).toBe(200);
+    expect(auditRes.json().source).toBe('memory');
+  });
+});
