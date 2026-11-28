@@ -33,6 +33,7 @@ const EnvSchema = z.object({
 
   APLICACOES_ROOT: z.string().default('/home/ubuntu/aplicacoes'),
   KUBECONFIG_PATH: z.string().default('/home/ubuntu/.kube/config'),
+  DOCKER_SOCKET_PATH: z.string().default('/var/run/docker.sock'),
   METRICS_COLLECT_INTERVAL_MS: z.coerce.number().int().min(2000).max(60000).default(5000),
   METRICS_FLUSH_INTERVAL_MS: z.coerce.number().int().min(10000).max(300000).default(60000),
 });

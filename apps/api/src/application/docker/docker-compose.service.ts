@@ -1,0 +1,247 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import type {
+  DockerSaveStackBody,
+  DockerStack,
+  DockerStackAction,
+  DockerStackFilesResponse,
+} from '@vmcontrol/shared';
+import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import {
+  assertSafeComposeYaml,
+  assertValidStackName,
+} from '../../domain/policies/docker-validators.js';
+import { PathPolicy } from '../../domain/policies/path-policy.js';
+import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
+import type { DockerService } from './docker.service.js';
+
+const COMPOSE_FILENAMES = ['compose.yml', 'compose.yaml', 'docker-compose.yml', 'docker-compose.yaml'];
+
+function findComposeFileInDir(dir: string): string | null {
+  for (const name of COMPOSE_FILENAMES) {
+    const candidate = path.join(dir, name);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Gerenciador dinâmico de Stacks Docker Compose:
+ * - Descobre automaticamente pastas com docker-compose.yml / compose.yml dentro de APLICACOES_ROOT
+ *   e projetos ativos reportados pelos labels do Docker Engine (ZERO hardcode!).
+ * - Executa `docker compose` via execFile (shell: false) através do CommandRunner.
+ */
+export class DockerComposeService {
+  private readonly defaultStacksDir: string;
+
+  constructor(
+    private readonly aplicacoesRoot: string,
+    private readonly docker: DockerService,
+    private readonly runner: CommandRunner,
+  ) {
+    this.defaultStacksDir = path.join(aplicacoesRoot, 'docker-stacks');
+  }
+
+  private async scanComposeDirectories(): Promise<Map<string, { dirPath: string; composeFile: string }>> {
+    const found = new Map<string, { dirPath: string; composeFile: string }>();
+    if (!fs.existsSync(this.aplicacoesRoot)) return found;
+
+    const visit = async (dir: string, depth: number) => {
+      if (depth > 2) return;
+      let dirents: fs.Dirent[];
+      try {
+        dirents = await fsp.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const d of dirents) {
+        if (!d.isDirectory() || d.isSymbolicLink()) continue;
+        if (d.name === 'node_modules' || d.name === '.git' || d.name === 'dist') continue;
+        const sub = path.join(dir, d.name);
+        const composeFile = findComposeFileInDir(sub);
+        if (composeFile) {
+          const stackName = d.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+          if (!found.has(stackName)) {
+            found.set(stackName, { dirPath: sub, composeFile });
+          }
+        } else if (depth < 2) {
+          await visit(sub, depth + 1);
+        }
+      }
+    };
+
+    await visit(this.aplicacoesRoot, 0);
+    return found;
+  }
+
+  async listStacks(): Promise<DockerStack[]> {
+    const [diskStacks, containers] = await Promise.all([
+      this.scanComposeDirectories(),
+      this.docker.listContainers(false),
+    ]);
+
+    const byProject = new Map<
+      string,
+      { running: number; total: number; services: Set<string> }
+    >();
+
+    for (const c of containers) {
+      if (!c.composeProject) continue;
+      const proj = c.composeProject.toLowerCase();
+      const entry = byProject.get(proj) ?? { running: 0, total: 0, services: new Set<string>() };
+      entry.total += 1;
+      if (c.state === 'running') entry.running += 1;
+      if (c.composeService) entry.services.add(c.composeService);
+      byProject.set(proj, entry);
+    }
+
+    const allNames = new Set<string>([...diskStacks.keys(), ...byProject.keys()]);
+    const stacks: DockerStack[] = [];
+
+    for (const name of Array.from(allNames).sort()) {
+      const disk = diskStacks.get(name);
+      const live = byProject.get(name);
+      let yamlServices: string[] = [];
+      let hasEnvFile = false;
+
+      if (disk) {
+        hasEnvFile = fs.existsSync(path.join(disk.dirPath, '.env'));
+        try {
+          const content = await fsp.readFile(disk.composeFile, 'utf8');
+          yamlServices = assertSafeComposeYaml(content).services;
+        } catch {
+          // ignore malformed YAML during listing
+        }
+      }
+
+      const mergedServices = Array.from(
+        new Set([...yamlServices, ...(live ? Array.from(live.services) : [])]),
+      ).sort();
+      const runningServices = live?.running ?? 0;
+      const totalServices = Math.max(live?.total ?? 0, yamlServices.length);
+      const status: DockerStack['status'] =
+        runningServices === 0
+          ? 'stopped'
+          : totalServices > 0 && runningServices >= totalServices
+            ? 'running'
+            : 'partial';
+
+      stacks.push({
+        name,
+        dirPath: disk?.dirPath ?? null,
+        composeFile: disk ? path.basename(disk.composeFile) : null,
+        editable: Boolean(disk),
+        status,
+        runningServices,
+        totalServices,
+        services: mergedServices,
+        hasEnvFile,
+      });
+    }
+
+    return stacks;
+  }
+
+  async getStackFiles(rawName: string): Promise<DockerStackFilesResponse> {
+    const name = assertValidStackName(rawName);
+    const diskStacks = await this.scanComposeDirectories();
+    const found = diskStacks.get(name);
+    if (!found) {
+      throw new NotFoundError(`Stack Compose "${name}" não encontrada em ${this.aplicacoesRoot}.`);
+    }
+
+    const composeYaml = await fsp.readFile(found.composeFile, 'utf8');
+    const envPath = path.join(found.dirPath, '.env');
+    const envContent = fs.existsSync(envPath) ? await fsp.readFile(envPath, 'utf8') : '';
+
+    return {
+      name,
+      composeFile: path.basename(found.composeFile),
+      composeYaml,
+      envContent,
+    };
+  }
+
+  async saveStack(body: DockerSaveStackBody): Promise<DockerStackFilesResponse> {
+    const name = assertValidStackName(body.name);
+    assertSafeComposeYaml(body.composeYaml);
+
+    const diskStacks = await this.scanComposeDirectories();
+    const existing = diskStacks.get(name);
+
+    const targetDir = existing
+      ? existing.dirPath
+      : PathPolicy.resolveSafePath({
+          baseDir: this.aplicacoesRoot,
+          requestedPath: path.relative(this.aplicacoesRoot, path.join(this.defaultStacksDir, name)),
+          rootMode: false,
+          sudoActive: false,
+          allowMissingLeaf: true,
+        });
+
+    await fsp.mkdir(targetDir, { recursive: true });
+    const composePath = existing?.composeFile ?? path.join(targetDir, 'compose.yml');
+    await fsp.writeFile(composePath, body.composeYaml, 'utf8');
+
+    const envPath = path.join(targetDir, '.env');
+    if (body.envContent.trim()) {
+      await fsp.writeFile(envPath, `${body.envContent.replace(/\r\n/g, '\n').trimEnd()}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      await fsp.chmod(envPath, 0o600).catch(() => undefined);
+    } else if (fs.existsSync(envPath)) {
+      await fsp.writeFile(envPath, '', { encoding: 'utf8', mode: 0o600 });
+    }
+
+    return {
+      name,
+      composeFile: path.basename(composePath),
+      composeYaml: body.composeYaml,
+      envContent: body.envContent,
+    };
+  }
+
+  async runAction(rawName: string, action: DockerStackAction): Promise<{ ok: boolean; output: string }> {
+    const name = assertValidStackName(rawName);
+    const diskStacks = await this.scanComposeDirectories();
+    const found = diskStacks.get(name);
+    if (!found) {
+      throw new NotFoundError(`Stack "${name}" não possui arquivo Compose gerenciado neste host.`);
+    }
+
+    // Revalida YAML antes de invocar docker compose
+    const yamlText = await fsp.readFile(found.composeFile, 'utf8');
+    assertSafeComposeYaml(yamlText);
+
+    const baseArgs = ['compose', '-f', found.composeFile, '-p', name];
+    let actionArgs: string[];
+    switch (action) {
+      case 'up':
+        actionArgs = [...baseArgs, 'up', '-d', '--remove-orphans'];
+        break;
+      case 'down':
+        actionArgs = [...baseArgs, 'down'];
+        break;
+      case 'restart':
+        actionArgs = [...baseArgs, 'restart'];
+        break;
+      case 'pull':
+        actionArgs = [...baseArgs, 'pull'];
+        break;
+      default:
+        throw new ValidationError(`Ação Compose inválida: ${action}`);
+    }
+
+    const res = await this.runner.run('docker', actionArgs, {
+      cwd: found.dirPath,
+      timeoutMs: 300_000,
+    });
+    const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
+    return { ok: true, output: combined || `docker compose ${action} concluído.` };
+  }
+}

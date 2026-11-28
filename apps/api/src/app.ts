@@ -15,6 +15,8 @@ import { AuditService } from './application/audit/audit.service.js';
 import { AllowedEmailsService } from './application/auth/allowed-emails.service.js';
 import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
 import { SudoPinService } from './application/auth/sudo-pin.service.js';
+import { DockerComposeService } from './application/docker/docker-compose.service.js';
+import { DockerService } from './application/docker/docker.service.js';
 import { FileManagerService } from './application/files/file-manager.service.js';
 import { CronService } from './application/host/cron.service.js';
 import { NetworkSecurityService } from './application/host/network-security.service.js';
@@ -34,6 +36,7 @@ import { SystemStatusService } from './application/system/system-status.service.
 import type { AppEnv } from './config/env.js';
 import { ForbiddenError } from './domain/errors/app-error.js';
 import { MongoManager } from './infrastructure/database/mongo.js';
+import { DockerEngineClient } from './infrastructure/docker/docker-client.js';
 import { K8sClientProvider } from './infrastructure/k8s/k8s-client.js';
 import { CommandRunner } from './infrastructure/os/command-runner.js';
 import { ProcReader } from './infrastructure/os/proc-reader.js';
@@ -45,6 +48,7 @@ import { buildAllowedOrigins, createOriginGuard } from './presentation/middlewar
 import { registerAppsRoutes } from './presentation/routes/apps.routes.js';
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
+import { registerDockerRoutes } from './presentation/routes/docker.routes.js';
 import { registerFilesRoutes } from './presentation/routes/files.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
 import { registerHostRoutes } from './presentation/routes/host.routes.js';
@@ -53,6 +57,8 @@ import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
 import { registerMonitoringRoutes } from './presentation/routes/monitoring.routes.js';
 import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js';
 import { registerSystemRoutes } from './presentation/routes/system.routes.js';
+import { registerDockerExecWs } from './presentation/ws/docker-exec.ws.js';
+import { registerDockerLogsWs } from './presentation/ws/docker-logs.ws.js';
 import { registerHostTerminalWs } from './presentation/ws/host-terminal.ws.js';
 import { registerK8sExecWs } from './presentation/ws/k8s-exec.ws.js';
 import { registerK8sLogsWs } from './presentation/ws/k8s-logs.ws.js';
@@ -166,6 +172,9 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const k8sWorkloads = new K8sWorkloadService(k8sProvider);
   const k8sConfigNet = new K8sConfigNetworkService(k8sProvider, runner);
   const k8sYaml = new K8sYamlService(k8sProvider);
+  const dockerClient = new DockerEngineClient(env.DOCKER_SOCKET_PATH);
+  const dockerService = new DockerService(dockerClient);
+  const dockerComposeService = new DockerComposeService(env.APLICACOES_ROOT, dockerService, runner);
   const fileManager = new FileManagerService(env.APLICACOES_ROOT, runner);
   const minecraftService = new MinecraftService(
     env.APLICACOES_ROOT,
@@ -217,6 +226,11 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       yaml: k8sYaml,
       audit,
     });
+    await registerDockerRoutes(protectedApp, {
+      docker: dockerService,
+      compose: dockerComposeService,
+      audit,
+    });
     await registerFilesRoutes(protectedApp, { files: fileManager, audit });
     await registerAppsRoutes(protectedApp, {
       minecraft: minecraftService,
@@ -226,6 +240,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerHostTerminalWs(protectedApp, { ptyManager, audit });
     await registerK8sExecWs(protectedApp, { provider: k8sProvider, audit });
     await registerK8sLogsWs(protectedApp, { provider: k8sProvider });
+    await registerDockerExecWs(protectedApp, { client: dockerClient, audit });
+    await registerDockerLogsWs(protectedApp, { client: dockerClient });
     await registerAuditRoutes(protectedApp, audit);
     await registerSnippetsRoutes(protectedApp, snippets, audit);
   });

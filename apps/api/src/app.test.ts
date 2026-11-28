@@ -305,4 +305,27 @@ describe('API Integration (Fase 1)', () => {
     expect(removed.statusCode).toBe(200);
     expect(removed.json().emails).toHaveLength(0);
   });
+
+  it('responde degradação graciosa do Docker Engine e exige PIN em mutações Docker', async () => {
+    const overview = await ctx.app.inject({ method: 'GET', url: '/api/docker/overview' });
+    expect(overview.statusCode).toBe(200);
+    expect(overview.json()).toHaveProperty('available');
+    expect(overview.json()).toHaveProperty('summary');
+
+    const blockedPrune = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/docker/prune',
+      payload: { target: 'images' },
+    });
+    expect(blockedPrune.statusCode).toBe(403);
+    expect(blockedPrune.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedStack = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/docker/stacks',
+      payload: { name: 'demo', composeYaml: 'services:\n  web:\n    image: nginx:alpine\n' },
+    });
+    expect(blockedStack.statusCode).toBe(403);
+    expect(blockedStack.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });

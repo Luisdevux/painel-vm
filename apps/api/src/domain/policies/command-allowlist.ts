@@ -22,6 +22,7 @@ export const ALLOWED_BINARIES: Readonly<Record<string, AllowedBinaryRule>> = {
   apt: { allowSudo: false },
   ufw: { allowSudo: true },
   crictl: { allowSudo: true },
+  docker: { allowSudo: false },
   kubectl: { allowSudo: false },
   tar: { allowSudo: false },
   unzip: { allowSudo: false },
