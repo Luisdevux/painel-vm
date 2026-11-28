@@ -1,0 +1,32 @@
+[Unit]
+Description=VM Control v2 — Console Administrativo da VM Oracle (Fastify + React)
+Documentation=https://github.com/Luisdevux/painel-vm
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/aplicacoes/painel-vm
+EnvironmentFile=/home/ubuntu/aplicacoes/painel-vm/.env
+ExecStart=/usr/bin/env node /home/ubuntu/aplicacoes/painel-vm/apps/api/dist/main.js
+Restart=always
+RestartSec=3
+
+# Hardening de processo (compatível com sudo cirúrgico e acesso ao K3s/aplicacoes)
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectHome=false
+UMask=0027
+
+# Limites conservadores para ARM64
+LimitNOFILE=65536
+MemoryMax=512M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vmcontrol
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Builds
+dist/
+build/
+*.tsbuildinfo
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+kubeconfig
+kubeconfig.yaml
+
+# Local fallback security store
+.vmcontrol/
+data/
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Coverage & IDE
+coverage/
+.vscode/
+!.vscode/extensions.json

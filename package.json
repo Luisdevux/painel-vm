@@ -1,0 +1,23 @@
+{
+  "name": "painel-vm",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Painel completo de gerenciamento de baixo nível Linux + K3s para VM Oracle ARM64",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@vmcontrol/shared",
+    "build:api": "npm run build --workspace=@vmcontrol/api",
+    "build:web": "npm run build --workspace=@vmcontrol/web",
+    "build": "npm run build:shared && npm run build:api && npm run build:web",
+    "dev:api": "npm run dev --workspace=@vmcontrol/api",
+    "dev:web": "npm run dev --workspace=@vmcontrol/web",
+    "typecheck": "npm run typecheck --workspace=@vmcontrol/shared && npm run typecheck --workspace=@vmcontrol/api && npm run typecheck --workspace=@vmcontrol/web",
+    "test": "npm run test --workspace=@vmcontrol/api"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
