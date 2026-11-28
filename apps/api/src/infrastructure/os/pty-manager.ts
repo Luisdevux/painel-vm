@@ -1,0 +1,179 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ForbiddenError } from '../../domain/errors/app-error.js';
+
+export interface PtySessionHandle {
+  id: string;
+  asRoot: boolean;
+  shell: string;
+  write: (data: string) => void;
+  resize: (cols: number, rows: number) => void;
+  kill: () => void;
+  onData: (cb: (chunk: string) => void) => void;
+  onExit: (cb: (code: number) => void) => void;
+}
+
+const MAX_SESSIONS = 6;
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+export class PtyManager {
+  private readonly activeSessions = new Map<string, () => void>();
+  private readonly bridgePath: string;
+
+  constructor(repoRoot: string) {
+    this.bridgePath = path.resolve(repoRoot, 'apps/api/src/infrastructure/os/pty-bridge.py');
+  }
+
+  getActiveCount(): number {
+    return this.activeSessions.size;
+  }
+
+  spawnSession(opts: { asRoot: boolean; cols: number; rows: number }): PtySessionHandle {
+    if (this.activeSessions.size >= MAX_SESSIONS) {
+      throw new ForbiddenError(`Limite máximo de ${MAX_SESSIONS} terminais simultâneos atingido.`);
+    }
+
+    const id = crypto.randomUUID();
+    const cols = Math.max(20, Math.min(400, Math.floor(opts.cols || 120)));
+    const rows = Math.max(5, Math.min(200, Math.floor(opts.rows || 32)));
+
+    if (process.platform === 'linux') {
+      return this.spawnLinuxPty(id, opts.asRoot, cols, rows);
+    }
+    return this.spawnFallbackShell(id, opts.asRoot);
+  }
+
+  private spawnLinuxPty(id: string, asRoot: boolean, cols: number, rows: number): PtySessionHandle {
+    const shell = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+    const bin = asRoot ? 'sudo' : '/usr/bin/python3';
+    const args = asRoot
+      ? ['-n', '--', '/usr/bin/python3', '-u', this.bridgePath, shell, String(cols), String(rows)]
+      : ['-u', this.bridgePath, shell, String(cols), String(rows)];
+
+    const child = spawn(bin, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: asRoot ? '/root' : (process.env.HOME ?? '/home/ubuntu'),
+      env: {
+        PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        HOME: asRoot ? '/root' : (process.env.HOME ?? '/home/ubuntu'),
+        LANG: 'C.UTF-8',
+        TERM: 'xterm-256color',
+      },
+    });
+
+    const sendFrame = (payload: Record<string, unknown>) => {
+      if (!child.killed && child.stdin.writable) {
+        child.stdin.write(`${JSON.stringify(payload)}\n`);
+      }
+    };
+
+    return this.wrapChildProcess(
+      id,
+      child,
+      asRoot,
+      shell,
+      (data) => sendFrame({ t: 'i', d: Buffer.from(data, 'utf8').toString('base64') }),
+      (c, r) => sendFrame({ t: 'r', c, r }),
+    );
+  }
+
+  private spawnFallbackShell(id: string, asRoot: boolean): PtySessionHandle {
+    const shell = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
+    const args = process.platform === 'win32' ? ['-NoLogo', '-NoProfile'] : [];
+    const child = spawn(shell, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    return this.wrapChildProcess(
+      id,
+      child,
+      asRoot,
+      shell,
+      (data) => {
+        if (!child.killed && child.stdin.writable) {
+          child.stdin.write(data.replace(/\r/g, '\r\n'));
+        }
+      },
+      () => {},
+    );
+  }
+
+  private wrapChildProcess(
+    id: string,
+    child: ChildProcess,
+    asRoot: boolean,
+    shell: string,
+    writeFn: (data: string) => void,
+    resizeFn: (cols: number, rows: number) => void,
+  ): PtySessionHandle {
+    let idleTimer: NodeJS.Timeout | null = null;
+    const dataListeners: Array<(chunk: string) => void> = [];
+    const exitListeners: Array<(code: number) => void> = [];
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      this.activeSessions.delete(id);
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // já encerrado
+      }
+    };
+
+    const bumpIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        cleanup();
+      }, IDLE_TIMEOUT_MS);
+      idleTimer.unref();
+    };
+    bumpIdle();
+
+    this.activeSessions.set(id, cleanup);
+
+    const emitData = (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      for (const cb of dataListeners) cb(text);
+    };
+
+    child.stdout?.on('data', emitData);
+    child.stderr?.on('data', emitData);
+    child.on('close', (code) => {
+      cleanup();
+      for (const cb of exitListeners) cb(code ?? 0);
+    });
+
+    return {
+      id,
+      asRoot,
+      shell,
+      write: (data) => {
+        bumpIdle();
+        writeFn(data);
+      },
+      resize: (cols, rows) => {
+        bumpIdle();
+        resizeFn(cols, rows);
+      },
+      kill: cleanup,
+      onData: (cb) => {
+        dataListeners.push(cb);
+      },
+      onExit: (cb) => {
+        exitListeners.push(cb);
+      },
+    };
+  }
+
+  killAll(): void {
+    for (const killFn of this.activeSessions.values()) {
+      killFn();
+    }
+    this.activeSessions.clear();
+  }
+}

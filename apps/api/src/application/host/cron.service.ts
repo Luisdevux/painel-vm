@@ -1,0 +1,186 @@
+import { spawn } from 'node:child_process';
+import type {
+  CreateCronJobBody,
+  CronJob,
+  CronListResponse,
+  CronRunResult,
+} from '@vmcontrol/shared';
+import { NotFoundError } from '../../domain/errors/app-error.js';
+import {
+  assertSafeCronCommand,
+  assertSafeCronSchedule,
+} from '../../domain/policies/host-validators.js';
+import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
+
+const CRON_LINE_RE =
+  /^(#\s*)?((?:@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))|(?:[^\s]+\s+[^\s]+\s+[^\s]+\s+[^\s]+\s+[^\s]+))\s+(.+)$/;
+
+export function parseCrontabLines(raw: string): CronJob[] {
+  const lines = raw.split('\n');
+  const jobs: CronJob[] = [];
+  let pendingComment: string | null = null;
+
+  lines.forEach((origLine, idx) => {
+    const trimmed = origLine.trim();
+    if (!trimmed) {
+      pendingComment = null;
+      return;
+    }
+
+    // Linha de definição de variável (ex: SHELL=/bin/bash)
+    if (!trimmed.startsWith('#') && /^[A-Z_][A-Z0-9_]*=/.test(trimmed)) {
+      pendingComment = null;
+      return;
+    }
+
+    const match = trimmed.match(CRON_LINE_RE);
+    if (match) {
+      const isDisabled = Boolean(match[1]);
+      const schedule = match[2]!.trim();
+      const command = match[3]!.trim();
+      jobs.push({
+        index: idx,
+        schedule,
+        command,
+        enabled: !isDisabled,
+        comment: pendingComment,
+        raw: origLine,
+      });
+      pendingComment = null;
+      return;
+    }
+
+    if (trimmed.startsWith('#')) {
+      const cleanComment = trimmed.replace(/^#+\s*/, '').trim();
+      if (cleanComment) pendingComment = cleanComment;
+    }
+  });
+
+  return jobs;
+}
+
+export class CronService {
+  constructor(private readonly runner: CommandRunner) {}
+
+  private async readRawCrontab(): Promise<string> {
+    if (process.platform !== 'linux') return '';
+    try {
+      const { stdout } = await this.runner.run('crontab', ['-l'], { timeoutMs: 5000 });
+      return stdout;
+    } catch {
+      // Usuário sem crontab configurado retorna exit code 1 ("no crontab for ubuntu")
+      return '';
+    }
+  }
+
+  private async writeRawCrontab(content: string): Promise<void> {
+    if (process.platform !== 'linux') return;
+    const normalized = content.endsWith('\n') ? content : `${content}\n`;
+
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn('crontab', ['-'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (d: Buffer) => {
+        stderr += d.toString('utf8');
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || `crontab falhou com código ${code}`));
+      });
+      child.stdin.write(normalized, 'utf8');
+      child.stdin.end();
+    });
+  }
+
+  async list(): Promise<CronListResponse> {
+    const raw = await this.readRawCrontab();
+    return {
+      user: process.env.USER ?? 'ubuntu',
+      jobs: parseCrontabLines(raw),
+    };
+  }
+
+  async create(body: CreateCronJobBody): Promise<CronListResponse> {
+    const schedule = assertSafeCronSchedule(body.schedule);
+    const command = assertSafeCronCommand(body.command);
+    const raw = await this.readRawCrontab();
+    const lines = raw ? raw.replace(/\n+$/, '').split('\n') : [];
+
+    if (body.comment?.trim()) {
+      lines.push(`# ${body.comment.trim().replace(/[\r\n]/g, ' ')}`);
+    }
+    const prefix = body.enabled ? '' : '# ';
+    lines.push(`${prefix}${schedule} ${command}`);
+
+    await this.writeRawCrontab(lines.join('\n'));
+    return this.list();
+  }
+
+  async toggle(index: number, enabled: boolean): Promise<CronListResponse> {
+    const raw = await this.readRawCrontab();
+    const lines = raw.split('\n');
+    const jobs = parseCrontabLines(raw);
+    const target = jobs.find((j) => j.index === index);
+    if (!target) throw new NotFoundError('Cron job não encontrado.');
+
+    lines[index] = `${enabled ? '' : '# '}${target.schedule} ${target.command}`;
+    await this.writeRawCrontab(lines.join('\n'));
+    return this.list();
+  }
+
+  async remove(index: number): Promise<CronListResponse> {
+    const raw = await this.readRawCrontab();
+    const lines = raw.split('\n');
+    const jobs = parseCrontabLines(raw);
+    const target = jobs.find((j) => j.index === index);
+    if (!target) throw new NotFoundError('Cron job não encontrado.');
+
+    lines.splice(index, 1);
+    await this.writeRawCrontab(lines.join('\n'));
+    return this.list();
+  }
+
+  async runJobByIndex(index: number): Promise<CronRunResult> {
+    const raw = await this.readRawCrontab();
+    const jobs = parseCrontabLines(raw);
+    const target = jobs.find((j) => j.index === index);
+    if (!target) throw new NotFoundError('Cron job não encontrado.');
+
+    if (process.platform !== 'linux') {
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `[dev] Simulando execução de: ${target.command}`,
+        stderr: '',
+        durationMs: 5,
+      };
+    }
+
+    const started = performance.now();
+    return new Promise<CronRunResult>((resolve) => {
+      const child = spawn('/bin/sh', ['-c', target.command], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 120_000,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d: Buffer) => {
+        if (stdout.length < 64_000) stdout += d.toString('utf8');
+      });
+      child.stderr.on('data', (d: Buffer) => {
+        if (stderr.length < 32_000) stderr += d.toString('utf8');
+      });
+      child.on('close', (code) => {
+        const exitCode = code ?? 1;
+        resolve({
+          ok: exitCode === 0,
+          exitCode,
+          stdout: stdout.trim(),
+          stderr: stderr.trim(),
+          durationMs: Math.round(performance.now() - started),
+        });
+      });
+    });
+  }
+}

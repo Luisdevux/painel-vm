@@ -19,6 +19,7 @@ export const ALLOWED_BINARIES: Readonly<Record<string, AllowedBinaryRule>> = {
   crontab: { allowSudo: false },
   'apt-get': { allowSudo: true },
   'apt-cache': { allowSudo: false },
+  apt: { allowSudo: false },
   ufw: { allowSudo: true },
   crictl: { allowSudo: true },
   kubectl: { allowSudo: false },

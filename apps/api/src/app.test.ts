@@ -29,6 +29,7 @@ describe('API Integration (Fase 1)', () => {
   afterEach(async () => {
     ctx.metricsCollector.stop();
     ctx.healthCheckService.stop();
+    ctx.ptyManager.killAll();
     await ctx.app.close();
     await ctx.mongo.disconnect();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -156,5 +157,31 @@ describe('API Integration (Fase 1)', () => {
     const hcRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/health-checks' });
     expect(hcRes.statusCode).toBe(200);
     expect(Array.isArray(hcRes.json().targets)).toBe(true);
+  });
+
+  it('protege ações críticas de host com PIN (process signal, systemd, reboot) e expõe leitura', async () => {
+    const procs = await ctx.app.inject({ method: 'GET', url: '/api/host/processes' });
+    expect(procs.statusCode).toBe(200);
+    expect(procs.json().processes.length).toBeGreaterThan(0);
+
+    const net = await ctx.app.inject({ method: 'GET', url: '/api/host/network' });
+    expect(net.statusCode).toBe(200);
+    expect(Array.isArray(net.json().interfaces)).toBe(true);
+
+    const blockedSignal = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/processes/99999/signal',
+      payload: { signal: 'SIGTERM' },
+    });
+    expect(blockedSignal.statusCode).toBe(403);
+    expect(blockedSignal.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedReboot = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/power/reboot',
+      payload: { confirmHostname: 'wrong-host' },
+    });
+    expect(blockedReboot.statusCode).toBe(403);
+    expect(blockedReboot.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
 });

@@ -11,6 +11,11 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import { AuditService } from './application/audit/audit.service.js';
 import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
 import { SudoPinService } from './application/auth/sudo-pin.service.js';
+import { CronService } from './application/host/cron.service.js';
+import { NetworkSecurityService } from './application/host/network-security.service.js';
+import { PackagesPowerService } from './application/host/packages-power.service.js';
+import { ProcessService } from './application/host/process.service.js';
+import { SystemdService } from './application/host/systemd.service.js';
 import { MetricsCollector } from './application/metrics/metrics.collector.js';
 import { CloudflareMonitorService } from './application/monitoring/cloudflare.service.js';
 import { DiskService } from './application/monitoring/disk.service.js';
@@ -22,6 +27,7 @@ import { ForbiddenError } from './domain/errors/app-error.js';
 import { MongoManager } from './infrastructure/database/mongo.js';
 import { CommandRunner } from './infrastructure/os/command-runner.js';
 import { ProcReader } from './infrastructure/os/proc-reader.js';
+import { PtyManager } from './infrastructure/os/pty-manager.js';
 import { LocalSecurityStore } from './infrastructure/security/local-security-store.js';
 import { createAuthMiddleware } from './presentation/middlewares/auth.middleware.js';
 import { errorHandler } from './presentation/middlewares/error-handler.js';
@@ -29,16 +35,19 @@ import { buildAllowedOrigins, createOriginGuard } from './presentation/middlewar
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
+import { registerHostRoutes } from './presentation/routes/host.routes.js';
 import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
 import { registerMonitoringRoutes } from './presentation/routes/monitoring.routes.js';
 import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js';
 import { registerSystemRoutes } from './presentation/routes/system.routes.js';
+import { registerHostTerminalWs } from './presentation/ws/host-terminal.ws.js';
 
 export interface AppContext {
   app: FastifyInstance;
   mongo: MongoManager;
   metricsCollector: MetricsCollector;
   healthCheckService: HealthCheckService;
+  ptyManager: PtyManager;
   sudoPin: SudoPinService;
 }
 
@@ -110,6 +119,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const diskService = new DiskService(runner, env.APLICACOES_ROOT);
   const cloudflareMonitor = new CloudflareMonitorService(runner);
   const healthCheckService = new HealthCheckService(mongo);
+  const ptyManager = new PtyManager(env.repoRoot);
+  const processService = new ProcessService(runner);
+  const systemdService = new SystemdService(runner);
+  const cronService = new CronService(runner);
+  const packagesPowerService = new PackagesPowerService(runner);
+  const networkSecurityService = new NetworkSecurityService(runner);
   const snippets = new SnippetsService(mongo);
 
   // Rota pública de liveness
@@ -132,6 +147,15 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       healthChecks: healthCheckService,
       audit,
     });
+    await registerHostRoutes(protectedApp, {
+      processes: processService,
+      systemd: systemdService,
+      cron: cronService,
+      packagesPower: packagesPowerService,
+      networkSecurity: networkSecurityService,
+      audit,
+    });
+    await registerHostTerminalWs(protectedApp, { ptyManager, audit });
     await registerAuditRoutes(protectedApp, audit);
     await registerSnippetsRoutes(protectedApp, snippets, audit);
   });
@@ -154,5 +178,5 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
   }
 
-  return { app, mongo, metricsCollector, healthCheckService, sudoPin };
+  return { app, mongo, metricsCollector, healthCheckService, ptyManager, sudoPin };
 }
