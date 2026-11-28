@@ -7,6 +7,11 @@ import { PackagesPowerPage } from '@/features/host/pages/PackagesPowerPage';
 import { ProcessesPage } from '@/features/host/pages/ProcessesPage';
 import { ServicesPage } from '@/features/host/pages/ServicesPage';
 import { TerminalPage } from '@/features/host/pages/TerminalPage';
+import { ClusterPage } from '@/features/kubernetes/pages/ClusterPage';
+import { ConfigsNetworkPage } from '@/features/kubernetes/pages/ConfigsNetworkPage';
+import { StorageImagesPage } from '@/features/kubernetes/pages/StorageImagesPage';
+import { WorkloadsPage } from '@/features/kubernetes/pages/WorkloadsPage';
+import { YamlEditorPage } from '@/features/kubernetes/pages/YamlEditorPage';
 import { MonitoringPage } from '@/features/monitoring/pages/MonitoringPage';
 import { OverviewPage } from '@/features/overview/pages/OverviewPage';
 import { ModulePlaceholderPage } from '@/features/roadmap/ModulePlaceholderPage';
@@ -25,76 +30,11 @@ export function AppRouter() {
           <Route path="/host/cron" element={<CronPage />} />
           <Route path="/host/packages" element={<PackagesPowerPage />} />
           <Route path="/host/network" element={<NetworkSecurityPage />} />
-          <Route
-            path="/k8s/cluster"
-            element={
-              <ModulePlaceholderPage
-                title="Cluster K3s & Events"
-                phase={4}
-                description="API oficial @kubernetes/client-node: nó rede-luis, namespaces e eventos em tempo real."
-                plannedFeatures={[
-                  'Feed de eventos do cluster para diagnosticar pods rapidamente',
-                  'Criação e exclusão de Namespaces com proteção contra namespaces de sistema',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/k8s/workloads"
-            element={
-              <ModulePlaceholderPage
-                title="Workloads & Pods"
-                phase={4}
-                description="Deployments, StatefulSets, DaemonSets, CronJobs, Logs e Exec interativo."
-                plannedFeatures={[
-                  'Controle individual por workload (escala, rollout restart, rollback, troca de imagem)',
-                  'Logs multi-container com busca/download e terminal exec via WebSocket',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/k8s/configs"
-            element={
-              <ModulePlaceholderPage
-                title="ConfigMaps, Secrets & Ingresses"
-                phase={4}
-                description="CRUD seguro de variáveis de ambiente, segredos mascarados e rotas Traefik."
-                plannedFeatures={[
-                  'Secrets mascarados com botão de revelar e import/export .env',
-                  'Gestão completa de Services e Ingresses Traefik',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/k8s/storage"
-            element={
-              <ModulePlaceholderPage
-                title="PVCs & Imagens containerd"
-                phase={4}
-                description="Armazenamento persistente e limpeza granular via crictl."
-                plannedFeatures={[
-                  'Listagem de PVs/PVCs e uso de disco por diretório',
-                  'Gerenciamento individual de imagens containerd e prune',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/k8s/yaml"
-            element={
-              <ModulePlaceholderPage
-                title="Editor YAML & Apply"
-                phase={4}
-                description="Edite recursos K3s ao vivo ou faça deploy de novos manifestos direto no navegador."
-                plannedFeatures={[
-                  'Editor CodeMirror 6 com syntax highlighting YAML',
-                  'Apply/diff direto contra a API do K3s',
-                ]}
-              />
-            }
-          />
+          <Route path="/k8s/cluster" element={<ClusterPage />} />
+          <Route path="/k8s/workloads" element={<WorkloadsPage />} />
+          <Route path="/k8s/configs" element={<ConfigsNetworkPage />} />
+          <Route path="/k8s/storage" element={<StorageImagesPage />} />
+          <Route path="/k8s/yaml" element={<YamlEditorPage />} />
           <Route
             path="/files"
             element={

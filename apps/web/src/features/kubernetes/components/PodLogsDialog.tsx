@@ -1,0 +1,164 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Search, Trash2 } from 'lucide-react';
+import type { K8sPod } from '@vmcontrol/shared';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+
+interface PodLogsDialogProps {
+  pod: K8sPod | null;
+  onClose: () => void;
+}
+
+export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
+  const [container, setContainer] = useState('');
+  const [lines, setLines] = useState<string[]>([]);
+  const [filter, setFilter] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!pod) return;
+    setContainer(pod.containers[0]?.name ?? '');
+  }, [pod]);
+
+  useEffect(() => {
+    if (!pod) return;
+    setLines([]);
+    setErrorMsg(null);
+    setConnected(false);
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const q = new URLSearchParams({ ns: pod.namespace, pod: pod.name, tailLines: '250', timestamps: 'true' });
+    if (container) q.set('container', container);
+
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
+
+    ws.onopen = () => setConnected(true);
+    ws.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(String(e.data)) as { type?: string; data?: string; message?: string };
+        if (msg.type === 'log' && typeof msg.data === 'string') {
+          const split = msg.data.split('\n').filter((l) => l.length > 0);
+          setLines((prev) => [...prev.slice(-1800), ...split]);
+        } else if (msg.type === 'error') {
+          setErrorMsg(msg.message ?? 'Erro no stream de logs.');
+        }
+      } catch {
+        // noop
+      }
+    };
+    ws.onclose = () => setConnected(false);
+    ws.onerror = () => setErrorMsg('Falha de conexão WebSocket nos logs.');
+
+    return () => ws.close();
+  }, [pod, container]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lines]);
+
+  const filteredLines = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
+  }, [lines, filter]);
+
+  const downloadLog = () => {
+    if (!pod) return;
+    const blob = new Blob([filteredLines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${pod.namespace}-${pod.name}.log`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Dialog open={Boolean(pod)} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="flex h-[82vh] max-w-5xl flex-col gap-3">
+        <DialogHeader>
+          <div className="flex flex-wrap items-center gap-2 pr-6">
+            <DialogTitle className="font-mono text-sm">
+              Logs: {pod?.namespace}/{pod?.name}
+            </DialogTitle>
+            <Badge variant={connected ? 'success' : 'secondary'}>
+              {connected ? 'Streaming ao vivo' : 'Encerrado'}
+            </Badge>
+          </div>
+          <DialogDescription>Stream nativo da API Kubernetes (@kubernetes/client-node Log)</DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {pod && pod.containers.length > 1 && (
+            <select
+              value={container}
+              onChange={(e) => setContainer(e.target.value)}
+              className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
+            >
+              {pod.containers.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="relative flex-1">
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              placeholder="Filtrar linhas de log..."
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+          <Button size="sm" variant="outline" className="h-8" onClick={() => setLines([])}>
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button size="sm" variant="outline" className="h-8" onClick={downloadLog}>
+            <Download className="h-3.5 w-3.5" /> Baixar
+          </Button>
+        </div>
+
+        {errorMsg && (
+          <p className="rounded border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 font-mono text-xs text-rose-400">
+            {errorMsg}
+          </p>
+        )}
+
+        <div
+          ref={scrollRef}
+          className="flex-1 overflow-auto rounded-lg border bg-[#09090b] p-3 font-mono text-xs leading-relaxed"
+        >
+          {filteredLines.length === 0 ? (
+            <span className="text-zinc-500">Aguardando saída de logs...</span>
+          ) : (
+            filteredLines.map((line, i) => (
+              <div
+                key={i}
+                className={
+                  /error|fatal|exception|panic/i.test(line)
+                    ? 'text-rose-400'
+                    : /warn/i.test(line)
+                      ? 'text-amber-300'
+                      : 'text-zinc-200'
+                }
+              >
+                {line}
+              </div>
+            ))
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -30,8 +30,10 @@ export default defineConfig({
       output: {
         manualChunks: {
           'vendor-react': ['react', 'react-dom', 'react-router-dom'],
+          'vendor-query': ['@tanstack/react-query', 'lucide-react', 'sonner'],
           'vendor-charts': ['recharts'],
           'vendor-terminal': ['@xterm/xterm', '@xterm/addon-fit'],
+          'vendor-editor': ['@uiw/react-codemirror', '@codemirror/lang-yaml', '@codemirror/theme-one-dark'],
           'vendor-radix': [
             '@radix-ui/react-dialog',
             '@radix-ui/react-dropdown-menu',

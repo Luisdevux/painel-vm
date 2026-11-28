@@ -1,0 +1,486 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Box,
+  FileCode2,
+  FileText,
+  History,
+  Info,
+  Minus,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
+import type { K8sPod, K8sWorkload } from '@vmcontrol/shared';
+import { useSudo } from '@/app/providers/SudoProvider';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ApiClientError } from '@/core/api/api-client';
+import { queryKeys } from '@/core/query/query-client';
+import { formatDateTime } from '@/core/utils/format';
+import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { k8sApi } from '../api/k8s.api';
+import { PodDescribeDialog } from '../components/PodDescribeDialog';
+import { PodExecDialog } from '../components/PodExecDialog';
+import { PodLogsDialog } from '../components/PodLogsDialog';
+
+const YAML_KIND_MAP: Record<K8sWorkload['kind'], string> = {
+  deployment: 'Deployment',
+  statefulset: 'StatefulSet',
+  daemonset: 'DaemonSet',
+  cronjob: 'CronJob',
+};
+
+export function WorkloadsPage() {
+  const qc = useQueryClient();
+  const { data: session } = useAuthSession();
+  const { requestSudo } = useSudo();
+  const [selectedNs, setSelectedNs] = useState('all');
+
+  const [logsPod, setLogsPod] = useState<K8sPod | null>(null);
+  const [execPod, setExecPod] = useState<K8sPod | null>(null);
+  const [describePod, setDescribePod] = useState<K8sPod | null>(null);
+
+  const [imageTarget, setImageTarget] = useState<{
+    workload: K8sWorkload;
+    containerName: string;
+    image: string;
+  } | null>(null);
+  const [rollbackTarget, setRollbackTarget] = useState<K8sWorkload | null>(null);
+
+  const overviewQuery = useQuery({
+    queryKey: queryKeys.k8s.overview,
+    queryFn: k8sApi.getOverview,
+  });
+
+  const workloadsQuery = useQuery({
+    queryKey: queryKeys.k8s.workloads(selectedNs),
+    queryFn: () => k8sApi.getWorkloads(selectedNs),
+    refetchInterval: 15_000,
+  });
+
+  const podsQuery = useQuery({
+    queryKey: queryKeys.k8s.pods(selectedNs),
+    queryFn: () => k8sApi.getPods(selectedNs),
+    refetchInterval: 10_000,
+  });
+
+  const revisionsQuery = useQuery({
+    queryKey: rollbackTarget
+      ? queryKeys.k8s.revisions(rollbackTarget.namespace, rollbackTarget.name)
+      : ['k8s', 'revisions', 'none'],
+    queryFn: () => k8sApi.getDeploymentRevisions(rollbackTarget!.namespace, rollbackTarget!.name),
+    enabled: Boolean(rollbackTarget),
+  });
+
+  const invalidateAll = () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.k8s.workloads(selectedNs) });
+    void qc.invalidateQueries({ queryKey: queryKeys.k8s.pods(selectedNs) });
+  };
+
+  const scaleMutation = useMutation({
+    mutationFn: ({ w, replicas }: { w: K8sWorkload; replicas: number }) =>
+      k8sApi.scaleWorkload(w.kind, w.namespace, w.name, replicas),
+    onSuccess: (_, { w, replicas }) => {
+      toast.success(`${w.kind}/${w.name} escalado para ${replicas} réplica(s).`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao escalar.'),
+  });
+
+  const restartMutation = useMutation({
+    mutationFn: (w: K8sWorkload) => k8sApi.restartWorkload(w.kind, w.namespace, w.name),
+    onSuccess: (_, w) => {
+      toast.success(`Rollout restart iniciado em ${w.kind}/${w.name}.`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao reiniciar.'),
+  });
+
+  const imageMutation = useMutation({
+    mutationFn: () =>
+      k8sApi.updateWorkloadImage(
+        imageTarget!.workload.kind,
+        imageTarget!.workload.namespace,
+        imageTarget!.workload.name,
+        imageTarget!.containerName,
+        imageTarget!.image,
+      ),
+    onSuccess: () => {
+      toast.success('Imagem atualizada com sucesso.');
+      setImageTarget(null);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao trocar imagem.'),
+  });
+
+  const rollbackMutation = useMutation({
+    mutationFn: (revision?: number) =>
+      k8sApi.rollbackDeployment(rollbackTarget!.namespace, rollbackTarget!.name, revision),
+    onSuccess: (res) => {
+      toast.success(`Rollback concluído para a revisão #${res.rolledBackTo}.`);
+      setRollbackTarget(null);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no rollback.'),
+  });
+
+  const deletePodMutation = useMutation({
+    mutationFn: (p: K8sPod) => k8sApi.deletePod(p.namespace, p.name),
+    onSuccess: (_, p) => {
+      toast.success(`Pod ${p.name} removido/reiniciado.`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao deletar pod.'),
+  });
+
+  const handleOpenExec = async (pod: K8sPod) => {
+    if (!session?.sudoActive) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    setExecPod(pod);
+  };
+
+  const namespaces = overviewQuery.data?.namespaces ?? [];
+
+  return (
+    <div>
+      <PageHeader
+        title="Workloads & Pods"
+        description="Controle granular por workload (escala, restart, imagem, rollback) e inspeção viva de Pods."
+        actions={
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedNs}
+              onChange={(e) => setSelectedNs(e.target.value)}
+              className="h-9 rounded-md border border-input bg-background px-3 font-mono text-xs"
+            >
+              <option value="all">Todos namespaces</option>
+              {namespaces.map((ns) => (
+                <option key={ns.name} value={ns.name}>
+                  {ns.name} ({ns.podCount})
+                </option>
+              ))}
+            </select>
+            <Button size="sm" variant="outline" onClick={invalidateAll}>
+              <RefreshCw className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        }
+      />
+
+      <Tabs defaultValue="workloads" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="workloads" className="gap-1.5">
+            <Box className="h-3.5 w-3.5" /> Workloads ({workloadsQuery.data?.length ?? 0})
+          </TabsTrigger>
+          <TabsTrigger value="pods" className="gap-1.5">
+            <Terminal className="h-3.5 w-3.5" /> Pods ({podsQuery.data?.length ?? 0})
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="workloads">
+          {workloadsQuery.isLoading ? (
+            <Skeleton className="h-64 w-full" />
+          ) : !workloadsQuery.data?.length ? (
+            <Card>
+              <CardContent className="py-12 text-center text-sm text-muted-foreground">
+                Nenhum workload encontrado para o filtro selecionado.
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-2.5">
+              {workloadsQuery.data.map((w) => {
+                const scalable = w.kind === 'deployment' || w.kind === 'statefulset';
+                const firstContainer = w.containers[0];
+                return (
+                  <Card key={`${w.kind}-${w.namespace}-${w.name}`}>
+                    <CardContent className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                            {w.kind}
+                          </Badge>
+                          <span className="font-mono text-xs text-muted-foreground">{w.namespace} /</span>
+                          <span className="font-mono text-sm font-semibold">{w.name}</span>
+                          <Badge
+                            variant={
+                              w.desiredReplicas === 0
+                                ? 'secondary'
+                                : w.readyReplicas >= w.desiredReplicas
+                                  ? 'success'
+                                  : 'warning'
+                            }
+                            className="font-mono"
+                          >
+                            {w.readyReplicas}/{w.desiredReplicas} ready
+                          </Badge>
+                          {w.revision && (
+                            <span className="font-mono text-[11px] text-muted-foreground">rev #{w.revision}</span>
+                          )}
+                        </div>
+                        <div className="truncate font-mono text-xs text-muted-foreground">
+                          {w.containers.map((c) => `${c.name}: ${c.image}`).join(' · ')}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {scalable && (
+                          <div className="inline-flex items-center rounded-md border">
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              disabled={w.desiredReplicas <= 0 || scaleMutation.isPending}
+                              onClick={() => scaleMutation.mutate({ w, replicas: Math.max(0, w.desiredReplicas - 1) })}
+                              title="Reduzir réplica"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </Button>
+                            <span className="px-2 font-mono text-xs tabular-nums">{w.desiredReplicas}</span>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              disabled={scaleMutation.isPending}
+                              onClick={() => scaleMutation.mutate({ w, replicas: w.desiredReplicas + 1 })}
+                              title="Aumentar réplica"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        )}
+
+                        {w.kind !== 'cronjob' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            disabled={restartMutation.isPending}
+                            onClick={() => restartMutation.mutate(w)}
+                          >
+                            <RotateCw className="h-3 w-3" /> Restart
+                          </Button>
+                        )}
+
+                        {firstContainer && w.kind !== 'cronjob' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() =>
+                              setImageTarget({
+                                workload: w,
+                                containerName: firstContainer.name,
+                                image: firstContainer.image,
+                              })
+                            }
+                          >
+                            <Pencil className="h-3 w-3" /> Imagem
+                          </Button>
+                        )}
+
+                        {w.kind === 'deployment' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => setRollbackTarget(w)}
+                          >
+                            <History className="h-3 w-3" /> Rollback
+                          </Button>
+                        )}
+
+                        <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" asChild>
+                          <Link
+                            to={`/k8s/yaml?kind=${YAML_KIND_MAP[w.kind]}&namespace=${encodeURIComponent(w.namespace)}&name=${encodeURIComponent(w.name)}`}
+                          >
+                            <FileCode2 className="h-3 w-3" /> YAML
+                          </Link>
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="pods">
+          <Card>
+            <CardContent className="p-0">
+              {podsQuery.isLoading ? (
+                <div className="p-5">
+                  <Skeleton className="h-64 w-full" />
+                </div>
+              ) : !podsQuery.data?.length ? (
+                <p className="py-12 text-center text-sm text-muted-foreground">Nenhum pod encontrado.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                        <th className="px-4 py-2.5">Namespace / Pod</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5">CPU / RAM</th>
+                        <th className="px-4 py-2.5">Restarts</th>
+                        <th className="px-4 py-2.5 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y font-mono tabular-nums">
+                      {podsQuery.data.map((p) => (
+                        <tr key={`${p.namespace}-${p.name}`} className="hover:bg-muted/30">
+                          <td className="px-4 py-2.5">
+                            <div className="text-[11px] text-muted-foreground">{p.namespace}</div>
+                            <div className="font-semibold">{p.name}</div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <Badge variant={p.ready ? 'success' : p.phase === 'Pending' ? 'warning' : 'destructive'}>
+                              {p.phase}
+                            </Badge>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
+                            {p.cpuUsage ?? '—'} · {p.memUsage ?? '—'}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <Badge variant={p.restarts > 0 ? 'warning' : 'secondary'}>{p.restarts}</Badge>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                            <div className="inline-flex gap-1">
+                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setDescribePod(p)} title="Describe">
+                                <Info className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setLogsPod(p)} title="Logs ao vivo">
+                                <FileText className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => void handleOpenExec(p)} title="Terminal Exec (PIN)">
+                                <Terminal className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-rose-500"
+                                title="Excluir/Reiniciar Pod (PIN)"
+                                onClick={() => {
+                                  if (window.confirm(`Excluir pod ${p.namespace}/${p.name}?`)) {
+                                    deletePodMutation.mutate(p);
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      {/* Modais */}
+      <PodLogsDialog pod={logsPod} onClose={() => setLogsPod(null)} />
+      <PodExecDialog pod={execPod} onClose={() => setExecPod(null)} />
+      <PodDescribeDialog pod={describePod} onClose={() => setDescribePod(null)} />
+
+      {/* Dialog Trocar Imagem */}
+      <Dialog open={Boolean(imageTarget)} onOpenChange={(o) => !o && setImageTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">
+              Atualizar Imagem — {imageTarget?.workload.namespace}/{imageTarget?.workload.name}
+            </DialogTitle>
+            <DialogDescription>Container: {imageTarget?.containerName} (exige PIN)</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={imageTarget?.image ?? ''}
+            onChange={(e) =>
+              setImageTarget((prev) => (prev ? { ...prev, image: e.target.value } : null))
+            }
+            className="font-mono text-xs"
+            placeholder="repo/imagem:tag"
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setImageTarget(null)}>
+              Cancelar
+            </Button>
+            <Button disabled={imageMutation.isPending} onClick={() => imageMutation.mutate()}>
+              Aplicar Nova Imagem
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Histórico & Rollback */}
+      <Dialog open={Boolean(rollbackTarget)} onOpenChange={(o) => !o && setRollbackTarget(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">
+              Revisões & Rollback — {rollbackTarget?.namespace}/{rollbackTarget?.name}
+            </DialogTitle>
+            <DialogDescription>Escolha uma revisão anterior de ReplicaSet para restaurar (PIN).</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-72 space-y-2 overflow-auto">
+            {revisionsQuery.isLoading ? (
+              <Skeleton className="h-28 w-full" />
+            ) : !revisionsQuery.data?.length ? (
+              <p className="text-xs text-muted-foreground">Nenhuma revisão encontrada.</p>
+            ) : (
+              revisionsQuery.data.map((rev) => (
+                <div
+                  key={rev.replicaSetName}
+                  className="flex items-center justify-between gap-2 rounded-lg border p-2.5 font-mono text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <strong>Rev #{rev.revision}</strong>
+                      {rev.isCurrent && <Badge variant="success">Atual</Badge>}
+                      <span className="text-[11px] text-muted-foreground">
+                        {rev.createdAt ? formatDateTime(rev.createdAt) : ''}
+                      </span>
+                    </div>
+                    <div className="truncate text-muted-foreground">{rev.images.join(', ')}</div>
+                  </div>
+                  {!rev.isCurrent && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={rollbackMutation.isPending}
+                      onClick={() => rollbackMutation.mutate(rev.revision)}
+                    >
+                      Restaurar
+                    </Button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
