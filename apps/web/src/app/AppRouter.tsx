@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuditPage } from '@/features/audit/pages/AuditPage';
+import { MonitoringPage } from '@/features/monitoring/pages/MonitoringPage';
 import { OverviewPage } from '@/features/overview/pages/OverviewPage';
 import { ModulePlaceholderPage } from '@/features/roadmap/ModulePlaceholderPage';
 import { SettingsPage } from '@/features/settings/pages/SettingsPage';
@@ -11,21 +12,7 @@ export function AppRouter() {
       <AppShell>
         <Routes>
           <Route path="/" element={<OverviewPage />} />
-          <Route
-            path="/monitoring"
-            element={
-              <ModulePlaceholderPage
-                title="Monitoramento & Histórico"
-                phase={2}
-                description="Séries temporais no MongoDB Atlas (15m a 30d), gráficos interativos e health-checks."
-                plannedFeatures={[
-                  'Gráficos Recharts com janelas de 15m, 1h, 6h, 24h, 7d e 30d',
-                  'Breakdown de CPU por núcleo, RAM/Cache/Shmem/Swap e I/O de disco',
-                  'Status do Cloudflare Tunnel (conexões QUIC, versão e logs) e health-checks HTTP',
-                ]}
-              />
-            }
-          />
+          <Route path="/monitoring" element={<MonitoringPage />} />
           <Route
             path="/host/terminal"
             element={

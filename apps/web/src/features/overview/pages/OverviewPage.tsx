@@ -61,6 +61,9 @@ export function OverviewPage() {
               </Button>
             )}
             <Button size="sm" variant="outline" asChild>
+              <Link to="/monitoring">Gráficos & Saúde</Link>
+            </Button>
+            <Button size="sm" variant="outline" asChild>
               <Link to="/settings">Configurações</Link>
             </Button>
           </div>

@@ -21,6 +21,11 @@ export const queryKeys = {
     latest: ['metrics', 'latest'] as const,
     history: (range: string) => ['metrics', 'history', range] as const,
   },
+  monitoring: {
+    disk: ['monitoring', 'disk'] as const,
+    cloudflare: ['monitoring', 'cloudflare'] as const,
+    healthChecks: ['monitoring', 'health-checks'] as const,
+  },
   audit: {
     list: (limit: number) => ['audit', 'list', limit] as const,
   },
