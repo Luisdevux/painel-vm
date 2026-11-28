@@ -1,4 +1,6 @@
 import type {
+  AddAllowedEmailBody,
+  AllowedEmailsResponse,
   AuthSession,
   ChangePinBody,
   SetupPinBody,
@@ -14,4 +16,11 @@ export const authApi = {
   unlockSudo: (body: UnlockSudoBody) =>
     apiClient.post<SudoStatus>('/api/auth/sudo/unlock', body, { skipSudoRetry: true }),
   lockSudo: () => apiClient.post<SudoStatus>('/api/auth/sudo/lock', undefined, { skipSudoRetry: true }),
+  listAllowedEmails: () => apiClient.get<AllowedEmailsResponse>('/api/auth/allowed-emails'),
+  addAllowedEmail: (body: AddAllowedEmailBody) =>
+    apiClient.post<AllowedEmailsResponse>('/api/auth/allowed-emails', body),
+  removeAllowedEmail: (email: string) =>
+    apiClient.delete<AllowedEmailsResponse>(
+      `/api/auth/allowed-emails/${encodeURIComponent(email)}`,
+    ),
 };

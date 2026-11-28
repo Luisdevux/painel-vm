@@ -1,0 +1,149 @@
+import type { AllowedEmailEntry, AllowedEmailsResponse } from '@vmcontrol/shared';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import { PanelSettingModel } from '../../infrastructure/database/models/panel-setting.model.js';
+import type { MongoManager } from '../../infrastructure/database/mongo.js';
+import type { LocalSecurityStore } from '../../infrastructure/security/local-security-store.js';
+
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/**
+ * Gerencia a allowlist dinâmica de e-mails autorizados a acessar o painel após o Cloudflare Access.
+ * Combina os e-mails imutáveis do .env (owner/anti-lockout) com e-mails dinâmicos persistidos
+ * no MongoDB Atlas + cache local protegido (chmod 600), aplicando alterações em tempo real sem restart.
+ */
+export class AllowedEmailsService {
+  private readonly envEmails: ReadonlySet<string>;
+  private dynamicEmails = new Set<string>();
+  private hydratedFromDb = false;
+
+  constructor(
+    initialEnvEmails: readonly string[],
+    private readonly mongo: MongoManager,
+    private readonly localStore: LocalSecurityStore,
+  ) {
+    this.envEmails = new Set(initialEnvEmails.map(normalizeEmail).filter(Boolean));
+    const local = this.localStore.read().allowedEmails ?? [];
+    for (const email of local) {
+      const clean = normalizeEmail(email);
+      if (clean && !this.envEmails.has(clean)) {
+        this.dynamicEmails.add(clean);
+      }
+    }
+  }
+
+  private async syncFromStorage(force = false): Promise<void> {
+    if (!this.mongo.isConnected()) return;
+    if (this.hydratedFromDb && !force) return;
+
+    try {
+      const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
+      if (doc && Array.isArray(doc.allowedEmails)) {
+        const next = new Set<string>();
+        for (const e of doc.allowedEmails) {
+          const clean = normalizeEmail(e);
+          if (clean && !this.envEmails.has(clean)) {
+            next.add(clean);
+          }
+        }
+        this.dynamicEmails = next;
+        this.persistLocal();
+      }
+      this.hydratedFromDb = true;
+    } catch {
+      // Degradação graciosa: mantém conjunto local em memória
+    }
+  }
+
+  private persistLocal(): void {
+    const current = this.localStore.read();
+    this.localStore.write({
+      pinHash: current.pinHash,
+      pinUpdatedAt: current.pinUpdatedAt,
+      allowedEmails: Array.from(this.dynamicEmails).sort(),
+    });
+  }
+
+  private async persistAll(): Promise<void> {
+    const sorted = Array.from(this.dynamicEmails).sort();
+    this.persistLocal();
+    if (this.mongo.isConnected()) {
+      await PanelSettingModel.findOneAndUpdate(
+        { key: 'global' },
+        { $set: { allowedEmails: sorted } },
+        { upsert: true },
+      );
+      this.hydratedFromDb = true;
+    }
+  }
+
+  async isEmailAllowed(email: string): Promise<boolean> {
+    await this.syncFromStorage(false);
+    const clean = normalizeEmail(email);
+    if (this.envEmails.size === 0 && this.dynamicEmails.size === 0) {
+      return true;
+    }
+    return this.envEmails.has(clean) || this.dynamicEmails.has(clean);
+  }
+
+  async list(): Promise<AllowedEmailsResponse> {
+    await this.syncFromStorage(true);
+
+    const entries: AllowedEmailEntry[] = [];
+    for (const email of Array.from(this.envEmails).sort()) {
+      entries.push({ email, source: 'env', removable: false });
+    }
+    for (const email of Array.from(this.dynamicEmails).sort()) {
+      if (this.envEmails.has(email)) continue;
+      entries.push({ email, source: 'panel', removable: true });
+    }
+
+    return {
+      restrictionActive: entries.length > 0,
+      emails: entries,
+    };
+  }
+
+  async add(rawEmail: string): Promise<AllowedEmailsResponse> {
+    await this.syncFromStorage(true);
+    const clean = normalizeEmail(rawEmail);
+    if (!SIMPLE_EMAIL_RE.test(clean) || clean.length > 180) {
+      throw new ValidationError('Endereço de e-mail inválido.');
+    }
+    if (this.envEmails.has(clean) || this.dynamicEmails.has(clean)) {
+      throw new ValidationError(`O e-mail ${clean} já está na lista de autorizados.`);
+    }
+    if (this.dynamicEmails.size >= 50) {
+      throw new ValidationError('Limite máximo de 50 e-mails dinâmicos atingido.');
+    }
+
+    this.dynamicEmails.add(clean);
+    await this.persistAll();
+    return this.list();
+  }
+
+  async remove(rawEmail: string, actorEmail: string): Promise<AllowedEmailsResponse> {
+    await this.syncFromStorage(true);
+    const clean = normalizeEmail(rawEmail);
+    const actor = normalizeEmail(actorEmail);
+
+    if (this.envEmails.has(clean)) {
+      throw new ForbiddenError(
+        `O e-mail principal ${clean} (definido no .env) é protegido contra remoção para evitar bloqueio de acesso.`,
+      );
+    }
+    if (clean === actor) {
+      throw new ForbiddenError('Você não pode remover o seu próprio e-mail em sessão ativa.');
+    }
+    if (!this.dynamicEmails.has(clean)) {
+      throw new NotFoundError(`E-mail ${clean} não encontrado na lista dinâmica.`);
+    }
+
+    this.dynamicEmails.delete(clean);
+    await this.persistAll();
+    return this.list();
+  }
+}

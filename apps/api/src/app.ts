@@ -12,6 +12,7 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import { MinecraftService } from './application/apps/minecraft.service.js';
 import { ProjectsService } from './application/apps/projects.service.js';
 import { AuditService } from './application/audit/audit.service.js';
+import { AllowedEmailsService } from './application/auth/allowed-emails.service.js';
 import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
 import { SudoPinService } from './application/auth/sudo-pin.service.js';
 import { FileManagerService } from './application/files/file-manager.service.js';
@@ -135,10 +136,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const runner = new CommandRunner();
   const procReader = new ProcReader(runner);
   const localStore = new LocalSecurityStore(env.localSecurityStoreAbs);
+  const allowedEmailsService = new AllowedEmailsService(env.allowedEmails, mongo, localStore);
   const cfJwt = new CloudflareJwtService({
     teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
     audience: env.CF_ACCESS_AUD,
     allowedEmails: env.allowedEmails,
+    isEmailAllowed: (email) => allowedEmailsService.isEmailAllowed(email),
   });
   const sudoPin = new SudoPinService(env.SUDO_COOKIE_SECRET, env.SUDO_TTL_SECONDS, mongo, localStore);
   const audit = new AuditService(mongo);
@@ -185,7 +188,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     protectedApp.addHook('onRequest', originGuard);
     protectedApp.addHook('onRequest', authenticate);
 
-    await registerAuthRoutes(protectedApp, { env, sudoPin, audit });
+    await registerAuthRoutes(protectedApp, {
+      env,
+      sudoPin,
+      allowedEmails: allowedEmailsService,
+      audit,
+    });
     await registerSystemRoutes(protectedApp, systemStatus);
     await registerMetricsRoutes(protectedApp, metricsCollector);
     await registerMonitoringRoutes(protectedApp, {

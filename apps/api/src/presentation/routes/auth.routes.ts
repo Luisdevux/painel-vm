@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import {
+  AddAllowedEmailBodySchema,
+  AllowedEmailsResponseSchema,
   AuthSessionSchema,
   ChangePinBodySchema,
   SetupPinBodySchema,
@@ -8,12 +10,15 @@ import {
   UnlockSudoBodySchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
+import type { AllowedEmailsService } from '../../application/auth/allowed-emails.service.js';
 import { SUDO_COOKIE_NAME, type SudoPinService } from '../../application/auth/sudo-pin.service.js';
 import type { AppEnv } from '../../config/env.js';
+import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface AuthRoutesDeps {
   env: AppEnv;
   sudoPin: SudoPinService;
+  allowedEmails: AllowedEmailsService;
   audit: AuditService;
 }
 
@@ -152,6 +157,59 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
         ip: request.ip,
       });
       return { active: false, expiresAt: null, ttlSeconds: 0 };
+    },
+  );
+
+  typed.get(
+    '/api/auth/allowed-emails',
+    {
+      schema: { response: { 200: AllowedEmailsResponseSchema } },
+    },
+    async () => deps.allowedEmails.list(),
+  );
+
+  typed.post(
+    '/api/auth/allowed-emails',
+    {
+      preHandler: requireSudoMiddleware,
+      schema: {
+        body: AddAllowedEmailBodySchema,
+        response: { 200: AllowedEmailsResponseSchema },
+      },
+    },
+    async (request) => {
+      const actor = request.actor!;
+      const updated = await deps.allowedEmails.add(request.body.email);
+      await deps.audit.record({
+        actorEmail: actor.email,
+        action: 'auth.allowed_emails.add',
+        resource: 'auth',
+        target: request.body.email,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return updated;
+    },
+  );
+
+  app.delete(
+    '/api/auth/allowed-emails/:email',
+    { preHandler: requireSudoMiddleware },
+    async (request) => {
+      const actor = request.actor!;
+      const { email } = request.params as { email: string };
+      const updated = await deps.allowedEmails.remove(email, actor.email);
+      await deps.audit.record({
+        actorEmail: actor.email,
+        action: 'auth.allowed_emails.remove',
+        resource: 'auth',
+        target: email,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return updated;
     },
   );
 }

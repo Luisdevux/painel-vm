@@ -14,6 +14,7 @@ export interface PanelSettingDoc {
   pinHash: string | null;
   pinUpdatedAt: Date | null;
   metricsRetentionDays: number;
+  allowedEmails: string[];
   minecraftConfig: MinecraftSettingSubdoc | null;
   updatedAt: Date;
 }
@@ -36,6 +37,7 @@ const PanelSettingSchema = new Schema<PanelSettingDoc>(
     pinHash: { type: String, default: null },
     pinUpdatedAt: { type: Date, default: null },
     metricsRetentionDays: { type: Number, default: 30 },
+    allowedEmails: { type: [String], default: [] },
     minecraftConfig: { type: MinecraftSettingSchema, default: null },
   },
   {

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Plus, Trash2 } from 'lucide-react';
+import { Info, KeyRound, Lock, Mail, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnippetCategory } from '@vmcontrol/shared';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
+import { authApi } from '@/features/auth/api/auth.api';
 import {
   useAuthSession,
   useChangePinMutation,
@@ -30,6 +31,35 @@ export function SettingsPage() {
   const [snipName, setSnipName] = useState('');
   const [snipCategory, setSnipCategory] = useState<SnippetCategory>('host');
   const [snipCmd, setSnipCmd] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+
+  const { data: allowedEmailsData } = useQuery({
+    queryKey: queryKeys.auth.allowedEmails,
+    queryFn: authApi.listAllowedEmails,
+  });
+
+  const addEmailMutation = useMutation({
+    mutationFn: (email: string) => authApi.addAllowedEmail({ email }),
+    onSuccess: (updated) => {
+      qc.setQueryData(queryKeys.auth.allowedEmails, updated);
+      setNewEmail('');
+      toast.success('E-mail autorizado em tempo real (sem precisar reiniciar).');
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao autorizar e-mail.');
+    },
+  });
+
+  const removeEmailMutation = useMutation({
+    mutationFn: (email: string) => authApi.removeAllowedEmail(email),
+    onSuccess: (updated, email) => {
+      qc.setQueryData(queryKeys.auth.allowedEmails, updated);
+      toast.success(`Acesso revogado para ${email}.`);
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover e-mail.');
+    },
+  });
 
   const { data: snippets = [] } = useQuery({
     queryKey: queryKeys.snippets.list,
@@ -101,7 +131,109 @@ export function SettingsPage() {
         description="Gerencie seu PIN de modo elevado e comandos favoritos persistidos no MongoDB Atlas."
       />
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="space-y-6">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              E-mails Autorizados (Whitelist Zero Trust)
+            </CardTitle>
+            <CardDescription>
+              Libere ou revogue e-mails em tempo real sem reiniciar o servidor. Persistido no MongoDB Atlas com
+              cache local protegido (0600) e proteção anti-lockout.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
+              <Info className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                Lembrete: além de liberar o e-mail abaixo, adicione-o também na política{' '}
+                <strong>Acesso Admin</strong> do Cloudflare Zero Trust para que ele consiga receber o código OTP de
+                login.
+              </span>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (newEmail.trim()) addEmailMutation.mutate(newEmail.trim());
+              }}
+              className="flex flex-col gap-2 sm:flex-row"
+            >
+              <Input
+                type="email"
+                placeholder="novo.admin@exemplo.com"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                className="font-mono text-xs"
+              />
+              <Button
+                type="submit"
+                size="sm"
+                className="shrink-0"
+                disabled={!newEmail.trim() || addEmailMutation.isPending}
+              >
+                <Plus className="h-4 w-4" /> Liberar E-mail (PIN)
+              </Button>
+            </form>
+
+            <div className="divide-y rounded-lg border">
+              {!allowedEmailsData?.emails.length ? (
+                <p className="px-4 py-4 text-center text-xs text-muted-foreground">
+                  Nenhuma restrição adicional de e-mail configurada (qualquer usuário aprovado pelo Cloudflare
+                  Access pode entrar).
+                </p>
+              ) : (
+                allowedEmailsData.emails.map((item) => {
+                  const isSelf = session?.email.toLowerCase() === item.email.toLowerCase();
+                  return (
+                    <div
+                      key={item.email}
+                      className="flex items-center justify-between gap-2 px-3 py-2.5 font-mono text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {item.source === 'env' ? (
+                          <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                        ) : (
+                          <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        )}
+                        <span className="truncate font-medium">{item.email}</span>
+                        <Badge variant={item.source === 'env' ? 'secondary' : 'outline'} className="text-[10px]">
+                          {item.source === 'env' ? 'Owner (.env)' : 'Painel'}
+                        </Badge>
+                        {isSelf && (
+                          <Badge variant="success" className="text-[10px]">
+                            Você
+                          </Badge>
+                        )}
+                      </div>
+                      {item.removable && !isSelf ? (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                          disabled={removeEmailMutation.isPending}
+                          title="Revogar acesso (PIN)"
+                          onClick={() => {
+                            if (window.confirm(`Revogar o acesso do e-mail ${item.email}?`)) {
+                              removeEmailMutation.mutate(item.email);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : (
+                        <span className="text-[10px] text-muted-foreground">Protegido</span>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -227,6 +359,7 @@ export function SettingsPage() {
             </div>
           </CardContent>
         </Card>
+        </div>
       </div>
     </div>
   );

@@ -13,6 +13,7 @@ export const queryClient = new QueryClient({
 export const queryKeys = {
   auth: {
     session: ['auth', 'session'] as const,
+    allowedEmails: ['auth', 'allowed-emails'] as const,
   },
   system: {
     status: ['system', 'status'] as const,

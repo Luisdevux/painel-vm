@@ -261,4 +261,48 @@ describe('API Integration (Fase 1)', () => {
     expect(projectsRes.statusCode).toBe(200);
     expect(projectsRes.json()).toHaveProperty('projects');
   });
+
+  it('gerencia e-mails autorizados dinamicamente com trava PIN', async () => {
+    const blocked = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/allowed-emails',
+      payload: { email: 'novo@example.com' },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    const added = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/allowed-emails',
+      headers: { cookie: cookiePair },
+      payload: { email: 'Novo@Example.com' },
+    });
+    expect(added.statusCode).toBe(200);
+    expect(added.json().emails).toContainEqual({
+      email: 'novo@example.com',
+      source: 'panel',
+      removable: true,
+    });
+
+    const removed = await ctx.app.inject({
+      method: 'DELETE',
+      url: '/api/auth/allowed-emails/novo%40example.com',
+      headers: { cookie: cookiePair },
+    });
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().emails).toHaveLength(0);
+  });
 });

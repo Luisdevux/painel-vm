@@ -36,9 +36,27 @@ export const SudoStatusSchema = z.object({
   ttlSeconds: z.number().int().nonnegative(),
 });
 
+export const AllowedEmailEntrySchema = z.object({
+  email: z.string().email(),
+  source: z.enum(['env', 'panel']),
+  removable: z.boolean(),
+});
+
+export const AllowedEmailsResponseSchema = z.object({
+  restrictionActive: z.boolean(),
+  emails: z.array(AllowedEmailEntrySchema),
+});
+
+export const AddAllowedEmailBodySchema = z.object({
+  email: z.string().trim().toLowerCase().email('Informe um endereço de e-mail válido.').max(180),
+});
+
 export type AuthMode = z.infer<typeof AuthModeSchema>;
 export type AuthSession = z.infer<typeof AuthSessionSchema>;
 export type SetupPinBody = z.infer<typeof SetupPinBodySchema>;
 export type ChangePinBody = z.infer<typeof ChangePinBodySchema>;
 export type UnlockSudoBody = z.infer<typeof UnlockSudoBodySchema>;
 export type SudoStatus = z.infer<typeof SudoStatusSchema>;
+export type AllowedEmailEntry = z.infer<typeof AllowedEmailEntrySchema>;
+export type AllowedEmailsResponse = z.infer<typeof AllowedEmailsResponseSchema>;
+export type AddAllowedEmailBody = z.infer<typeof AddAllowedEmailBodySchema>;

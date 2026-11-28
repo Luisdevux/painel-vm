@@ -11,6 +11,7 @@ export interface CloudflareJwtConfig {
   teamDomain: string;
   audience: string;
   allowedEmails: readonly string[];
+  isEmailAllowed?: (email: string) => Promise<boolean> | boolean;
   keyResolver?: JWTVerifyGetKey;
 }
 
@@ -22,12 +23,14 @@ export class CloudflareJwtService {
   private readonly issuer: string;
   private readonly audience: string;
   private readonly allowedEmails: Set<string>;
+  private readonly isEmailAllowedFn?: (email: string) => Promise<boolean> | boolean;
   private readonly jwks: JWTVerifyGetKey;
 
   constructor(config: CloudflareJwtConfig) {
     this.issuer = config.teamDomain.replace(/\/+$/, '');
     this.audience = config.audience.trim();
     this.allowedEmails = new Set(config.allowedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean));
+    this.isEmailAllowedFn = config.isEmailAllowed;
     this.jwks =
       config.keyResolver ??
       createRemoteJWKSet(new URL(`${this.issuer}/cdn-cgi/access/certs`), {
@@ -61,7 +64,11 @@ export class CloudflareJwtService {
       throw new UnauthorizedError('Token Cloudflare Access sem claim de e-mail.');
     }
 
-    if (this.allowedEmails.size > 0 && !this.allowedEmails.has(emailRaw)) {
+    const allowed = this.isEmailAllowedFn
+      ? await this.isEmailAllowedFn(emailRaw)
+      : this.allowedEmails.size === 0 || this.allowedEmails.has(emailRaw);
+
+    if (!allowed) {
       throw new ForbiddenError(`Usuário ${emailRaw} não está autorizado na whitelist do painel.`);
     }
 
