@@ -1,6 +1,12 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuditPage } from '@/features/audit/pages/AuditPage';
+import { CronPage } from '@/features/host/pages/CronPage';
+import { NetworkSecurityPage } from '@/features/host/pages/NetworkSecurityPage';
+import { PackagesPowerPage } from '@/features/host/pages/PackagesPowerPage';
+import { ProcessesPage } from '@/features/host/pages/ProcessesPage';
+import { ServicesPage } from '@/features/host/pages/ServicesPage';
+import { TerminalPage } from '@/features/host/pages/TerminalPage';
 import { MonitoringPage } from '@/features/monitoring/pages/MonitoringPage';
 import { OverviewPage } from '@/features/overview/pages/OverviewPage';
 import { ModulePlaceholderPage } from '@/features/roadmap/ModulePlaceholderPage';
@@ -13,91 +19,12 @@ export function AppRouter() {
         <Routes>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/monitoring" element={<MonitoringPage />} />
-          <Route
-            path="/host/terminal"
-            element={
-              <ModulePlaceholderPage
-                title="Terminal Host (PTY)"
-                phase={3}
-                description="Shell interativo nativo no Ubuntu via node-pty + Xterm.js."
-                plannedFeatures={[
-                  'Múltiplas abas com redimensionamento real (cols/rows)',
-                  'Sessão ubuntu padrão ou elevação para root protegida por PIN',
-                  'Barra de snippets favoritos integrada ao MongoDB Atlas',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/host/processes"
-            element={
-              <ModulePlaceholderPage
-                title="Processos (htop Web)"
-                phase={3}
-                description="Inspeção em tempo real de processos do Ubuntu com busca e sinais."
-                plannedFeatures={[
-                  'Ordenação por CPU%, RAM%, PID e usuário',
-                  'Envio controlado de SIGTERM e SIGKILL protegido por PIN',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/host/services"
-            element={
-              <ModulePlaceholderPage
-                title="Systemd & Journalctl"
-                phase={3}
-                description="Gerenciamento de serviços do sistema e logs ao vivo do journald."
-                plannedFeatures={[
-                  'Start, stop, restart, enable e disable de units systemd (k3s, ssh, cron, cloudflared)',
-                  'Streaming de logs do journalctl com filtro por unit e severidade',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/host/cron"
-            element={
-              <ModulePlaceholderPage
-                title="Cron & Agendamentos"
-                phase={3}
-                description="Editor visual de crontabs, execução sob demanda e logs."
-                plannedFeatures={[
-                  'Visualizar, criar, editar e remover jobs do crontab',
-                  'Testar execução manual e acompanhar saída de logs (ex: backup Minecraft)',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/host/packages"
-            element={
-              <ModulePlaceholderPage
-                title="Pacotes APT & Energia"
-                phase={3}
-                description="Atualizações do Ubuntu e controle de reinicialização da VM."
-                plannedFeatures={[
-                  'Verificar pacotes atualizáveis e executar apt upgrade com log em streaming',
-                  'Limpeza de cache APT e reboot da VM com dupla confirmação + PIN',
-                ]}
-              />
-            }
-          />
-          <Route
-            path="/host/network"
-            element={
-              <ModulePlaceholderPage
-                title="Rede, Firewall & SSH"
-                phase={3}
-                description="Portas em escuta, regras UFW, chaves autorizadas e logins recentes."
-                plannedFeatures={[
-                  'Tabela viva de portas TCP/UDP (ss -tulpn) e interfaces de rede',
-                  'Gestão de regras UFW, authorized_keys e auditoria de auth.log',
-                ]}
-              />
-            }
-          />
+          <Route path="/host/terminal" element={<TerminalPage />} />
+          <Route path="/host/processes" element={<ProcessesPage />} />
+          <Route path="/host/services" element={<ServicesPage />} />
+          <Route path="/host/cron" element={<CronPage />} />
+          <Route path="/host/packages" element={<PackagesPowerPage />} />
+          <Route path="/host/network" element={<NetworkSecurityPage />} />
           <Route
             path="/k8s/cluster"
             element={

@@ -26,6 +26,15 @@ export const queryKeys = {
     cloudflare: ['monitoring', 'cloudflare'] as const,
     healthChecks: ['monitoring', 'health-checks'] as const,
   },
+  host: {
+    processes: ['host', 'processes'] as const,
+    services: ['host', 'services'] as const,
+    journal: (unit: string, priority: string, lines: number) =>
+      ['host', 'journal', unit, priority, lines] as const,
+    cron: ['host', 'cron'] as const,
+    packages: ['host', 'packages'] as const,
+    network: ['host', 'network'] as const,
+  },
   audit: {
     list: (limit: number) => ['audit', 'list', limit] as const,
   },
