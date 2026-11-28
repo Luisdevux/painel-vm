@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { PathDeniedError, ValidationError } from '../errors/app-error.js';
+import {
+  assertSafeArchiveEntries,
+  assertSafeBackupFileName,
+  assertSafeModFileName,
+  assertSafeRconCommand,
+  parsePropertiesFile,
+  serializePropertiesFile,
+} from './file-archive-policy.js';
+
+describe('FileArchivePolicy & Minecraft OWASP guards', () => {
+  it('bloqueia Zip Slip com traversal ".." e caminhos absolutos', () => {
+    expect(() => assertSafeArchiveEntries(['world/level.dat', 'world/region/r.0.0.mca'])).not.toThrow();
+    expect(() => assertSafeArchiveEntries(['../../etc/cron.d/pwn'])).toThrow(PathDeniedError);
+    expect(() => assertSafeArchiveEntries(['/etc/passwd'])).toThrow(PathDeniedError);
+    expect(() => assertSafeArchiveEntries(['world\\..\\..\\evil.sh'])).toThrow(PathDeniedError);
+  });
+
+  it('valida nomes seguros de backups (.tar.gz) e mods (.jar)', () => {
+    expect(assertSafeBackupFileName('world_2026-11-28_10-00-00.tar.gz')).toBe(
+      'world_2026-11-28_10-00-00.tar.gz',
+    );
+    expect(() => assertSafeBackupFileName('../etc/passwd.tar.gz')).toThrow(ValidationError);
+    expect(() => assertSafeBackupFileName('hack.sh')).toThrow(ValidationError);
+
+    expect(assertSafeModFileName('sodium-fabric-0.6.0.jar')).toBe('sodium-fabric-0.6.0.jar');
+    expect(() => assertSafeModFileName('../../evil.jar')).toThrow(ValidationError);
+    expect(() => assertSafeModFileName('script.sh')).toThrow(ValidationError);
+  });
+
+  it('sanitiza comandos RCON contra caracteres de controle e quebras de linha', () => {
+    expect(assertSafeRconCommand('/list')).toBe('list');
+    expect(assertSafeRconCommand('say Servidor reiniciando em 1 minuto')).toBe(
+      'say Servidor reiniciando em 1 minuto',
+    );
+    expect(() => assertSafeRconCommand('list\nstop')).toThrow(ValidationError);
+    expect(() => assertSafeRconCommand('list\0evil')).toThrow(ValidationError);
+  });
+
+  it('faz parse e atualização de server.properties preservando comentários', () => {
+    const raw = '# Minecraft server properties\nmotd=Bem-vindo\nmax-players=20\n';
+    const parsed = parsePropertiesFile(raw);
+    expect(parsed).toEqual([
+      { key: 'motd', value: 'Bem-vindo' },
+      { key: 'max-players', value: '20' },
+    ]);
+
+    const updated = serializePropertiesFile(raw, [
+      { key: 'motd', value: 'Novo Mundo' },
+      { key: 'max-players', value: '30' },
+      { key: 'white-list', value: 'true' },
+    ]);
+    expect(updated).toContain('# Minecraft server properties');
+    expect(updated).toContain('motd=Novo Mundo');
+    expect(updated).toContain('max-players=30');
+    expect(updated).toContain('white-list=true');
+  });
+});

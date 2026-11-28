@@ -3,14 +3,18 @@ import path from 'node:path';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
+import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { MinecraftService } from './application/apps/minecraft.service.js';
+import { ProjectsService } from './application/apps/projects.service.js';
 import { AuditService } from './application/audit/audit.service.js';
 import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
 import { SudoPinService } from './application/auth/sudo-pin.service.js';
+import { FileManagerService } from './application/files/file-manager.service.js';
 import { CronService } from './application/host/cron.service.js';
 import { NetworkSecurityService } from './application/host/network-security.service.js';
 import { PackagesPowerService } from './application/host/packages-power.service.js';
@@ -37,8 +41,10 @@ import { LocalSecurityStore } from './infrastructure/security/local-security-sto
 import { createAuthMiddleware } from './presentation/middlewares/auth.middleware.js';
 import { errorHandler } from './presentation/middlewares/error-handler.js';
 import { buildAllowedOrigins, createOriginGuard } from './presentation/middlewares/origin-guard.js';
+import { registerAppsRoutes } from './presentation/routes/apps.routes.js';
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
+import { registerFilesRoutes } from './presentation/routes/files.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
 import { registerHostRoutes } from './presentation/routes/host.routes.js';
 import { registerK8sRoutes } from './presentation/routes/k8s.routes.js';
@@ -112,6 +118,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   });
 
   await app.register(cookie);
+  await app.register(multipart, {
+    limits: {
+      files: 1,
+      fileSize: 512 * 1024 * 1024, // 512 MiB streaming upload limit
+    },
+  });
   await app.register(rateLimit, {
     max: 300,
     timeWindow: '1 minute',
@@ -151,6 +163,15 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const k8sWorkloads = new K8sWorkloadService(k8sProvider);
   const k8sConfigNet = new K8sConfigNetworkService(k8sProvider, runner);
   const k8sYaml = new K8sYamlService(k8sProvider);
+  const fileManager = new FileManagerService(env.APLICACOES_ROOT, runner);
+  const minecraftService = new MinecraftService(
+    env.APLICACOES_ROOT,
+    mongo,
+    k8sProvider,
+    k8sWorkloads,
+    runner,
+  );
+  const projectsService = new ProjectsService(k8sCluster, k8sWorkloads, k8sConfigNet);
   const snippets = new SnippetsService(mongo);
 
   // Rota pública de liveness
@@ -186,6 +207,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       workloads: k8sWorkloads,
       configNet: k8sConfigNet,
       yaml: k8sYaml,
+      audit,
+    });
+    await registerFilesRoutes(protectedApp, { files: fileManager, audit });
+    await registerAppsRoutes(protectedApp, {
+      minecraft: minecraftService,
+      projects: projectsService,
       audit,
     });
     await registerHostTerminalWs(protectedApp, { ptyManager, audit });

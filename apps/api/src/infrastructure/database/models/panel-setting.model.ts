@@ -1,12 +1,34 @@
 import mongoose, { Schema } from 'mongoose';
 
+export interface MinecraftSettingSubdoc {
+  namespace: string;
+  workloadKind: 'deployment' | 'statefulset';
+  workloadName: string;
+  containerName: string;
+  serverDir: string;
+  backupsDir: string;
+}
+
 export interface PanelSettingDoc {
   key: 'global';
   pinHash: string | null;
   pinUpdatedAt: Date | null;
   metricsRetentionDays: number;
+  minecraftConfig: MinecraftSettingSubdoc | null;
   updatedAt: Date;
 }
+
+const MinecraftSettingSchema = new Schema<MinecraftSettingSubdoc>(
+  {
+    namespace: { type: String, required: true },
+    workloadKind: { type: String, enum: ['deployment', 'statefulset'], required: true },
+    workloadName: { type: String, required: true },
+    containerName: { type: String, required: true },
+    serverDir: { type: String, required: true },
+    backupsDir: { type: String, required: true },
+  },
+  { _id: false },
+);
 
 const PanelSettingSchema = new Schema<PanelSettingDoc>(
   {
@@ -14,6 +36,7 @@ const PanelSettingSchema = new Schema<PanelSettingDoc>(
     pinHash: { type: String, default: null },
     pinUpdatedAt: { type: Date, default: null },
     metricsRetentionDays: { type: Number, default: 30 },
+    minecraftConfig: { type: MinecraftSettingSchema, default: null },
   },
   {
     collection: 'panel_settings',

@@ -11,6 +11,8 @@ describe('API Integration (Fase 1)', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmcontrol-app-test-'));
+    const appsDir = path.join(tmpDir, 'aplicacoes');
+    fs.mkdirSync(appsDir, { recursive: true });
     const env = loadEnv({
       NODE_ENV: 'test',
       HOST: '127.0.0.1',
@@ -21,6 +23,7 @@ describe('API Integration (Fase 1)', () => {
       DEV_USER_EMAIL: 'tester@vmcontrol.local',
       SUDO_COOKIE_SECRET: 'integration-test-secret-key-0123456789abcdef',
       LOCAL_SECURITY_STORE: path.join(tmpDir, 'security.json'),
+      APLICACOES_ROOT: appsDir,
       MONGODB_URI: '',
     });
     ctx = await buildApp(env, { logger: false });
@@ -207,5 +210,55 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(blockedApply.statusCode).toBe(403);
     expect(blockedApply.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
+
+  it('protege explorador de arquivos (traversal, rootMode PIN, delete PIN) e hubs dinâmicos', async () => {
+    const writeRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/write',
+      payload: { path: '/hello.txt', rootMode: false, content: 'vmcontrol v2 ok' },
+    });
+    expect(writeRes.statusCode).toBe(200);
+
+    const downloadRes = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/files/download?path=%2Fhello.txt',
+    });
+    expect(downloadRes.statusCode).toBe(200);
+    expect(downloadRes.body).toBe('vmcontrol v2 ok');
+    expect(downloadRes.headers['content-disposition']).toContain('attachment');
+
+    const traversal = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/files/read?path=..%2F..%2Fetc%2Fpasswd',
+    });
+    expect(traversal.statusCode).toBe(403);
+
+    const rootNoPin = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/files/list?path=%2F&rootMode=true',
+    });
+    expect(rootNoPin.statusCode).toBe(403);
+    expect(rootNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const deleteNoPin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/delete',
+      payload: { path: '/hello.txt', rootMode: false },
+    });
+    expect(deleteNoPin.statusCode).toBe(403);
+    expect(deleteNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const rconNoPin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/apps/minecraft/rcon',
+      payload: { command: 'list' },
+    });
+    expect(rconNoPin.statusCode).toBe(403);
+    expect(rconNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const projectsRes = await ctx.app.inject({ method: 'GET', url: '/api/apps/projects' });
+    expect(projectsRes.statusCode).toBe(200);
+    expect(projectsRes.json()).toHaveProperty('projects');
   });
 });

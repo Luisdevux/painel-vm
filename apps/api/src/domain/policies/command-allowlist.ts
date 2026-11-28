@@ -24,6 +24,7 @@ export const ALLOWED_BINARIES: Readonly<Record<string, AllowedBinaryRule>> = {
   crictl: { allowSudo: true },
   kubectl: { allowSudo: false },
   tar: { allowSudo: false },
+  unzip: { allowSudo: false },
   last: { allowSudo: false },
   ping: { allowSudo: false },
   dig: { allowSudo: false },
