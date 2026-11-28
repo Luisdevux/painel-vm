@@ -6,3 +6,5 @@ export * from './schemas/snippets.schema.js';
 export * from './schemas/monitoring.schema.js';
 export * from './schemas/host.schema.js';
 export * from './schemas/k8s.schema.js';
+export * from './schemas/files.schema.js';
+export * from './schemas/apps.schema.js';
