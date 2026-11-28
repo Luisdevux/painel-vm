@@ -3,6 +3,7 @@ import {
   Box,
   Clock,
   Cog,
+  Container,
   Cpu,
   FileCode2,
   FolderOpen,
@@ -124,6 +125,29 @@ export const NAV_SECTIONS: NavSection[] = [
         path: '/k8s/yaml',
         icon: FileCode2,
         keywords: ['apply', 'manifest', 'deploy'],
+      },
+    ],
+  },
+  {
+    title: 'Docker Engine',
+    items: [
+      {
+        label: 'Containers',
+        path: '/docker/containers',
+        icon: Container,
+        keywords: ['docker', 'containers', 'exec', 'logs', 'stats'],
+      },
+      {
+        label: 'Stacks (Compose)',
+        path: '/docker/stacks',
+        icon: Layers,
+        keywords: ['docker', 'compose', 'stacks', 'yaml'],
+      },
+      {
+        label: 'Imagens & Volumes',
+        path: '/docker/resources',
+        icon: HardDrive,
+        keywords: ['docker', 'images', 'pull', 'volumes', 'networks', 'prune'],
       },
     ],
   },

@@ -1,0 +1,412 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Container,
+  Download,
+  HardDrive,
+  Lock,
+  Network,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import type { DockerPruneTarget } from '@vmcontrol/shared';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ApiClientError } from '@/core/api/api-client';
+import { queryKeys } from '@/core/query/query-client';
+import { formatBytes, formatDateTime } from '@/core/utils/format';
+import { dockerApi } from '../api/docker.api';
+import { DockerUnavailableCard } from '../components/DockerUnavailableCard';
+
+export function DockerResourcesPage() {
+  const qc = useQueryClient();
+  const [pullRef, setPullRef] = useState('');
+  const [volName, setVolName] = useState('');
+  const [netName, setNetName] = useState('');
+  const [netDriver, setNetDriver] = useState<'bridge' | 'overlay' | 'macvlan' | 'ipvlan'>('bridge');
+  const [netInternal, setNetInternal] = useState(false);
+
+  const overviewQuery = useQuery({
+    queryKey: queryKeys.docker.overview,
+    queryFn: dockerApi.getOverview,
+  });
+
+  const available = Boolean(overviewQuery.data?.available);
+
+  const imagesQuery = useQuery({
+    queryKey: queryKeys.docker.images,
+    queryFn: dockerApi.getImages,
+    enabled: available,
+  });
+
+  const volumesQuery = useQuery({
+    queryKey: queryKeys.docker.volumes,
+    queryFn: dockerApi.getVolumes,
+    enabled: available,
+  });
+
+  const networksQuery = useQuery({
+    queryKey: queryKeys.docker.networks,
+    queryFn: dockerApi.getNetworks,
+    enabled: available,
+  });
+
+  const refreshAll = () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.docker.overview });
+    void qc.invalidateQueries({ queryKey: queryKeys.docker.images });
+    void qc.invalidateQueries({ queryKey: queryKeys.docker.volumes });
+    void qc.invalidateQueries({ queryKey: queryKeys.docker.networks });
+  };
+
+  const pullMutation = useMutation({
+    mutationFn: () => dockerApi.pullImage(pullRef.trim()),
+    onSuccess: (res) => {
+      toast.success(`Imagem ${res.image} baixada com sucesso.`);
+      setPullRef('');
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao baixar imagem.'),
+  });
+
+  const removeImageMutation = useMutation({
+    mutationFn: (id: string) => dockerApi.removeImage(id, false),
+    onSuccess: () => {
+      toast.success('Imagem removida.');
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover imagem.'),
+  });
+
+  const createVolMutation = useMutation({
+    mutationFn: () => dockerApi.createVolume({ name: volName.trim(), driver: 'local' }),
+    onSuccess: (v) => {
+      toast.success(`Volume ${v.name} criado.`);
+      setVolName('');
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar volume.'),
+  });
+
+  const removeVolMutation = useMutation({
+    mutationFn: (name: string) => dockerApi.removeVolume(name),
+    onSuccess: (_, name) => {
+      toast.success(`Volume ${name} removido.`);
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover volume.'),
+  });
+
+  const createNetMutation = useMutation({
+    mutationFn: () =>
+      dockerApi.createNetwork({
+        name: netName.trim(),
+        driver: netDriver,
+        internal: netInternal,
+      }),
+    onSuccess: (n) => {
+      toast.success(`Rede ${n.name} criada.`);
+      setNetName('');
+      setNetInternal(false);
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar rede.'),
+  });
+
+  const removeNetMutation = useMutation({
+    mutationFn: (id: string) => dockerApi.removeNetwork(id),
+    onSuccess: () => {
+      toast.success('Rede removida.');
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover rede.'),
+  });
+
+  const pruneMutation = useMutation({
+    mutationFn: (target: DockerPruneTarget) => dockerApi.prune(target),
+    onSuccess: (res) => {
+      toast.success(`Limpeza concluída (${formatBytes(res.reclaimedBytes)} liberados). ${res.messages.join(' · ')}`);
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no prune.'),
+  });
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Docker Imagens, Volumes & Redes"
+        description="Pull e limpeza de imagens Docker, gestão de volumes persistentes e redes isoladas."
+        actions={
+          <div className="flex items-center gap-2">
+            {available && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pruneMutation.isPending}
+                onClick={() => {
+                  if (window.confirm('Executar System Prune (containers parados, imagens dangling, volumes e redes sem uso)?')) {
+                    pruneMutation.mutate('all');
+                  }
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" /> System Prune (PIN)
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={refreshAll}>
+              <RefreshCw className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        }
+      />
+
+      {overviewQuery.isLoading ? (
+        <Skeleton className="h-44 w-full" />
+      ) : !available ? (
+        <DockerUnavailableCard overview={overviewQuery.data} />
+      ) : (
+        <Tabs defaultValue="images" className="space-y-4">
+          <TabsList>
+            <TabsTrigger value="images" className="gap-1.5">
+              <Container className="h-3.5 w-3.5" /> Imagens ({imagesQuery.data?.length ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="volumes" className="gap-1.5">
+              <HardDrive className="h-3.5 w-3.5" /> Volumes ({volumesQuery.data?.length ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="networks" className="gap-1.5">
+              <Network className="h-3.5 w-3.5" /> Redes ({networksQuery.data?.length ?? 0})
+            </TabsTrigger>
+          </TabsList>
+
+          {/* IMAGENS */}
+          <TabsContent value="images" className="space-y-3">
+            <form
+              className="flex flex-wrap gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (pullRef.trim()) pullMutation.mutate();
+              }}
+            >
+              <Input
+                value={pullRef}
+                onChange={(e) => setPullRef(e.target.value)}
+                placeholder="Ex: nginx:alpine ou postgres:16-alpine"
+                className="max-w-md font-mono text-xs"
+              />
+              <Button size="sm" type="submit" disabled={!pullRef.trim() || pullMutation.isPending}>
+                <Download className="h-3.5 w-3.5" /> {pullMutation.isPending ? 'Baixando...' : 'Pull Imagem (PIN)'}
+              </Button>
+              <Button
+                size="sm"
+                type="button"
+                variant="outline"
+                disabled={pruneMutation.isPending}
+                onClick={() => pruneMutation.mutate('images')}
+              >
+                <Sparkles className="h-3.5 w-3.5" /> Prune Dangling
+              </Button>
+            </form>
+
+            <Card>
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                        <th className="px-4 py-2.5">Repositório / Tags</th>
+                        <th className="px-4 py-2.5">ID</th>
+                        <th className="px-4 py-2.5">Tamanho</th>
+                        <th className="px-4 py-2.5">Criada em</th>
+                        <th className="px-4 py-2.5 text-right">Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y font-mono tabular-nums">
+                      {(imagesQuery.data ?? []).map((img) => (
+                        <tr key={img.id} className="hover:bg-muted/30">
+                          <td className="px-4 py-2.5">
+                            <div className="flex flex-wrap gap-1">
+                              {img.repoTags.map((t) => (
+                                <Badge key={t} variant={img.dangling ? 'warning' : 'secondary'}>
+                                  {t}
+                                </Badge>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-muted-foreground">{img.shortId}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5">{formatBytes(img.sizeBytes)}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
+                            {formatDateTime(img.createdAt)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-rose-500"
+                              onClick={() => {
+                                if (window.confirm(`Remover imagem ${img.repoTags[0]}?`)) {
+                                  removeImageMutation.mutate(img.id);
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* VOLUMES */}
+          <TabsContent value="volumes" className="space-y-3">
+            <form
+              className="flex flex-wrap gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (volName.trim()) createVolMutation.mutate();
+              }}
+            >
+              <Input
+                value={volName}
+                onChange={(e) => setVolName(e.target.value)}
+                placeholder="nome-do-volume"
+                className="max-w-xs font-mono text-xs"
+              />
+              <Button size="sm" type="submit" disabled={!volName.trim() || createVolMutation.isPending}>
+                <Plus className="h-3.5 w-3.5" /> Criar Volume (PIN)
+              </Button>
+              <Button
+                size="sm"
+                type="button"
+                variant="outline"
+                disabled={pruneMutation.isPending}
+                onClick={() => pruneMutation.mutate('volumes')}
+              >
+                <Sparkles className="h-3.5 w-3.5" /> Prune Órfãos
+              </Button>
+            </form>
+
+            <Card>
+              <CardContent className="p-0">
+                <div className="divide-y font-mono text-xs">
+                  {(volumesQuery.data ?? []).map((v) => (
+                    <div key={v.name} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold">{v.name}</span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {v.driver}
+                          </Badge>
+                        </div>
+                        <div className="truncate text-[11px] text-muted-foreground">{v.mountpoint}</div>
+                      </div>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-rose-500"
+                        onClick={() => {
+                          if (window.confirm(`Excluir volume "${v.name}" permanentemente?`)) {
+                            removeVolMutation.mutate(v.name);
+                          }
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* REDES */}
+          <TabsContent value="networks" className="space-y-3">
+            <form
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (netName.trim()) createNetMutation.mutate();
+              }}
+            >
+              <Input
+                value={netName}
+                onChange={(e) => setNetName(e.target.value)}
+                placeholder="nome-da-rede"
+                className="max-w-xs font-mono text-xs"
+              />
+              <select
+                value={netDriver}
+                onChange={(e) => setNetDriver(e.target.value as typeof netDriver)}
+                className="h-9 rounded-md border border-input bg-background px-2.5 font-mono text-xs"
+              >
+                <option value="bridge">bridge</option>
+                <option value="overlay">overlay</option>
+                <option value="macvlan">macvlan</option>
+                <option value="ipvlan">ipvlan</option>
+              </select>
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs">
+                <Switch checked={netInternal} onCheckedChange={setNetInternal} />
+                <span>Interna</span>
+              </label>
+              <Button size="sm" type="submit" disabled={!netName.trim() || createNetMutation.isPending}>
+                <Plus className="h-3.5 w-3.5" /> Criar Rede (PIN)
+              </Button>
+            </form>
+
+            <Card>
+              <CardContent className="p-0">
+                <div className="divide-y font-mono text-xs">
+                  {(networksQuery.data ?? []).map((n) => (
+                    <div key={n.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">{n.name}</span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {n.driver}
+                          </Badge>
+                          {n.isSystem && (
+                            <Badge variant="secondary" className="gap-1 text-[10px]">
+                              <Lock className="h-2.5 w-2.5" /> Sistema
+                            </Badge>
+                          )}
+                          {n.internal && <Badge variant="warning">Interna</Badge>}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Subnet: {n.subnet ?? '—'} · GW: {n.gateway ?? '—'} · Containers: {n.containersCount}
+                        </div>
+                      </div>
+                      {!n.isSystem && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-500"
+                          onClick={() => {
+                            if (window.confirm(`Remover rede Docker "${n.name}"?`)) {
+                              removeNetMutation.mutate(n.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      )}
+    </div>
+  );
+}

@@ -44,6 +44,21 @@ const StorageImagesPage = lazy(() =>
 const YamlEditorPage = lazy(() =>
   import('@/features/kubernetes/pages/YamlEditorPage').then((m) => ({ default: m.YamlEditorPage })),
 );
+const DockerContainersPage = lazy(() =>
+  import('@/features/docker/pages/DockerContainersPage').then((m) => ({
+    default: m.DockerContainersPage,
+  })),
+);
+const DockerStacksPage = lazy(() =>
+  import('@/features/docker/pages/DockerStacksPage').then((m) => ({
+    default: m.DockerStacksPage,
+  })),
+);
+const DockerResourcesPage = lazy(() =>
+  import('@/features/docker/pages/DockerResourcesPage').then((m) => ({
+    default: m.DockerResourcesPage,
+  })),
+);
 const FilesPage = lazy(() =>
   import('@/features/files/pages/FilesPage').then((m) => ({ default: m.FilesPage })),
 );
@@ -88,6 +103,9 @@ export function AppRouter() {
             <Route path="/k8s/configs" element={<ConfigsNetworkPage />} />
             <Route path="/k8s/storage" element={<StorageImagesPage />} />
             <Route path="/k8s/yaml" element={<YamlEditorPage />} />
+            <Route path="/docker/containers" element={<DockerContainersPage />} />
+            <Route path="/docker/stacks" element={<DockerStacksPage />} />
+            <Route path="/docker/resources" element={<DockerResourcesPage />} />
             <Route path="/files" element={<FilesPage />} />
             <Route path="/minecraft" element={<MinecraftHubPage />} />
             <Route path="/projects" element={<ProjectsHubPage />} />

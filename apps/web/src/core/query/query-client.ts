@@ -49,6 +49,16 @@ export const queryKeys = {
     secrets: (ns: string) => ['k8s', 'secrets', ns] as const,
     pvcs: (ns: string) => ['k8s', 'pvcs', ns] as const,
   },
+  docker: {
+    overview: ['docker', 'overview'] as const,
+    containers: ['docker', 'containers'] as const,
+    inspect: (id: string) => ['docker', 'inspect', id] as const,
+    images: ['docker', 'images'] as const,
+    volumes: ['docker', 'volumes'] as const,
+    networks: ['docker', 'networks'] as const,
+    stacks: ['docker', 'stacks'] as const,
+    stackFiles: (name: string) => ['docker', 'stack-files', name] as const,
+  },
   files: {
     list: (path: string, rootMode: boolean) => ['files', 'list', path, rootMode] as const,
     read: (path: string, rootMode: boolean) => ['files', 'read', path, rootMode] as const,
