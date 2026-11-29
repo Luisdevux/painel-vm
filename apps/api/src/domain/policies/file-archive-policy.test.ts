@@ -5,6 +5,7 @@ import {
   assertSafeBackupFileName,
   assertSafeModFileName,
   assertSafeRconCommand,
+  assertSafeVerboseArchiveListing,
   parsePropertiesFile,
   serializePropertiesFile,
 } from './file-archive-policy.js';
@@ -15,6 +16,26 @@ describe('FileArchivePolicy & Minecraft OWASP guards', () => {
     expect(() => assertSafeArchiveEntries(['../../etc/cron.d/pwn'])).toThrow(PathDeniedError);
     expect(() => assertSafeArchiveEntries(['/etc/passwd'])).toThrow(PathDeniedError);
     expect(() => assertSafeArchiveEntries(['world\\..\\..\\evil.sh'])).toThrow(PathDeniedError);
+
+    // Listagem verbosa TAR/ZIP: bloqueia symlinks/hardlinks e aceita arquivos normais
+    expect(() =>
+      assertSafeVerboseArchiveListing(
+        'drwxr-xr-x ubuntu/ubuntu 0 2026-11-28 10:00 world/\n-rw-r--r-- ubuntu/ubuntu 123 2026-11-28 10:00 world/level.dat\n',
+        'tar',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertSafeVerboseArchiveListing(
+        'lrwxrwxrwx ubuntu/ubuntu 0 2026-11-28 10:00 escape -> /home/ubuntu/.ssh\n',
+        'tar',
+      ),
+    ).toThrow(PathDeniedError);
+    expect(() =>
+      assertSafeVerboseArchiveListing(
+        'Archive: test.zip\nZip file size: 200 bytes, number of entries: 1\nlrwxrwxrwx  2.0 unx       10 b- stor 26-Nov-28 12:00 escape\n1 file, 10 bytes uncompressed\n',
+        'zip',
+      ),
+    ).toThrow(PathDeniedError);
   });
 
   it('valida nomes seguros de backups (.tar.gz) e mods (.jar)', () => {

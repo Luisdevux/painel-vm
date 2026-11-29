@@ -12,8 +12,10 @@ import {
 } from '../../domain/policies/host-validators.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
-const CRON_LINE_RE =
-  /^(#\s*)?((?:@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))|(?:[^\s]+\s+[^\s]+\s+[^\s]+\s+[^\s]+\s+[^\s]+))\s+(.+)$/;
+const CRON_FIELD_PART = '[0-9*,/-]+';
+const CRON_LINE_RE = new RegExp(
+  `^(#\\s*)?((?:@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))|(?:${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}))\\s+(.+)$`,
+);
 
 export function parseCrontabLines(raw: string): CronJob[] {
   const lines = raw.split('\n');
@@ -80,6 +82,9 @@ export class CronService {
     await new Promise<void>((resolve, reject) => {
       const child = spawn('crontab', ['-'], { stdio: ['pipe', 'pipe', 'pipe'] });
       let stderr = '';
+      child.stdin.on('error', () => {
+        // Ignora EPIPE caso o crontab encerre antes de drenar stdin
+      });
       child.stderr.on('data', (d: Buffer) => {
         stderr += d.toString('utf8');
       });
@@ -137,6 +142,13 @@ export class CronService {
     if (!target) throw new NotFoundError('Cron job não encontrado.');
 
     lines.splice(index, 1);
+    // Remove também a linha de comentário associada imediatamente acima, evitando órfãos
+    if (target.comment && index > 0) {
+      const prevLine = lines[index - 1]?.trim() ?? '';
+      if (prevLine.startsWith('#') && !CRON_LINE_RE.test(prevLine)) {
+        lines.splice(index - 1, 1);
+      }
+    }
     await this.writeRawCrontab(lines.join('\n'));
     return this.list();
   }
@@ -159,6 +171,13 @@ export class CronService {
 
     const started = performance.now();
     return new Promise<CronRunResult>((resolve) => {
+      let settled = false;
+      const done = (result: CronRunResult) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+
       const child = spawn('/bin/sh', ['-c', target.command], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 120_000,
@@ -171,9 +190,18 @@ export class CronService {
       child.stderr.on('data', (d: Buffer) => {
         if (stderr.length < 32_000) stderr += d.toString('utf8');
       });
+      child.on('error', (err) => {
+        done({
+          ok: false,
+          exitCode: 1,
+          stdout: stdout.trim(),
+          stderr: err.message,
+          durationMs: Math.round(performance.now() - started),
+        });
+      });
       child.on('close', (code) => {
         const exitCode = code ?? 1;
-        resolve({
+        done({
           ok: exitCode === 0,
           exitCode,
           stdout: stdout.trim(),

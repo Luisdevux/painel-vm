@@ -11,9 +11,9 @@ import type {
   FileSearchMatch,
   FileSearchResponse,
 } from '@vmcontrol/shared';
-import { NotFoundError, PathDeniedError, ValidationError } from '../../domain/errors/app-error.js';
+import { AppError, NotFoundError, PathDeniedError, ValidationError } from '../../domain/errors/app-error.js';
 import {
-  assertSafeArchiveEntries,
+  assertSafeVerboseArchiveListing,
   sanitizeUploadFileName,
 } from '../../domain/policies/file-archive-policy.js';
 import { PathPolicy } from '../../domain/policies/path-policy.js';
@@ -52,13 +52,20 @@ export class FileManagerService {
     return this.baseDir;
   }
 
-  resolvePath(requestedPath: string, rootMode: boolean, sudoActive: boolean, allowMissingLeaf = false): string {
+  resolvePath(
+    requestedPath: string,
+    rootMode: boolean,
+    sudoActive: boolean,
+    allowMissingLeaf = false,
+    followLeafSymlink = true,
+  ): string {
     return PathPolicy.resolveSafePath({
       baseDir: this.baseDir,
       requestedPath,
       rootMode,
       sudoActive,
       allowMissingLeaf,
+      followLeafSymlink,
     });
   }
 
@@ -149,20 +156,32 @@ export class FileManagerService {
       throw new ValidationError('Não é possível abrir um diretório no editor de texto.');
     }
 
-    const bytesToRead = Math.min(stat.size, MAX_TEXT_READ_BYTES);
+    // Lê em chunks até MAX_TEXT_READ_BYTES + 1 para suportar arquivos virtuais (/proc, /sys com stat.size=0) e leituras parciais
     const fd = await fsp.open(resolved, 'r');
     try {
-      const buffer = Buffer.alloc(bytesToRead);
-      if (bytesToRead > 0) {
-        await fd.read(buffer, 0, bytesToRead, 0);
+      const chunks: Buffer[] = [];
+      let totalRead = 0;
+      const maxProbe = MAX_TEXT_READ_BYTES + 1;
+      const scratch = Buffer.allocUnsafe(64 * 1024);
+
+      while (totalRead < maxProbe) {
+        const want = Math.min(scratch.length, maxProbe - totalRead);
+        const { bytesRead } = await fd.read(scratch, 0, want, null);
+        if (bytesRead === 0) break;
+        chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+        totalRead += bytesRead;
       }
+
+      const truncated = totalRead > MAX_TEXT_READ_BYTES || stat.size > MAX_TEXT_READ_BYTES;
+      const fullBuf = Buffer.concat(chunks, totalRead);
+      const buffer = fullBuf.length > MAX_TEXT_READ_BYTES ? fullBuf.subarray(0, MAX_TEXT_READ_BYTES) : fullBuf;
       const binary = isLikelyBinary(buffer);
       return {
         path: toClientPath(resolved, this.baseDir, rootMode),
         name: path.basename(resolved),
-        sizeBytes: stat.size,
+        sizeBytes: Math.max(stat.size, buffer.length),
         isBinary: binary,
-        truncated: stat.size > MAX_TEXT_READ_BYTES,
+        truncated,
         content: binary ? '' : buffer.toString('utf8'),
         modifiedAt: stat.mtime.toISOString(),
       };
@@ -183,10 +202,18 @@ export class FileManagerService {
       throw new NotFoundError('Diretório pai não encontrado.');
     }
 
-    // Escrita atômica via arquivo temporário no mesmo diretório quando possível
+    const existingMode = await fsp
+      .stat(resolved)
+      .then((s) => s.mode & 0o7777)
+      .catch(() => null);
+
+    // Escrita atômica via arquivo temporário no mesmo diretório preservando permissões originais
     const tmpPath = path.join(parentDir, `.vmcontrol-tmp-${process.pid}-${Date.now()}`);
     try {
       await fsp.writeFile(tmpPath, content, 'utf8');
+      if (existingMode !== null) {
+        await fsp.chmod(tmpPath, existingMode).catch(() => undefined);
+      }
       await fsp.rename(tmpPath, resolved);
     } catch (err) {
       await fsp.unlink(tmpPath).catch(() => undefined);
@@ -219,14 +246,22 @@ export class FileManagerService {
     rootMode: boolean,
     sudoActive: boolean,
   ): Promise<{ fromPath: string; toPath: string }> {
-    const resolvedFrom = this.resolvePath(fromPath, rootMode, sudoActive, false);
-    const resolvedTo = this.resolvePath(toPath, rootMode, sudoActive, true);
+    const resolvedFrom = this.resolvePath(fromPath, rootMode, sudoActive, false, false);
+    const resolvedTo = this.resolvePath(toPath, rootMode, sudoActive, true, false);
 
-    if (!fs.existsSync(resolvedFrom)) {
+    const fromExists = await fsp
+      .lstat(resolvedFrom)
+      .then(() => true)
+      .catch(() => false);
+    if (!fromExists) {
       throw new NotFoundError(`Origem não encontrada: ${fromPath}`);
     }
     PathPolicy.assertSafeDeleteTarget(resolvedFrom, rootMode ? undefined : this.baseDir);
-    if (fs.existsSync(resolvedTo)) {
+    const toExists = await fsp
+      .lstat(resolvedTo)
+      .then(() => true)
+      .catch(() => false);
+    if (toExists) {
       throw new ValidationError('Já existe um arquivo ou pasta no caminho de destino.');
     }
 
@@ -242,8 +277,13 @@ export class FileManagerService {
     rootMode: boolean,
     sudoActive: boolean,
   ): Promise<void> {
-    const resolved = this.resolvePath(requestedPath, rootMode, sudoActive, false);
-    if (!fs.existsSync(resolved)) {
+    // followLeafSymlink=false garante que excluir um symlink remova apenas o link (e permite remover symlinks quebrados)
+    const resolved = this.resolvePath(requestedPath, rootMode, sudoActive, false, false);
+    const exists = await fsp
+      .lstat(resolved)
+      .then(() => true)
+      .catch(() => false);
+    if (!exists) {
       throw new NotFoundError(`Caminho não encontrado: ${requestedPath}`);
     }
     PathPolicy.assertSafeDeleteTarget(resolved, rootMode ? undefined : this.baseDir);
@@ -274,39 +314,60 @@ export class FileManagerService {
   async saveUploadedStream(
     targetDirPath: string,
     rawFileName: string,
-    stream: Readable,
+    stream: Readable & { truncated?: boolean },
     rootMode: boolean,
     sudoActive: boolean,
   ): Promise<{ path: string; name: string; sizeBytes: number }> {
-    const safeName = sanitizeUploadFileName(rawFileName);
-    const resolvedDir = this.resolvePath(targetDirPath || '/', rootMode, sudoActive, false);
-    const dirStat = await fsp.stat(resolvedDir).catch(() => null);
-    if (!dirStat || !dirStat.isDirectory()) {
-      throw new NotFoundError('Diretório de destino para upload não encontrado.');
-    }
-
-    const joined = path.join(resolvedDir, safeName);
-    const resolvedTarget = this.resolvePath(
-      rootMode ? joined : path.relative(this.baseDir, joined),
-      rootMode,
-      sudoActive,
-      true,
-    );
-
-    const writeStream = fs.createWriteStream(resolvedTarget, { flags: 'w' });
+    let tmpPath: string | null = null;
     try {
+      const safeName = sanitizeUploadFileName(rawFileName);
+      const resolvedDir = this.resolvePath(targetDirPath || '/', rootMode, sudoActive, false);
+      const dirStat = await fsp.stat(resolvedDir).catch(() => null);
+      if (!dirStat || !dirStat.isDirectory()) {
+        throw new NotFoundError('Diretório de destino para upload não encontrado.');
+      }
+
+      const realBase = fs.existsSync(this.baseDir)
+        ? fs.realpathSync(this.baseDir)
+        : path.resolve(this.baseDir);
+      const joined = path.join(resolvedDir, safeName);
+      const resolvedTarget = this.resolvePath(
+        rootMode ? joined : path.relative(realBase, joined),
+        rootMode,
+        sudoActive,
+        true,
+      );
+
+      // Grava em arquivo temporário e só substitui o destino após validar conclusão sem truncamento
+      tmpPath = path.join(resolvedDir, `.vmcontrol-upload-${process.pid}-${Date.now()}`);
+      const writeStream = fs.createWriteStream(tmpPath, { flags: 'w' });
       await pipeline(stream, writeStream);
+
+      if (stream.truncated) {
+        throw new AppError(
+          413,
+          'PAYLOAD_TOO_LARGE',
+          'Arquivo excede o limite máximo de upload (512 MiB).',
+        );
+      }
+
+      await fsp.rename(tmpPath, resolvedTarget);
+      tmpPath = null;
+
+      const finalStat = await fsp.stat(resolvedTarget);
+      return {
+        path: toClientPath(resolvedTarget, this.baseDir, rootMode),
+        name: safeName,
+        sizeBytes: finalStat.size,
+      };
     } catch (err) {
-      await fsp.unlink(resolvedTarget).catch(() => undefined);
+      if (tmpPath) {
+        await fsp.unlink(tmpPath).catch(() => undefined);
+      }
+      // Garante que o stream multipart não trave a conexão HTTP em caso de erro pré-pipeline
+      stream.resume();
       throw err;
     }
-
-    const finalStat = await fsp.stat(resolvedTarget);
-    return {
-      path: toClientPath(resolvedTarget, this.baseDir, rootMode),
-      name: safeName,
-      sizeBytes: finalStat.size,
-    };
   }
 
   async prepareDownload(
@@ -338,9 +399,14 @@ export class FileManagerService {
 
     const archive = new ZipArchive({ zlib: { level: 6 } });
     const folderName = path.basename(resolved) || 'archive';
-    // followSymlinks: false impede fuga de symlink no zip
-    archive.directory(resolved, false);
-    void archive.finalize();
+    // Filtra symlinks explicitamente para impedir fuga do escopo no ZIP
+    archive.directory(resolved, false, (entry) =>
+      entry.type === 'symlink' || entry.stats?.isSymbolicLink() ? false : entry,
+    );
+    archive.on('error', () => {
+      // Evita crash por Unhandled 'error' event se algum arquivo interno falhar (ex.: EACCES em rootMode)
+    });
+    void archive.finalize().catch(() => undefined);
 
     return {
       isDirectory: true,
@@ -375,31 +441,32 @@ export class FileManagerService {
     const resolvedDest = this.resolvePath(destRequested, rootMode, sudoActive, true);
     await fsp.mkdir(resolvedDest, { recursive: true });
 
-    // OWASP CWE-22 (Zip Slip): inspeciona TODAS as entradas antes de extrair
-    let entries: string[];
+    // OWASP CWE-22 (Zip Slip + symlinks/hardlinks): inspeciona listagem verbosa antes de extrair
+    let entriesCount: number;
     if (isZip) {
-      const listRes = await this.runner.run('unzip', ['-Z1', resolvedArchive], { timeoutMs: 30_000 });
-      entries = listRes.stdout.split(/\r?\n/).filter(Boolean);
-      assertSafeArchiveEntries(entries);
+      const listRes = await this.runner.run('unzip', ['-Zl', resolvedArchive], { timeoutMs: 30_000 });
+      assertSafeVerboseArchiveListing(listRes.stdout, 'zip');
+      const namesRes = await this.runner.run('unzip', ['-Z1', resolvedArchive], { timeoutMs: 30_000 });
+      entriesCount = namesRes.stdout.split(/\r?\n/).filter(Boolean).length;
 
       await this.runner.run('unzip', ['-o', resolvedArchive, '-d', resolvedDest], {
         timeoutMs: 120_000,
       });
     } else {
-      const listArgs = isTarGz ? ['-tzf', resolvedArchive] : ['-tf', resolvedArchive];
+      const listArgs = isTarGz ? ['-tvzf', resolvedArchive] : ['-tvf', resolvedArchive];
       const listRes = await this.runner.run('tar', listArgs, { timeoutMs: 30_000 });
-      entries = listRes.stdout.split(/\r?\n/).filter(Boolean);
-      assertSafeArchiveEntries(entries);
+      assertSafeVerboseArchiveListing(listRes.stdout, 'tar');
+      entriesCount = listRes.stdout.split(/\r?\n/).filter(Boolean).length;
 
       const extractArgs = isTarGz
-        ? ['-xzf', resolvedArchive, '-C', resolvedDest]
-        : ['-xf', resolvedArchive, '-C', resolvedDest];
+        ? ['--no-same-owner', '--no-same-permissions', '-xzf', resolvedArchive, '-C', resolvedDest]
+        : ['--no-same-owner', '--no-same-permissions', '-xf', resolvedArchive, '-C', resolvedDest];
       await this.runner.run('tar', extractArgs, { timeoutMs: 120_000 });
     }
 
     return {
       extractedTo: toClientPath(resolvedDest, this.baseDir, rootMode),
-      entriesCount: entries.length,
+      entriesCount,
     };
   }
 

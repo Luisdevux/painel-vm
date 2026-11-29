@@ -10,6 +10,7 @@ kind: ConfigMap
 metadata:
   name: app-config
   namespace: my-app
+  creationTimestamp:
 data:
   MODE: production
 ---
@@ -21,6 +22,7 @@ metadata:
 spec:
   ports:
     - port: 80
+---
 `;
     const docs = parseAndValidateYamlManifests(manifest);
     expect(docs).toHaveLength(2);

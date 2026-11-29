@@ -20,5 +20,8 @@ describe('UrlPolicy (anti-SSRF)', () => {
     expect(() => assertSafeHealthCheckUrl('http://metadata.google.internal')).toThrow(
       ValidationError,
     );
+    expect(() => assertSafeHealthCheckUrl('http://[::ffff:169.254.169.254]/latest/meta-data/')).toThrow(
+      ValidationError,
+    );
   });
 });

@@ -69,6 +69,19 @@ describe('FileManagerService', () => {
     expect(zipBuf.subarray(0, 2).toString('ascii')).toBe('PK');
   });
 
+  it('rejeita upload truncado (>512MiB) preservando arquivo original intacto', async () => {
+    await service.writeFile('/keep.txt', 'original', false, false);
+    const truncatedStream = Readable.from(['partial-data']) as Readable & { truncated?: boolean };
+    truncatedStream.truncated = true;
+
+    await expect(
+      service.saveUploadedStream('/', 'keep.txt', truncatedStream, false, false),
+    ).rejects.toMatchObject({ statusCode: 413, code: 'PAYLOAD_TOO_LARGE' });
+
+    const kept = await service.readFile('/keep.txt', false, false);
+    expect(kept.content).toBe('original');
+  });
+
   it('bloqueia path traversal e exige PIN para modo Raiz /', async () => {
     await expect(service.readFile('/../../etc/passwd', false, false)).rejects.toThrow(PathDeniedError);
     await expect(service.listDirectory('/etc', true, false)).rejects.toThrow(SudoRequiredError);

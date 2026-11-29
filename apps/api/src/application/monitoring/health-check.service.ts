@@ -8,6 +8,7 @@ import type {
 import { DbUnavailableError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
 import { HealthCheckTargetModel } from '../../infrastructure/database/models/health-check-target.model.js';
+import { PanelSettingModel } from '../../infrastructure/database/models/panel-setting.model.js';
 import { ServiceHealthModel } from '../../infrastructure/database/models/service-health.model.js';
 import type { MongoManager } from '../../infrastructure/database/mongo.js';
 
@@ -33,6 +34,7 @@ export class HealthCheckService {
   }));
   private readonly memorySamples = new Map<string, HealthCheckSample[]>();
   private timer: NodeJS.Timeout | null = null;
+  private seededChecked = false;
 
   constructor(
     private readonly mongo: MongoManager,
@@ -41,9 +43,9 @@ export class HealthCheckService {
 
   async start(): Promise<void> {
     await this.ensureDefaultTargetsInMongo();
-    void this.runAllChecks();
+    void this.runAllChecks().catch(() => undefined);
     this.timer = setInterval(() => {
-      void this.runAllChecks();
+      void this.runAllChecks().catch(() => undefined);
     }, this.intervalMs);
     this.timer.unref();
   }
@@ -56,12 +58,23 @@ export class HealthCheckService {
   }
 
   private async ensureDefaultTargetsInMongo(): Promise<void> {
-    if (!this.mongo.isConnected()) return;
+    if (!this.mongo.isConnected() || this.seededChecked) return;
     try {
+      const settings = await PanelSettingModel.findOne({ key: 'global' }).lean();
+      if (settings?.healthChecksSeeded) {
+        this.seededChecked = true;
+        return;
+      }
       const count = await HealthCheckTargetModel.countDocuments();
       if (count === 0) {
         await HealthCheckTargetModel.insertMany(DEFAULT_TARGETS);
       }
+      await PanelSettingModel.findOneAndUpdate(
+        { key: 'global' },
+        { $set: { healthChecksSeeded: true } },
+        { upsert: true },
+      );
+      this.seededChecked = true;
     } catch {
       // Ignora erro de seed transitório
     }
@@ -160,7 +173,7 @@ export class HealthCheckService {
               ts: { $gte: since24h },
             })
               .sort({ ts: -1 })
-              .limit(60)
+              .limit(1440)
               .lean();
 
             if (docs.length > 0) {
@@ -212,6 +225,7 @@ export class HealthCheckService {
         signal: AbortSignal.timeout(8000),
         headers: { 'User-Agent': 'VMControl-HealthCheck/2.0' },
       });
+      await res.body?.cancel().catch(() => undefined);
       const latencyMs = Math.round(performance.now() - started);
       // 2xx e 3xx (ex: 302 Cloudflare Access) indicam serviço/borda online e respondendo
       const ok = res.status >= 200 && res.status < 400;

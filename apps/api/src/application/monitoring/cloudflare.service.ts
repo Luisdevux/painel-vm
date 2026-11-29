@@ -1,4 +1,5 @@
 import type { CloudflareTunnelStatus } from '@vmcontrol/shared';
+import type { K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
 export interface ParsedCloudflaredLogs {
@@ -67,7 +68,10 @@ interface K8sPodList {
 }
 
 export class CloudflareMonitorService {
-  constructor(private readonly runner: CommandRunner) {}
+  constructor(
+    private readonly runner: CommandRunner,
+    private readonly k8sProvider?: K8sClientProvider,
+  ) {}
 
   async getStatus(): Promise<CloudflareTunnelStatus> {
     const checkedAt = new Date().toISOString();
@@ -134,6 +138,56 @@ export class CloudflareMonitorService {
 
   private async checkK3sPod(): Promise<Omit<CloudflareTunnelStatus, 'checkedAt'>> {
     try {
+      // Prefere API oficial @kubernetes/client-node (respeita KUBECONFIG_PATH configurado sem depender de env no kubectl)
+      if (this.k8sProvider?.isAvailable()) {
+        const { core } = this.k8sProvider.requireClients();
+        const podList = await core.listNamespacedPod({
+          namespace: 'kube-system',
+          labelSelector: 'app=cloudflared',
+        });
+        const pod = podList.items[0];
+        if (!pod?.metadata?.name) {
+          return {
+            mode: 'unavailable',
+            healthy: false,
+            podName: null,
+            version: null,
+            latestVersionHint: null,
+            activeConnections: 0,
+            edgeLocations: [],
+            recentLogs: [],
+            error: 'Nenhum pod cloudflared encontrado em kube-system e systemd inativo.',
+          };
+        }
+
+        const podName = pod.metadata.name;
+        const ready = pod.status?.containerStatuses?.some((c) => c.ready) ?? false;
+
+        let rawLogs = '';
+        try {
+          rawLogs = await core.readNamespacedPodLog({
+            namespace: 'kube-system',
+            name: podName,
+            tailLines: 80,
+          });
+        } catch {
+          // Sem logs disponíveis
+        }
+
+        const parsed = parseCloudflaredLogs(rawLogs);
+        return {
+          mode: 'k3s',
+          healthy: ready,
+          podName,
+          version: parsed.version,
+          latestVersionHint: parsed.latestVersionHint,
+          activeConnections: parsed.activeConnections,
+          edgeLocations: parsed.edgeLocations,
+          recentLogs: parsed.recentLogs,
+          error: ready ? null : `Pod ${podName} não está Ready (${pod.status?.phase ?? 'Unknown'}).`,
+        };
+      }
+
       const { stdout } = await this.runner.run(
         'kubectl',
         ['get', 'pods', '-n', 'kube-system', '-l', 'app=cloudflared', '-o', 'json'],

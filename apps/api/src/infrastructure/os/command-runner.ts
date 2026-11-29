@@ -10,11 +10,16 @@ export interface RunCommandOptions {
   timeoutMs?: number;
   maxBufferBytes?: number;
   cwd?: string;
+  /** Permite retornar { stdout, stderr, exitCode } sem lançar erro em códigos de saída não-zero (ex.: ping, du parcial). */
+  allowNonZeroExit?: boolean;
+  /** Variáveis de ambiente adicionais seguras (ex.: DEBIAN_FRONTEND=noninteractive para apt-get). */
+  extraEnv?: Record<string, string>;
 }
 
 export interface CommandResult {
   stdout: string;
   stderr: string;
+  exitCode?: number;
 }
 
 /**
@@ -43,11 +48,24 @@ export class CommandRunner {
           PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
           HOME: process.env.HOME ?? '/home/ubuntu',
           LANG: 'C.UTF-8',
+          ...(options.extraEnv ?? {}),
         },
       });
-      return { stdout, stderr };
+      return { stdout, stderr, exitCode: 0 };
     } catch (err) {
-      const error = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+      const error = err as NodeJS.ErrnoException & {
+        stdout?: string;
+        stderr?: string;
+        code?: number | string;
+        killed?: boolean;
+      };
+      if (options.allowNonZeroExit && typeof error.code === 'number' && !error.killed) {
+        return {
+          stdout: error.stdout ?? '',
+          stderr: error.stderr ?? '',
+          exitCode: error.code,
+        };
+      }
       throw new CommandFailedError(`Falha ao executar ${binary}: ${error.message}`, {
         binary,
         code: error.code,

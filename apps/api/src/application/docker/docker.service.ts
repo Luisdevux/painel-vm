@@ -123,18 +123,43 @@ interface RawNetwork {
   Containers?: Record<string, unknown>;
 }
 
-function calcCpuPercent(stats: RawStats): number | null {
-  const cpuDelta =
-    (stats.cpu_stats?.cpu_usage?.total_usage ?? 0) -
-    (stats.precpu_stats?.cpu_usage?.total_usage ?? 0);
-  const sysDelta =
-    (stats.cpu_stats?.system_cpu_usage ?? 0) - (stats.precpu_stats?.system_cpu_usage ?? 0);
+interface CpuPrevSample {
+  cpuTotal: number;
+  sysTotal: number;
+}
+
+function calcCpuPercent(stats: RawStats, prev?: CpuPrevSample): number | null {
+  const curCpu = stats.cpu_stats?.cpu_usage?.total_usage ?? 0;
+  const curSys = stats.cpu_stats?.system_cpu_usage ?? 0;
+  const prevCpu = prev?.cpuTotal ?? stats.precpu_stats?.cpu_usage?.total_usage ?? 0;
+  const prevSys = prev?.sysTotal ?? stats.precpu_stats?.system_cpu_usage ?? 0;
   const cpus = stats.cpu_stats?.online_cpus ?? 1;
+  // Quando one-shot=true retorna precpu_stats zerado na primeira amostra, evita reportar média vitalícia falsa
+  if (prevSys <= 0) return null;
+  const cpuDelta = curCpu - prevCpu;
+  const sysDelta = curSys - prevSys;
   if (sysDelta <= 0 || cpuDelta < 0) return 0;
   return Number(((cpuDelta / sysDelta) * cpus * 100).toFixed(2));
 }
 
+function splitImagePullRef(image: string): { fromImage: string; tag?: string } {
+  if (image.includes('@sha256:')) {
+    return { fromImage: image };
+  }
+  const lastSlash = image.lastIndexOf('/');
+  const lastColon = image.lastIndexOf(':');
+  if (lastColon > lastSlash) {
+    return {
+      fromImage: image.slice(0, lastColon),
+      tag: image.slice(lastColon + 1),
+    };
+  }
+  return { fromImage: image, tag: 'latest' };
+}
+
 export class DockerService {
+  private readonly prevCpuSamples = new Map<string, CpuPrevSample>();
+
   constructor(private readonly client: DockerEngineClient) {}
 
   getClient(): DockerEngineClient {
@@ -230,6 +255,11 @@ export class DockerService {
 
     if (includeStats) {
       const running = raw.filter((c) => c.State === 'running').slice(0, 25);
+      const runningIds = new Set(running.map((c) => c.Id));
+      for (const cachedId of this.prevCpuSamples.keys()) {
+        if (!runningIds.has(cachedId)) this.prevCpuSamples.delete(cachedId);
+      }
+
       await Promise.all(
         running.map(async (c) => {
           try {
@@ -237,10 +267,18 @@ export class DockerService {
               path: `/containers/${encodeURIComponent(c.Id)}/stats?stream=false&one-shot=true`,
               timeoutMs: 3_000,
             });
+            const prev = this.prevCpuSamples.get(c.Id);
+            const curCpu = st.cpu_stats?.cpu_usage?.total_usage ?? 0;
+            const curSys = st.cpu_stats?.system_cpu_usage ?? 0;
+            const cpuPercent = calcCpuPercent(st, prev);
+            if (curSys > 0) {
+              this.prevCpuSamples.set(c.Id, { cpuTotal: curCpu, sysTotal: curSys });
+            }
+
             const cache = st.memory_stats?.stats?.inactive_file ?? st.memory_stats?.stats?.cache ?? 0;
             const rawUsage = st.memory_stats?.usage ?? 0;
             statsMap.set(c.Id, {
-              cpuPercent: calcCpuPercent(st),
+              cpuPercent,
               memUsageBytes: Math.max(0, rawUsage - cache),
               memLimitBytes: st.memory_stats?.limit ?? null,
             });
@@ -365,12 +403,16 @@ export class DockerService {
 
   async pullImage(rawRef: string): Promise<{ image: string; ok: boolean }> {
     const image = assertValidDockerImageTarget(rawRef);
+    const { fromImage, tag } = splitImagePullRef(image);
+    const qs = tag
+      ? `fromImage=${encodeURIComponent(fromImage)}&tag=${encodeURIComponent(tag)}`
+      : `fromImage=${encodeURIComponent(fromImage)}`;
     await this.client.requestStreamText({
       method: 'POST',
-      path: `/images/create?fromImage=${encodeURIComponent(image)}`,
+      path: `/images/create?${qs}`,
       timeoutMs: 300_000,
     });
-    return { image, ok: true };
+    return { image: tag ? `${fromImage}:${tag}` : image, ok: true };
   }
 
   async removeImage(id: string, force = false): Promise<void> {

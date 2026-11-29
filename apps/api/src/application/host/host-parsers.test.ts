@@ -37,8 +37,10 @@ describe('Host OS parsers', () => {
     expect(journal[0]).toMatchObject({ unit: 'k3s.service', message: 'Cluster ready', priority: 6 });
   });
 
-  it('faz parse de crontab mantendo ativos, desativados e comentários', () => {
+  it('faz parse de crontab mantendo ativos, desativados e comentários (ignorando cabeçalhos Ubuntu)', () => {
     const raw = [
+      '# Edit this file to introduce tasks to be run by cron.',
+      '# m h  dom mon dow   command',
       '# Backup automatico Minecraft',
       '0 */6 * * * /home/ubuntu/aplicacoes/minecraft/scripts/backup-world.sh >> /tmp/b.log 2>&1',
       '# @daily /usr/local/bin/cleanup.sh',
@@ -49,23 +51,33 @@ describe('Host OS parsers', () => {
     expect(jobs[1]).toMatchObject({ schedule: '@daily', enabled: false });
   });
 
-  it('faz parse de apt list --upgradable, ss -tulpn, ufw status e authorized_keys', () => {
+  it('faz parse de apt list --upgradable, ss -tulpn, ufw status (incluindo FWD) e authorized_keys (com opções)', () => {
     const pkgs = parseAptUpgradable(
       'Listing...\nopenssl/noble-updates,noble-security 3.0.13-0ubuntu3.4 arm64 [upgradable from: 3.0.13-0ubuntu3.3]',
     );
     expect(pkgs).toHaveLength(1);
     expect(pkgs[0]).toMatchObject({ name: 'openssl', isSecurity: true });
+    expect(
+      parseAptUpgradable(
+        'curl/noble-updates 8.5.0-2ubuntu10.6 arm64 [upgradable from: 8.5.0-2ubuntu10.5]',
+      ),
+    ).toHaveLength(1);
 
     const ports = parseSsOutput(
       'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=912,fd=3))',
     );
     expect(ports[0]).toMatchObject({ protocol: 'tcp', localPort: '22', processName: 'sshd', pid: 912 });
 
-    const ufw = parseUfwStatus('Status: active\n\n[ 1] 22/tcp ALLOW IN Anywhere\n[ 2] 25565/tcp ALLOW IN Anywhere');
+    const ufw = parseUfwStatus(
+      'Status: active\n\n[ 1] 22/tcp ALLOW IN Anywhere\n[ 2] 25565/tcp ALLOW IN Anywhere\n[ 3] 10.42.0.0/16 ALLOW FWD Anywhere',
+    );
     expect(ufw.active).toBe(true);
-    expect(ufw.rules).toHaveLength(2);
+    expect(ufw.rules).toHaveLength(3);
 
-    const keys = parseAuthorizedKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyBlob1234567890 luis@desktop');
+    const keys = parseAuthorizedKeys(
+      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyBlob1234567890 luis@desktop\nno-port-forwarding,no-agent-forwarding ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQTestBlob9999999 oracle@vm',
+    );
     expect(keys[0]).toMatchObject({ type: 'ssh-ed25519', comment: 'luis@desktop' });
+    expect(keys[1]).toMatchObject({ type: 'ssh-rsa', comment: 'oracle@vm' });
   });
 });

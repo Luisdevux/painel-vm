@@ -15,6 +15,8 @@ export interface PanelSettingDoc {
   pinUpdatedAt: Date | null;
   metricsRetentionDays: number;
   allowedEmails: string[];
+  allowedEmailsUpdatedAt: Date | null;
+  healthChecksSeeded: boolean;
   minecraftConfig: MinecraftSettingSubdoc | null;
   updatedAt: Date;
 }
@@ -38,6 +40,8 @@ const PanelSettingSchema = new Schema<PanelSettingDoc>(
     pinUpdatedAt: { type: Date, default: null },
     metricsRetentionDays: { type: Number, default: 30 },
     allowedEmails: { type: [String], default: [] },
+    allowedEmailsUpdatedAt: { type: Date, default: null },
+    healthChecksSeeded: { type: Boolean, default: false },
     minecraftConfig: { type: MinecraftSettingSchema, default: null },
   },
   {

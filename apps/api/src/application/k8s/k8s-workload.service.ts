@@ -323,11 +323,18 @@ export class K8sWorkloadService {
         delete templateCopy.metadata.labels['pod-template-hash'];
       }
 
-      const opts = setHeaderOptions('Content-Type', PatchStrategy.StrategicMergePatch);
-      await apps.patchNamespacedDeployment(
-        { namespace: ns, name: safeName, body: { spec: { template: templateCopy } } },
-        opts,
-      );
+      // Usa replaceNamespacedDeployment para substituir spec.template integralmente
+      // (evitando que StrategicMergePatch retenha labels/env/annotations de revisões mais novas)
+      const updatedDep = structuredClone(dep);
+      if (!updatedDep.spec) {
+        throw new NotFoundError(`Spec ausente em deployment/${safeName}.`);
+      }
+      updatedDep.spec.template = templateCopy;
+      await apps.replaceNamespacedDeployment({
+        namespace: ns,
+        name: safeName,
+        body: updatedDep,
+      });
 
       return { rolledBackTo: chosen.rev };
     } catch (err) {
@@ -409,7 +416,10 @@ export class K8sWorkloadService {
     try {
       const [podRaw, eventsRes, pods] = await Promise.all([
         core.readNamespacedPod({ namespace: ns, name: safeName }),
-        core.listNamespacedEvent({ namespace: ns, fieldSelector: `involvedObject.name=${safeName}` }),
+        core.listNamespacedEvent({
+          namespace: ns,
+          fieldSelector: `involvedObject.name=${safeName},involvedObject.kind=Pod`,
+        }),
         this.listPods(ns),
       ]);
 

@@ -1,5 +1,5 @@
 import { PatchStrategy, type KubernetesObject } from '@kubernetes/client-node';
-import { dump as dumpYaml, JSON_SCHEMA, loadAll as loadAllYaml } from 'js-yaml';
+import { CORE_SCHEMA, dump as dumpYaml, loadAll as loadAllYaml } from 'js-yaml';
 import type { ApplyYamlResult, K8sYamlQuery } from '@vmcontrol/shared';
 import { ValidationError } from '../../domain/errors/app-error.js';
 import { assertSafeYamlKind, assertValidK8sName } from '../../domain/policies/k8s-validators.js';
@@ -27,12 +27,13 @@ export interface ValidatedManifest extends KubernetesObject {
 }
 
 /**
- * Parse seguro de YAML multi-documento usando JSON_SCHEMA (bloqueia tags JS/funções arbitrárias — OWASP A03/A08).
+ * Parse seguro de YAML multi-documento usando CORE_SCHEMA (bloqueia tags JS/funções arbitrárias — OWASP A03/A08,
+ * enquanto trata corretamente escalares vazios como `emptyDir:` e separadores `---` finais como null).
  */
 export function parseAndValidateYamlManifests(yamlText: string): ValidatedManifest[] {
   let rawDocs: unknown[];
   try {
-    rawDocs = loadAllYaml(yamlText, null, { schema: JSON_SCHEMA });
+    rawDocs = loadAllYaml(yamlText, null, { schema: CORE_SCHEMA });
   } catch (err) {
     throw new ValidationError(
       `YAML sintaticamente inválido: ${err instanceof Error ? err.message : 'erro de parse'}`,
@@ -72,6 +73,24 @@ export function parseAndValidateYamlManifests(yamlText: string): ValidatedManife
 
     return obj as unknown as ValidatedManifest;
   });
+}
+
+/**
+ * Workaround para @kubernetes/client-node v2: V1NetworkPolicyIngressRule renomeia a chave
+ * OpenAPI `from` para `_from` no ObjectSerializer, descartando silenciosamente `ingress[].from`.
+ */
+function prepareSpecForClientNode(spec: ValidatedManifest): ValidatedManifest {
+  if (spec.kind !== 'NetworkPolicy') return spec;
+  const copy = structuredClone(spec) as unknown as Record<string, unknown>;
+  const netSpec = copy.spec as { ingress?: Array<Record<string, unknown>> } | undefined;
+  if (Array.isArray(netSpec?.ingress)) {
+    for (const rule of netSpec.ingress) {
+      if (rule && typeof rule === 'object' && 'from' in rule && !('_from' in rule)) {
+        rule._from = rule.from;
+      }
+    }
+  }
+  return copy as unknown as ValidatedManifest;
 }
 
 export class K8sYamlService {
@@ -114,7 +133,8 @@ export class K8sYamlService {
     const dryRunFlag = dryRun ? 'All' : undefined;
     const applied: ApplyYamlResult['applied'] = [];
 
-    for (const spec of manifests) {
+    for (const rawSpec of manifests) {
+      const spec = prepareSpecForClientNode(rawSpec);
       const ns = spec.kind === 'Namespace' ? null : (spec.metadata.namespace ?? 'default');
       try {
         let exists = false;
@@ -138,8 +158,8 @@ export class K8sYamlService {
             undefined,
             dryRunFlag,
             'vmcontrol',
-            undefined,
-            PatchStrategy.MergePatch,
+            true,
+            PatchStrategy.ServerSideApply,
           );
           applied.push({
             apiVersion: spec.apiVersion,

@@ -29,6 +29,11 @@ export interface ResolvePathOptions {
   rootMode?: boolean;
   sudoActive?: boolean;
   allowMissingLeaf?: boolean;
+  /**
+   * Quando false (ex.: delete/rename de symlinks), resolve realpath apenas do diretório pai
+   * sem seguir o symlink folha, evitando operar sobre o alvo em vez do link e permitindo apagar symlinks quebrados.
+   */
+  followLeafSymlink?: boolean;
 }
 
 /**
@@ -66,6 +71,7 @@ export class PathPolicy {
       rootMode = false,
       sudoActive = false,
       allowMissingLeaf = false,
+      followLeafSymlink = true,
     } = options;
 
     if (requestedPath.includes('\0') || baseDir.includes('\0')) {
@@ -77,6 +83,12 @@ export class PathPolicy {
         throw new SudoRequiredError('O modo Raiz (/) exige desbloqueio via PIN.');
       }
       const normalizedRoot = path.resolve('/', requestedPath);
+      if (!followLeafSymlink) {
+        const parent = path.dirname(normalizedRoot);
+        if (parent === normalizedRoot) return normalizedRoot;
+        const realParent = resolveRealPathAllowingMissingLeaf(parent);
+        return path.join(realParent, path.basename(normalizedRoot));
+      }
       if (allowMissingLeaf) {
         return resolveRealPathAllowingMissingLeaf(normalizedRoot);
       }
@@ -93,11 +105,21 @@ export class PathPolicy {
       throw new PathDeniedError('Acesso negado: tentativa de navegação fora do diretório permitido.');
     }
 
-    const finalReal = allowMissingLeaf
-      ? resolveRealPathAllowingMissingLeaf(joined)
-      : fs.existsSync(joined)
-        ? fs.realpathSync(joined)
-        : resolveRealPathAllowingMissingLeaf(joined);
+    let finalReal: string;
+    if (!followLeafSymlink) {
+      if (path.resolve(joined) === path.resolve(resolvedBase)) {
+        finalReal = resolvedBase;
+      } else {
+        const realParent = resolveRealPathAllowingMissingLeaf(path.dirname(joined));
+        finalReal = path.join(realParent, path.basename(joined));
+      }
+    } else {
+      finalReal = allowMissingLeaf
+        ? resolveRealPathAllowingMissingLeaf(joined)
+        : fs.existsSync(joined)
+          ? fs.realpathSync(joined)
+          : resolveRealPathAllowingMissingLeaf(joined);
+    }
 
     if (!isInsideOrEqual(finalReal, resolvedBase)) {
       throw new PathDeniedError('Acesso negado: link simbólico aponta para fora do diretório permitido.');

@@ -1,4 +1,5 @@
-import { JSON_SCHEMA, load as loadYaml } from 'js-yaml';
+import { StringDecoder } from 'node:string_decoder';
+import { CORE_SCHEMA, load as loadYaml } from 'js-yaml';
 import { ForbiddenError, ValidationError } from '../errors/app-error.js';
 import { assertValidOciImage } from './k8s-validators.js';
 
@@ -49,13 +50,13 @@ export function assertNotSystemDockerNetwork(networkName: string): void {
 }
 
 /**
- * OWASP A03/A08: valida docker-compose.yml sob JSON_SCHEMA (impede tags JS/YAML arbitrárias)
- * e garante estrutura mínima de serviços.
+ * OWASP A03/A08: valida docker-compose.yml sob CORE_SCHEMA (impede tags JS arbitrárias
+ * e aceita escalares vazios como `volumes:\n  pgdata:`) garantindo estrutura mínima de serviços.
  */
 export function assertSafeComposeYaml(yamlText: string): { services: string[] } {
   let parsed: unknown;
   try {
-    parsed = loadYaml(yamlText, { schema: JSON_SCHEMA });
+    parsed = loadYaml(yamlText, { schema: CORE_SCHEMA });
   } catch (err) {
     throw new ValidationError(
       `YAML de Docker Compose inválido: ${err instanceof Error ? err.message : 'erro de sintaxe'}`,
@@ -100,30 +101,83 @@ export function maskContainerEnv(
 }
 
 /**
- * Demultiplexa stream binário do Docker Engine (cabeçalho de 8 bytes: [streamType, 0,0,0, lenBE32]).
- * Se o container usar TTY=true (stream cru sem cabeçalho), faz fallback gracioso para UTF-8 direto.
+ * Demultiplexador stateful para streams binários do Docker Engine
+ * (cabeçalho 8 bytes: [streamType, 0,0,0, lenBE32]), suportando fragmentação de chunks TCP/socket
+ * e fallback automático para containers com TTY=true.
+ */
+export class DockerLogDemuxer {
+  private mode: 'unknown' | 'multiplexed' | 'raw' = 'unknown';
+  private pending: Buffer = Buffer.alloc(0);
+  private remainingPayload = 0;
+  private readonly decoder = new StringDecoder('utf8');
+
+  push(chunk: Buffer): string {
+    if (chunk.length === 0) return '';
+
+    if (this.mode === 'raw') {
+      return this.decoder.write(chunk);
+    }
+
+    let data = this.pending.length > 0 ? Buffer.concat([this.pending, chunk]) : chunk;
+    this.pending = Buffer.alloc(0);
+
+    if (this.mode === 'unknown') {
+      if (data.length < 8) {
+        this.pending = data;
+        return '';
+      }
+      const firstType = data[0];
+      const looksMultiplexed =
+        (firstType === 0 || firstType === 1 || firstType === 2) &&
+        data[1] === 0 &&
+        data[2] === 0 &&
+        data[3] === 0;
+      this.mode = looksMultiplexed ? 'multiplexed' : 'raw';
+      if (this.mode === 'raw') {
+        return this.decoder.write(data);
+      }
+    }
+
+    const parts: string[] = [];
+    let offset = 0;
+
+    while (offset < data.length) {
+      if (this.remainingPayload > 0) {
+        const take = Math.min(this.remainingPayload, data.length - offset);
+        parts.push(this.decoder.write(data.subarray(offset, offset + take)));
+        offset += take;
+        this.remainingPayload -= take;
+        continue;
+      }
+
+      if (data.length - offset < 8) {
+        this.pending = Buffer.from(data.subarray(offset));
+        break;
+      }
+
+      this.remainingPayload = data.readUInt32BE(offset + 4);
+      offset += 8;
+    }
+
+    return parts.join('');
+  }
+
+  flush(): string {
+    const out: string[] = [];
+    if (this.mode === 'unknown' && this.pending.length > 0) {
+      out.push(this.decoder.write(this.pending));
+      this.pending = Buffer.alloc(0);
+    }
+    const tail = this.decoder.end();
+    if (tail) out.push(tail);
+    return out.join('');
+  }
+}
+
+/**
+ * Demultiplexa um único buffer de log do Docker Engine (compatibilidade para testes/chamadas pontuais).
  */
 export function demuxDockerLogChunk(buf: Buffer): string {
-  if (buf.length < 8) return buf.toString('utf8');
-  const firstType = buf[0];
-  const isMultiplexed =
-    (firstType === 1 || firstType === 2 || firstType === 0) &&
-    buf[1] === 0 &&
-    buf[2] === 0 &&
-    buf[3] === 0;
-
-  if (!isMultiplexed) {
-    return buf.toString('utf8');
-  }
-
-  const parts: string[] = [];
-  let offset = 0;
-  while (offset + 8 <= buf.length) {
-    const frameLen = buf.readUInt32BE(offset + 4);
-    offset += 8;
-    const end = Math.min(offset + frameLen, buf.length);
-    parts.push(buf.subarray(offset, end).toString('utf8'));
-    offset = end;
-  }
-  return parts.join('');
+  const demuxer = new DockerLogDemuxer();
+  return demuxer.push(buf) + demuxer.flush();
 }

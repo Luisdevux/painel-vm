@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { ForbiddenError } from '../../domain/errors/app-error.js';
 
 export interface PtySessionHandle {
@@ -52,9 +53,13 @@ export class PtyManager {
       ? ['-n', '--', '/usr/bin/python3', '-u', this.bridgePath, shell, String(cols), String(rows)]
       : ['-u', this.bridgePath, shell, String(cols), String(rows)];
 
+    const safeCwd = process.env.HOME && fs.existsSync(process.env.HOME) ? process.env.HOME : '/tmp';
+
     const child = spawn(bin, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      cwd: asRoot ? '/root' : (process.env.HOME ?? '/home/ubuntu'),
+      // Não usar /root como cwd do spawn antes do sudo: o chdir ocorre ainda como usuário ubuntu (0700 -> EACCES).
+      // O pty-bridge.py executa os.chdir(os.path.expanduser('~')) já após a troca de UID pelo sudo.
+      cwd: safeCwd,
       env: {
         PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
         HOME: asRoot ? '/root' : (process.env.HOME ?? '/home/ubuntu'),
@@ -112,16 +117,30 @@ export class PtyManager {
     const dataListeners: Array<(chunk: string) => void> = [];
     const exitListeners: Array<(code: number) => void> = [];
     let closed = false;
+    let exitEmitted = false;
+
+    const emitExit = (code: number) => {
+      if (exitEmitted) return;
+      exitEmitted = true;
+      for (const cb of exitListeners) cb(code);
+    };
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
       if (idleTimer) clearTimeout(idleTimer);
       this.activeSessions.delete(id);
+      // Fecha stdin primeiro para sinalizar EOF ao pty-bridge.py (funciona inclusive quando child roda como root via sudo e SIGTERM recebe EPERM).
+      try {
+        child.stdin?.end();
+        child.stdin?.destroy();
+      } catch {
+        // noop
+      }
       try {
         child.kill('SIGTERM');
       } catch {
-        // já encerrado
+        // já encerrado ou EPERM em filho sudo (já notificado via EOF no stdin)
       }
     };
 
@@ -136,16 +155,33 @@ export class PtyManager {
 
     this.activeSessions.set(id, cleanup);
 
-    const emitData = (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+
+    const emitText = (text: string) => {
+      if (!text) return;
       for (const cb of dataListeners) cb(text);
     };
 
-    child.stdout?.on('data', emitData);
-    child.stderr?.on('data', emitData);
-    child.on('close', (code) => {
+    child.stdin?.on('error', () => {
+      // Ignora EPIPE quando o processo filho encerra durante escrita
+    });
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      emitText(typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk));
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      emitText(typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk));
+    });
+    child.on('error', (err) => {
+      emitText(`\r\n[PTY erro ao iniciar processo: ${err.message}]\r\n`);
       cleanup();
-      for (const cb of exitListeners) cb(code ?? 0);
+      emitExit(1);
+    });
+    child.on('close', (code) => {
+      emitText(stdoutDecoder.end());
+      emitText(stderrDecoder.end());
+      cleanup();
+      emitExit(code ?? 0);
     });
 
     return {

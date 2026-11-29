@@ -159,7 +159,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     env.METRICS_FLUSH_INTERVAL_MS,
   );
   const diskService = new DiskService(runner, env.APLICACOES_ROOT);
-  const cloudflareMonitor = new CloudflareMonitorService(runner);
+  const k8sProvider = new K8sClientProvider(env.KUBECONFIG_PATH);
+  const cloudflareMonitor = new CloudflareMonitorService(runner, k8sProvider);
   const healthCheckService = new HealthCheckService(mongo);
   const ptyManager = new PtyManager(env.repoRoot);
   const processService = new ProcessService(runner);
@@ -167,7 +168,6 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const cronService = new CronService(runner);
   const packagesPowerService = new PackagesPowerService(runner);
   const networkSecurityService = new NetworkSecurityService(runner);
-  const k8sProvider = new K8sClientProvider(env.KUBECONFIG_PATH);
   const k8sCluster = new K8sClusterService(k8sProvider);
   const k8sWorkloads = new K8sWorkloadService(k8sProvider);
   const k8sConfigNet = new K8sConfigNetworkService(k8sProvider, runner);

@@ -296,6 +296,11 @@ describe('API Integration (Fase 1)', () => {
       source: 'panel',
       removable: true,
     });
+    expect(added.json().emails).toContainEqual({
+      email: 'tester@vmcontrol.local',
+      source: 'panel',
+      removable: true,
+    });
 
     const removed = await ctx.app.inject({
       method: 'DELETE',
@@ -303,7 +308,9 @@ describe('API Integration (Fase 1)', () => {
       headers: { cookie: cookiePair },
     });
     expect(removed.statusCode).toBe(200);
-    expect(removed.json().emails).toHaveLength(0);
+    expect(removed.json().emails).toEqual([
+      { email: 'tester@vmcontrol.local', source: 'panel', removable: true },
+    ]);
   });
 
   it('responde degradação graciosa do Docker Engine e exige PIN em mutações Docker', async () => {

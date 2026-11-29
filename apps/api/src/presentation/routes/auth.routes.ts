@@ -76,7 +76,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     },
     async (request, reply) => {
       const actor = request.actor!;
-      const actorKey = `${actor.email}:${request.ip}`;
+      const actorKey = actor.email.toLowerCase();
       try {
         await deps.sudoPin.changePin(actorKey, request.body.currentPin, request.body.newPin);
         reply.clearCookie(SUDO_COOKIE_NAME, cookieOpts);
@@ -112,7 +112,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     },
     async (request, reply) => {
       const actor = request.actor!;
-      const actorKey = `${actor.email}:${request.ip}`;
+      const actorKey = actor.email.toLowerCase();
       try {
         const { token, status } = await deps.sudoPin.unlock(actorKey, actor.email, request.body.pin);
         reply.setCookie(SUDO_COOKIE_NAME, token, {
@@ -179,7 +179,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     },
     async (request) => {
       const actor = request.actor!;
-      const updated = await deps.allowedEmails.add(request.body.email);
+      const updated = await deps.allowedEmails.add(request.body.email, actor.email);
       await deps.audit.record({
         actorEmail: actor.email,
         action: 'auth.allowed_emails.add',

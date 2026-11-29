@@ -57,6 +57,9 @@ export class DockerEngineClient {
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('error', (err) => {
+            reject(new AppError(503, 'COMMAND_FAILED', `Erro ao ler resposta do Docker Engine: ${err.message}`));
+          });
           res.on('end', () => {
             const raw = Buffer.concat(chunks).toString('utf8').trim();
             const status = res.statusCode ?? 500;
@@ -135,6 +138,9 @@ export class DockerEngineClient {
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('error', (err) => {
+            reject(new AppError(503, 'COMMAND_FAILED', `Erro ao ler stream do Docker Engine: ${err.message}`));
+          });
           res.on('end', () => {
             const raw = Buffer.concat(chunks).toString('utf8');
             const status = res.statusCode ?? 500;
@@ -179,6 +185,13 @@ export class DockerEngineClient {
     onEnd: () => void,
     onError: (err: Error) => void,
   ): () => void {
+    let finished = false;
+    const finishOnce = (cb: () => void) => {
+      if (finished) return;
+      finished = true;
+      cb();
+    };
+
     const req = http.request(
       {
         socketPath: this.socketPath,
@@ -190,21 +203,26 @@ export class DockerEngineClient {
         if ((res.statusCode ?? 500) >= 400) {
           const errs: Buffer[] = [];
           res.on('data', (c: Buffer) => errs.push(c));
+          res.on('error', (err) => finishOnce(() => onError(err)));
           res.on('end', () =>
-            onError(new Error(Buffer.concat(errs).toString('utf8').trim() || `HTTP ${res.statusCode}`)),
+            finishOnce(() =>
+              onError(new Error(Buffer.concat(errs).toString('utf8').trim() || `HTTP ${res.statusCode}`)),
+            ),
           );
           return;
         }
         res.on('data', onChunk);
-        res.on('end', onEnd);
-        res.on('error', onError);
+        res.on('end', () => finishOnce(onEnd));
+        res.on('close', () => finishOnce(onEnd));
+        res.on('error', (err) => finishOnce(() => onError(err)));
       },
     );
 
-    req.on('error', onError);
+    req.on('error', (err) => finishOnce(() => onError(err)));
     req.end();
 
     return () => {
+      finished = true;
       try {
         req.destroy();
       } catch {
@@ -218,10 +236,20 @@ export class DockerEngineClient {
    */
   async startExecHijack(
     execId: string,
+    timeoutMs = 15_000,
   ): Promise<{ socket: Duplex; initialHead: Buffer }> {
     const payload = JSON.stringify({ Detach: false, Tty: true });
 
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        req.destroy();
+        reject(new AppError(504, 'COMMAND_FAILED', 'Tempo limite excedido ao abrir sessão exec no Docker.'));
+      }, timeoutMs);
+      timer.unref();
+
       const req = http.request({
         socketPath: this.socketPath,
         path: `/exec/${encodeURIComponent(execId)}/start`,
@@ -236,13 +264,28 @@ export class DockerEngineClient {
       });
 
       req.on('upgrade', (_res, socket, head) => {
+        if (settled) {
+          socket.destroy();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
         resolve({ socket, initialHead: head });
       });
 
       req.on('response', (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new AppError(503, 'COMMAND_FAILED', err.message));
+        });
         res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           reject(
             new AppError(
               res.statusCode ?? 500,
@@ -253,7 +296,12 @@ export class DockerEngineClient {
         });
       });
 
-      req.on('error', (err) => reject(new AppError(503, 'COMMAND_FAILED', err.message)));
+      req.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new AppError(503, 'COMMAND_FAILED', err.message));
+      });
       req.write(payload);
       req.end();
     });

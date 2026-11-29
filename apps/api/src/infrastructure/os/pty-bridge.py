@@ -18,6 +18,28 @@ import signal
 import struct
 import sys
 import termios
+import time
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    total = len(data)
+    while written < total:
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            break
+        written += n
+
+
+def terminate_child(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except Exception:
+        try:
+            os.kill(pid, sig)
+        except Exception:
+            pass
 
 
 def set_winsize(fd: int, rows: int, cols: int) -> None:
@@ -37,6 +59,12 @@ def main() -> None:
         os.environ["TERM"] = "xterm-256color"
         os.environ["COLORTERM"] = "truecolor"
         try:
+            target_home = os.path.expanduser("~")
+            if target_home and os.path.isdir(target_home):
+                os.chdir(target_home)
+        except OSError:
+            pass
+        try:
             os.execvp(shell, [shell, "-l"])
         except Exception:
             os.execvp("/bin/sh", ["/bin/sh"])
@@ -52,10 +80,7 @@ def main() -> None:
     buf = b""
 
     def cleanup(_sig=None, _frame=None):
-        try:
-            os.kill(pid, signal.SIGHUP)
-        except Exception:
-            pass
+        terminate_child(pid, signal.SIGHUP)
         try:
             os.close(master_fd)
         except Exception:
@@ -76,7 +101,7 @@ def main() -> None:
                 data = os.read(master_fd, 8192)
                 if not data:
                     break
-                os.write(stdout_fd, data)
+                write_all(stdout_fd, data)
             except OSError:
                 break
 
@@ -96,7 +121,7 @@ def main() -> None:
                         if mtype == "i":
                             raw = base64.b64decode(msg.get("d", ""))
                             if raw:
-                                os.write(master_fd, raw)
+                                write_all(master_fd, raw)
                         elif mtype == "r":
                             set_winsize(master_fd, msg.get("r", 32), msg.get("c", 120))
                     except Exception:
@@ -104,15 +129,30 @@ def main() -> None:
             except OSError:
                 break
 
+    terminate_child(pid, signal.SIGHUP)
     try:
-        os.kill(pid, signal.SIGHUP)
+        os.close(master_fd)
     except Exception:
         pass
-    try:
-        _, status = os.waitpid(pid, os.WNOHANG)
-        code = os.waitstatus_to_exitcode(status) if status else 0
-    except Exception:
-        code = 0
+
+    code = 0
+    for _ in range(15):
+        try:
+            waited_pid, status = os.waitpid(pid, os.WNOHANG)
+            if waited_pid == pid:
+                code = os.waitstatus_to_exitcode(status)
+                break
+        except ChildProcessError:
+            break
+        time.sleep(0.02)
+    else:
+        terminate_child(pid, signal.SIGKILL)
+        try:
+            _, status = os.waitpid(pid, 0)
+            code = os.waitstatus_to_exitcode(status)
+        except Exception:
+            code = 0
+
     sys.exit(code)
 
 

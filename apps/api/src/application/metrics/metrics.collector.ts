@@ -46,14 +46,14 @@ export class MetricsCollector {
   ) {}
 
   async start(): Promise<void> {
-    await this.collectOnce();
+    await this.collectOnce().catch(() => undefined);
     this.collectTimer = setInterval(() => {
-      void this.collectOnce();
+      void this.collectOnce().catch(() => undefined);
     }, this.collectIntervalMs);
     this.collectTimer.unref();
 
     this.flushTimer = setInterval(() => {
-      void this.flushLatestToMongo();
+      void this.flushLatestToMongo().catch(() => undefined);
     }, this.flushIntervalMs);
     this.flushTimer.unref();
   }
@@ -90,16 +90,47 @@ export class MetricsCollector {
 
     if (this.mongo.isConnected()) {
       try {
-        const docs = await HostMetricModel.find({
-          ts: { $gte: new Date(sinceMs) },
-        })
-          .sort({ ts: 1 })
-          .limit(3000)
-          .lean();
+        const rangeMs = RANGE_MS[range];
+        const bucketMs = Math.max(60_000, Math.floor(rangeMs / 180));
+        const sinceDate = new Date(sinceMs);
+
+        // Para janelas longas (7d/30d), agrupa por bucket temporal no próprio MongoDB
+        // evitando truncar os dias mais recentes por causa do .limit(3000).
+        const docs =
+          rangeMs <= 24 * 60 * 60 * 1000
+            ? await HostMetricModel.find({ ts: { $gte: sinceDate } })
+                .sort({ ts: 1 })
+                .limit(3000)
+                .lean()
+            : await HostMetricModel.aggregate<{
+                ts: Date;
+                cpu: HostMetricSnapshot['cpu'];
+                memory: HostMetricSnapshot['memory'];
+                load: HostMetricSnapshot['load'];
+                disk: HostMetricSnapshot['disk'];
+                network: HostMetricSnapshot['network'];
+                keepalive: HostMetricSnapshot['keepalive'];
+              }>([
+                { $match: { ts: { $gte: sinceDate } } },
+                { $sort: { ts: 1 } },
+                {
+                  $group: {
+                    _id: {
+                      $subtract: [
+                        { $toLong: '$ts' },
+                        { $mod: [{ $toLong: '$ts' }, bucketMs] },
+                      ],
+                    },
+                    doc: { $last: '$$ROOT' },
+                  },
+                },
+                { $sort: { _id: 1 } },
+                { $replaceRoot: { newRoot: '$doc' } },
+              ]);
 
         if (docs.length > 0) {
           const mongoPoints: HostMetricSnapshot[] = docs.map((d) => ({
-            ts: d.ts.toISOString(),
+            ts: new Date(d.ts).toISOString(),
             cpu: d.cpu,
             memory: d.memory,
             load: d.load,

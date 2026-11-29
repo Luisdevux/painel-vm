@@ -50,11 +50,24 @@ export class ProjectsService {
         w.containers.some((c) => c.image.toLowerCase().includes('gitlab-runner')),
       );
 
-      const activeWorkloads = nsWorkloads.filter((w) => w.desiredReplicas > 0);
-      const healthy =
+      const activeWorkloads = nsWorkloads.filter((w) => w.kind !== 'cronjob' && w.desiredReplicas > 0);
+      const hasFailingPod = nsPods.some(
+        (p) =>
+          p.phase === 'Failed' ||
+          p.phase === 'Unknown' ||
+          p.containers.some(
+            (c) =>
+              c.reason === 'CrashLoopBackOff' ||
+              c.reason === 'ImagePullBackOff' ||
+              c.reason === 'ErrImagePull' ||
+              c.reason === 'OOMKilled',
+          ),
+      );
+      const workloadsReady =
         activeWorkloads.length === 0
           ? nsPods.every((p) => p.phase === 'Running' || p.phase === 'Succeeded')
           : activeWorkloads.every((w) => w.readyReplicas >= w.desiredReplicas);
+      const healthy = workloadsReady && !hasFailingPod;
 
       return {
         namespace: ns.name,

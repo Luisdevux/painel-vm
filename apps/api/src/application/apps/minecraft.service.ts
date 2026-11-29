@@ -16,15 +16,16 @@ import type {
   MinecraftStatus,
 } from '@vmcontrol/shared';
 import {
+  AppError,
   CommandFailedError,
   NotFoundError,
   ValidationError,
 } from '../../domain/errors/app-error.js';
 import {
-  assertSafeArchiveEntries,
   assertSafeBackupFileName,
   assertSafeModFileName,
   assertSafeRconCommand,
+  assertSafeVerboseArchiveListing,
   parsePropertiesFile,
   serializePropertiesFile,
 } from '../../domain/policies/file-archive-policy.js';
@@ -47,8 +48,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function matchesWorkloadPod(podName: string, workloadName: string): boolean {
+  return podName === workloadName || podName.startsWith(`${workloadName}-`);
+}
+
 export class MinecraftService {
   private memoryConfig: MinecraftConfig | null = null;
+  private backupOperationRunning = false;
 
   constructor(
     private readonly aplicacoesRoot: string,
@@ -171,6 +177,9 @@ export class MinecraftService {
   }
 
   async saveConfig(input: MinecraftConfig): Promise<MinecraftConfig> {
+    const realBase = fs.existsSync(this.aplicacoesRoot)
+      ? fs.realpathSync(this.aplicacoesRoot)
+      : path.resolve(this.aplicacoesRoot);
     const validated: MinecraftConfig = {
       namespace: assertValidK8sName(input.namespace, 'namespace'),
       workloadKind: input.workloadKind,
@@ -179,7 +188,7 @@ export class MinecraftService {
       serverDir: PathPolicy.resolveSafePath({
         baseDir: this.aplicacoesRoot,
         requestedPath: path.isAbsolute(input.serverDir)
-          ? path.relative(this.aplicacoesRoot, input.serverDir)
+          ? path.relative(realBase, input.serverDir)
           : input.serverDir,
         rootMode: false,
         sudoActive: false,
@@ -188,7 +197,7 @@ export class MinecraftService {
       backupsDir: PathPolicy.resolveSafePath({
         baseDir: this.aplicacoesRoot,
         requestedPath: path.isAbsolute(input.backupsDir)
-          ? path.relative(this.aplicacoesRoot, input.backupsDir)
+          ? path.relative(realBase, input.backupsDir)
           : input.backupsDir,
         rootMode: false,
         sudoActive: false,
@@ -266,8 +275,8 @@ export class MinecraftService {
           readyReplicas = target.readyReplicas;
         }
         const pod =
-          pods.find((p) => p.name.startsWith(config.workloadName) && p.phase === 'Running') ??
-          pods.find((p) => p.name.startsWith(config.workloadName)) ??
+          pods.find((p) => matchesWorkloadPod(p.name, config.workloadName) && p.phase === 'Running') ??
+          pods.find((p) => matchesWorkloadPod(p.name, config.workloadName)) ??
           null;
         if (pod) {
           podName = pod.name;
@@ -343,10 +352,16 @@ export class MinecraftService {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let k8sWs: { close: () => void } | null = null;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          resolve();
+          try {
+            k8sWs?.close();
+          } catch {
+            // noop
+          }
+          reject(new CommandFailedError('Timeout ao aguardar resposta do rcon-cli (15s).'));
         }
       }, 15_000);
 
@@ -371,6 +386,31 @@ export class MinecraftService {
             }
           },
         )
+        .then((wsConn) => {
+          if (settled) {
+            try {
+              wsConn.close();
+            } catch {
+              // noop
+            }
+            return;
+          }
+          k8sWs = wsConn;
+          wsConn.on('error', (err: Error) => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              reject(new CommandFailedError(`Erro na sessão RCON: ${err.message}`));
+            }
+          });
+          wsConn.on('close', () => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          });
+        })
         .catch((err) => {
           clearTimeout(timer);
           if (!settled) {
@@ -433,16 +473,23 @@ export class MinecraftService {
     return { ok: true };
   }
 
-  async uploadModStream(rawFileName: string, stream: Readable): Promise<MinecraftMod> {
-    const safeName = assertSafeModFileName(rawFileName);
-    const config = await this.requireConfig();
-    const modsDir = this.resolveInside(config.serverDir, 'mods');
-    await fsp.mkdir(modsDir, { recursive: true });
-    const targetPath = this.resolveInside(modsDir, safeName);
-    const tmpPath = `${targetPath}.uploading-${Date.now()}`;
-
+  async uploadModStream(
+    rawFileName: string,
+    stream: Readable & { truncated?: boolean },
+  ): Promise<MinecraftMod> {
+    let tmpPath: string | null = null;
     try {
+      const safeName = assertSafeModFileName(rawFileName);
+      const config = await this.requireConfig();
+      const modsDir = this.resolveInside(config.serverDir, 'mods');
+      await fsp.mkdir(modsDir, { recursive: true });
+      const targetPath = this.resolveInside(modsDir, safeName);
+      tmpPath = `${targetPath}.uploading-${Date.now()}`;
+
       await pipeline(stream, fs.createWriteStream(tmpPath, { flags: 'w' }));
+      if (stream.truncated) {
+        throw new AppError(413, 'PAYLOAD_TOO_LARGE', 'Arquivo .jar excede o limite de upload (512 MiB).');
+      }
       // OWASP A04/A08: valida magic bytes ZIP/JAR (PK\x03\x04)
       const fd = await fsp.open(tmpPath, 'r');
       try {
@@ -455,6 +502,7 @@ export class MinecraftService {
         await fd.close();
       }
       await fsp.rename(tmpPath, targetPath);
+      tmpPath = null;
       const st = await fsp.stat(targetPath);
       return {
         fileName: safeName,
@@ -463,7 +511,10 @@ export class MinecraftService {
         modifiedAt: st.mtime.toISOString(),
       };
     } catch (err) {
-      await fsp.unlink(tmpPath).catch(() => undefined);
+      if (tmpPath) {
+        await fsp.unlink(tmpPath).catch(() => undefined);
+      }
+      stream.resume();
       throw err;
     }
   }
@@ -563,119 +614,190 @@ export class MinecraftService {
     if (!fs.existsSync(serverDir)) {
       throw new NotFoundError(`Diretório do servidor Minecraft não encontrado: ${serverDir}`);
     }
+
+    let levelName = 'world';
+    try {
+      const propPath = this.resolveInside(serverDir, 'server.properties');
+      if (fs.existsSync(propPath)) {
+        const entries = parsePropertiesFile(await fsp.readFile(propPath, 'utf8'));
+        const configured = entries.find((e) => e.key === 'level-name')?.value.trim();
+        if (configured && !configured.includes('/') && !configured.includes('\\') && configured !== '..') {
+          levelName = configured;
+        }
+      }
+    } catch {
+      // fallback padrão "world"
+    }
+
     const dirents = await fsp.readdir(serverDir, { withFileTypes: true });
     const worldDirs = dirents
-      .filter((d) => d.isDirectory() && (d.name === 'world' || d.name.startsWith('world_')))
+      .filter(
+        (d) =>
+          d.isDirectory() &&
+          (d.name === levelName ||
+            d.name.startsWith(`${levelName}_`) ||
+            d.name === 'world' ||
+            d.name.startsWith('world_')),
+      )
       .map((d) => d.name);
 
     if (worldDirs.length === 0) {
-      throw new NotFoundError('Nenhuma pasta de mundo ("world") encontrada no diretório do servidor.');
+      throw new NotFoundError(
+        `Nenhuma pasta de mundo ("${levelName}") encontrada no diretório do servidor.`,
+      );
     }
     return worldDirs;
   }
 
   async createBackup(): Promise<MinecraftBackupActionResult> {
-    const config = await this.requireConfig();
-    const worldDirs = await this.detectWorldFolders(config.serverDir);
-    await fsp.mkdir(config.backupsDir, { recursive: true });
-
-    const fileName = `world_${formatTimestampForFile()}.tar.gz`;
-    const destPath = this.resolveInside(config.backupsDir, fileName);
-
-    // Pausa auto-save via RCON se servidor estiver online (ignora silenciosamente se offline)
-    const status = await this.getStatus();
-    const wasOnline = Boolean(status.podName && status.podPhase === 'Running');
-    if (wasOnline) {
-      await this.executeRcon('save-off').catch(() => undefined);
-      await this.executeRcon('save-all flush').catch(() => undefined);
-      await sleep(1500);
+    if (this.backupOperationRunning) {
+      throw new AppError(409, 'CONFLICT', 'Já existe uma operação de backup ou restauração em andamento.');
     }
-
+    this.backupOperationRunning = true;
     try {
-      await this.runner.run('tar', ['-czf', destPath, '-C', config.serverDir, ...worldDirs], {
-        timeoutMs: 300_000,
-      });
-    } catch (err) {
-      await fsp.unlink(destPath).catch(() => undefined);
-      throw err;
-    } finally {
+      const config = await this.requireConfig();
+      const worldDirs = await this.detectWorldFolders(config.serverDir);
+      await fsp.mkdir(config.backupsDir, { recursive: true });
+
+      const fileName = `world_${formatTimestampForFile()}.tar.gz`;
+      const destPath = this.resolveInside(config.backupsDir, fileName);
+
+      // Pausa auto-save via RCON se servidor estiver online (ignora silenciosamente se offline)
+      const status = await this.getStatus();
+      const wasOnline = Boolean(status.podName && status.podPhase === 'Running');
       if (wasOnline) {
-        await this.executeRcon('save-on').catch(() => undefined);
+        await this.executeRcon('save-off').catch(() => undefined);
+        await this.executeRcon('save-all flush').catch(() => undefined);
+        await sleep(1500);
       }
-    }
 
-    return {
-      ok: true,
-      fileName,
-      safetyBackupFile: null,
-      message: `Backup ${fileName} criado com sucesso (${worldDirs.join(', ')}).`,
-    };
-  }
-
-  async restoreBackup(rawFileName: string): Promise<MinecraftBackupActionResult> {
-    const fileName = assertSafeBackupFileName(rawFileName);
-    const config = await this.requireConfig();
-    const archivePath = this.resolveInside(config.backupsDir, fileName);
-    if (!fs.existsSync(archivePath)) {
-      throw new NotFoundError(`Arquivo de backup não encontrado: ${fileName}`);
-    }
-
-    // 1. OWASP Zip Slip + verificação de integridade ANTES de desligar o servidor
-    const listRes = await this.runner.run('tar', ['-tzf', archivePath], { timeoutMs: 60_000 });
-    const entries = listRes.stdout.split(/\r?\n/).filter(Boolean);
-    assertSafeArchiveEntries(entries);
-
-    // 2. Desliga o servidor escalando workload para 0 via API K8s
-    let scaledDown = false;
-    if (this.k8sProvider.isAvailable()) {
-      await this.workloads.scaleWorkload(config.workloadKind, config.namespace, config.workloadName, 0);
-      scaledDown = true;
-
-      // Aguarda encerramento limpo do pod (até 45s)
-      for (let i = 0; i < 15; i++) {
-        const pods = await this.workloads.listPods(config.namespace).catch(() => []);
-        const alive = pods.some((p) => p.name.startsWith(config.workloadName));
-        if (!alive) break;
-        await sleep(3000);
-      }
-    }
-
-    let safetyBackupFile: string | null = null;
-    try {
-      // 3. Cria backup de segurança automático do mundo atual
-      const currentWorldDirs = await this.detectWorldFolders(config.serverDir).catch(() => []);
-      if (currentWorldDirs.length > 0) {
-        await fsp.mkdir(config.backupsDir, { recursive: true });
-        safetyBackupFile = `safety_before_restore_${formatTimestampForFile()}.tar.gz`;
-        const safetyPath = this.resolveInside(config.backupsDir, safetyBackupFile);
-        await this.runner.run('tar', ['-czf', safetyPath, '-C', config.serverDir, ...currentWorldDirs], {
+      try {
+        await this.runner.run('tar', ['-czf', destPath, '-C', config.serverDir, ...worldDirs], {
           timeoutMs: 300_000,
         });
-        // Remove pastas de mundo antigas antes de extrair para não misturar chunks órfãos
-        for (const wDir of currentWorldDirs) {
-          await fsp.rm(this.resolveInside(config.serverDir, wDir), { recursive: true, force: true });
+      } catch (err) {
+        await fsp.unlink(destPath).catch(() => undefined);
+        throw err;
+      } finally {
+        if (wasOnline) {
+          await this.executeRcon('save-on').catch(() => undefined);
         }
       }
 
-      // 4. Extrai o backup escolhido
-      await this.runner.run('tar', ['-xzf', archivePath, '-C', config.serverDir], {
-        timeoutMs: 300_000,
-      });
+      return {
+        ok: true,
+        fileName,
+        safetyBackupFile: null,
+        message: `Backup ${fileName} criado com sucesso (${worldDirs.join(', ')}).`,
+      };
     } finally {
-      // 5. Religa o servidor automaticamente
-      if (scaledDown) {
-        await this.workloads
-          .scaleWorkload(config.workloadKind, config.namespace, config.workloadName, 1)
-          .catch(() => undefined);
-      }
+      this.backupOperationRunning = false;
     }
+  }
 
-    return {
-      ok: true,
-      fileName,
-      safetyBackupFile,
-      message: `Mundo restaurado a partir de ${fileName}${safetyBackupFile ? ` (backup de segurança: ${safetyBackupFile})` : ''}.`,
-    };
+  async restoreBackup(rawFileName: string): Promise<MinecraftBackupActionResult> {
+    if (this.backupOperationRunning) {
+      throw new AppError(409, 'CONFLICT', 'Já existe uma operação de backup ou restauração em andamento.');
+    }
+    this.backupOperationRunning = true;
+    try {
+      const fileName = assertSafeBackupFileName(rawFileName);
+      const config = await this.requireConfig();
+      const archivePath = this.resolveInside(config.backupsDir, fileName);
+      if (!fs.existsSync(archivePath)) {
+        throw new NotFoundError(`Arquivo de backup não encontrado: ${fileName}`);
+      }
+
+      // 1. OWASP Zip Slip + verificação de symlinks/hardlinks e integridade ANTES de desligar o servidor
+      const listRes = await this.runner.run('tar', ['-tvzf', archivePath], { timeoutMs: 60_000 });
+      assertSafeVerboseArchiveListing(listRes.stdout, 'tar');
+
+      // 2. Verifica estado anterior e desliga o servidor escalando workload para 0 via API K8s
+      const preStatus = await this.getStatus();
+      const restoreReplicas = preStatus.desiredReplicas > 0 ? preStatus.desiredReplicas : 0;
+      let scaledDown = false;
+
+      if (this.k8sProvider.isAvailable()) {
+        if (restoreReplicas > 0 || preStatus.podName) {
+          await this.workloads.scaleWorkload(config.workloadKind, config.namespace, config.workloadName, 0);
+          scaledDown = true;
+        }
+
+        // Aguarda encerramento confirmado do pod (até 45s) — aborta se ainda estiver rodando para não corromper o mundo
+        let terminated = false;
+        for (let i = 0; i < 15; i++) {
+          const pods = await this.workloads.listPods(config.namespace);
+          const alive = pods.some((p) => matchesWorkloadPod(p.name, config.workloadName));
+          if (!alive) {
+            terminated = true;
+            break;
+          }
+          await sleep(3000);
+        }
+
+        if (!terminated) {
+          throw new CommandFailedError(
+            'O pod do Minecraft não encerrou dentro de 45s. Restauração abortada para evitar corrupção do mundo.',
+          );
+        }
+      }
+
+      let safetyBackupFile: string | null = null;
+      let safetyPath: string | null = null;
+      let removedCurrentWorlds = false;
+      try {
+        // 3. Cria backup de segurança automático do mundo atual
+        const currentWorldDirs = await this.detectWorldFolders(config.serverDir).catch(() => []);
+        if (currentWorldDirs.length > 0) {
+          await fsp.mkdir(config.backupsDir, { recursive: true });
+          safetyBackupFile = `safety_before_restore_${formatTimestampForFile()}.tar.gz`;
+          safetyPath = this.resolveInside(config.backupsDir, safetyBackupFile);
+          await this.runner.run('tar', ['-czf', safetyPath, '-C', config.serverDir, ...currentWorldDirs], {
+            timeoutMs: 300_000,
+          });
+          // Remove pastas de mundo antigas antes de extrair para não misturar chunks órfãos
+          for (const wDir of currentWorldDirs) {
+            await fsp.rm(this.resolveInside(config.serverDir, wDir), { recursive: true, force: true });
+          }
+          removedCurrentWorlds = true;
+        }
+
+        // 4. Extrai o backup escolhido
+        await this.runner.run(
+          'tar',
+          ['--no-same-owner', '--no-same-permissions', '-xzf', archivePath, '-C', config.serverDir],
+          { timeoutMs: 300_000 },
+        );
+      } catch (err) {
+        // Rollback automático a partir do backup de segurança se a extração falhou após apagar o mundo atual
+        if (removedCurrentWorlds && safetyPath && fs.existsSync(safetyPath)) {
+          await this.runner
+            .run(
+              'tar',
+              ['--no-same-owner', '--no-same-permissions', '-xzf', safetyPath, '-C', config.serverDir],
+              { timeoutMs: 300_000 },
+            )
+            .catch(() => undefined);
+        }
+        throw err;
+      } finally {
+        // 5. Restaura a contagem original de réplicas apenas se o servidor estava ligado antes
+        if (scaledDown && restoreReplicas > 0) {
+          await this.workloads
+            .scaleWorkload(config.workloadKind, config.namespace, config.workloadName, restoreReplicas)
+            .catch(() => undefined);
+        }
+      }
+
+      return {
+        ok: true,
+        fileName,
+        safetyBackupFile,
+        message: `Mundo restaurado a partir de ${fileName}${safetyBackupFile ? ` (backup de segurança: ${safetyBackupFile})` : ''}.`,
+      };
+    } finally {
+      this.backupOperationRunning = false;
+    }
   }
 
   async prepareBackupDownload(rawFileName: string): Promise<{
@@ -697,19 +819,27 @@ export class MinecraftService {
     };
   }
 
-  async uploadBackupStream(rawFileName: string, stream: Readable): Promise<MinecraftBackup> {
-    const fileName = assertSafeBackupFileName(rawFileName);
-    const config = await this.requireConfig();
-    await fsp.mkdir(config.backupsDir, { recursive: true });
-    const targetPath = this.resolveInside(config.backupsDir, fileName);
-    const tmpPath = `${targetPath}.uploading-${Date.now()}`;
-
+  async uploadBackupStream(
+    rawFileName: string,
+    stream: Readable & { truncated?: boolean },
+  ): Promise<MinecraftBackup> {
+    let tmpPath: string | null = null;
     try {
+      const fileName = assertSafeBackupFileName(rawFileName);
+      const config = await this.requireConfig();
+      await fsp.mkdir(config.backupsDir, { recursive: true });
+      const targetPath = this.resolveInside(config.backupsDir, fileName);
+      tmpPath = `${targetPath}.uploading-${Date.now()}`;
+
       await pipeline(stream, fs.createWriteStream(tmpPath, { flags: 'w' }));
-      // Verifica integridade tar.gz + Zip Slip antes de aceitar o upload
-      const listRes = await this.runner.run('tar', ['-tzf', tmpPath], { timeoutMs: 60_000 });
-      assertSafeArchiveEntries(listRes.stdout.split(/\r?\n/).filter(Boolean));
+      if (stream.truncated) {
+        throw new AppError(413, 'PAYLOAD_TOO_LARGE', 'Arquivo de backup excede o limite de upload (512 MiB).');
+      }
+      // Verifica integridade tar.gz + Zip Slip + symlinks/hardlinks antes de aceitar o upload
+      const listRes = await this.runner.run('tar', ['-tvzf', tmpPath], { timeoutMs: 60_000 });
+      assertSafeVerboseArchiveListing(listRes.stdout, 'tar');
       await fsp.rename(tmpPath, targetPath);
+      tmpPath = null;
       const st = await fsp.stat(targetPath);
       return {
         fileName,
@@ -718,7 +848,10 @@ export class MinecraftService {
         isSafetyBackup: fileName.startsWith('safety_before_restore_'),
       };
     } catch (err) {
-      await fsp.unlink(tmpPath).catch(() => undefined);
+      if (tmpPath) {
+        await fsp.unlink(tmpPath).catch(() => undefined);
+      }
+      stream.resume();
       throw err;
     }
   }

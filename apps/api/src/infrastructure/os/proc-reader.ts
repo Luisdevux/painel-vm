@@ -164,7 +164,7 @@ export class ProcReader {
 
   private async readLinuxDisk() {
     try {
-      const { stdout } = await this.runner.run('df', ['-B1', '/'], { timeoutMs: 5000 });
+      const { stdout } = await this.runner.run('df', ['-B1', '-P', '/'], { timeoutMs: 5000 });
       const lines = stdout.trim().split('\n');
       const last = lines[lines.length - 1]?.trim().split(/\s+/) ?? [];
       const totalBytes = Number.parseInt(last[1] ?? '0', 10) || 0;
@@ -180,11 +180,12 @@ export class ProcReader {
   private readLinuxNetwork() {
     try {
       const lines = fs.readFileSync('/proc/net/dev', 'utf8').split('\n').slice(2);
+      const ignoredIfPrefixes = ['lo:', 'veth', 'cni', 'docker', 'br-', 'flannel', 'cali', 'virbr', 'kube-ipvs'];
       let rxBytes = 0;
       let txBytes = 0;
       for (const line of lines) {
         const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('lo:') || trimmed.startsWith('veth') || trimmed.startsWith('cni')) {
+        if (!trimmed || ignoredIfPrefixes.some((prefix) => trimmed.startsWith(prefix))) {
           continue;
         }
         const [, statsPart] = trimmed.split(':');

@@ -7,6 +7,7 @@ import {
   assertValidDockerId,
   assertValidStackName,
   demuxDockerLogChunk,
+  DockerLogDemuxer,
   maskContainerEnv,
 } from './docker-validators.js';
 
@@ -57,5 +58,22 @@ services:
     header[0] = 1; // stdout
     header.writeUInt32BE(payload.length, 4);
     expect(demuxDockerLogChunk(Buffer.concat([header, payload]))).toBe('hello docker\n');
+
+    // Testa fragmentação de cabeçalho e UTF-8 multibyte entre chunks no demuxer stateful
+    const msg2 = Buffer.from('olá ação 🚀\n', 'utf8');
+    const hdr2 = Buffer.alloc(8);
+    hdr2[0] = 2; // stderr
+    hdr2.writeUInt32BE(msg2.length, 4);
+    const full = Buffer.concat([header, payload, hdr2, msg2]);
+    const demuxer = new DockerLogDemuxer();
+    let out = '';
+    for (let i = 0; i < full.length; i += 3) {
+      out += demuxer.push(full.subarray(i, i + 3));
+    }
+    out += demuxer.flush();
+    expect(out).toBe('hello docker\nolá ação 🚀\n');
+
+    // Aceita blocos vazios comuns em compose (ex.: volumes:\n  pgdata:)
+    expect(assertSafeComposeYaml('services:\n  db:\n    image: postgres:16\nvolumes:\n  pgdata:\n').services).toEqual(['db']);
   });
 });

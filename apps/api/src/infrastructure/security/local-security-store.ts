@@ -5,6 +5,7 @@ export interface LocalSecurityData {
   pinHash: string | null;
   pinUpdatedAt: string | null;
   allowedEmails?: string[];
+  allowedEmailsUpdatedAt?: string | null;
 }
 
 /**
@@ -17,7 +18,7 @@ export class LocalSecurityStore {
   read(): LocalSecurityData {
     try {
       if (!fs.existsSync(this.filePath)) {
-        return { pinHash: null, pinUpdatedAt: null, allowedEmails: [] };
+        return { pinHash: null, pinUpdatedAt: null, allowedEmails: [], allowedEmailsUpdatedAt: null };
       }
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<LocalSecurityData>;
       return {
@@ -26,9 +27,11 @@ export class LocalSecurityStore {
         allowedEmails: Array.isArray(raw.allowedEmails)
           ? raw.allowedEmails.filter((e): e is string => typeof e === 'string')
           : [],
+        allowedEmailsUpdatedAt:
+          typeof raw.allowedEmailsUpdatedAt === 'string' ? raw.allowedEmailsUpdatedAt : null,
       };
     } catch {
-      return { pinHash: null, pinUpdatedAt: null, allowedEmails: [] };
+      return { pinHash: null, pinUpdatedAt: null, allowedEmails: [], allowedEmailsUpdatedAt: null };
     }
   }
 
@@ -38,10 +41,31 @@ export class LocalSecurityStore {
       pinHash: data.pinHash,
       pinUpdatedAt: data.pinUpdatedAt,
       allowedEmails: data.allowedEmails ?? existing.allowedEmails ?? [],
+      allowedEmailsUpdatedAt:
+        data.allowedEmailsUpdatedAt !== undefined
+          ? data.allowedEmailsUpdatedAt
+          : (existing.allowedEmailsUpdatedAt ?? null),
     };
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(this.filePath, JSON.stringify(merged, null, 2), { encoding: 'utf8', mode: 0o600 });
+    const tmpPath = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
+    const payload = JSON.stringify(merged, null, 2);
+    try {
+      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+      try {
+        fs.chmodSync(tmpPath, 0o600);
+      } catch {
+        // Windows ignores POSIX chmod
+      }
+      fs.renameSync(tmpPath, this.filePath);
+    } catch {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // noop
+      }
+      fs.writeFileSync(this.filePath, payload, { encoding: 'utf8', mode: 0o600 });
+    }
     try {
       fs.chmodSync(this.filePath, 0o600);
     } catch {

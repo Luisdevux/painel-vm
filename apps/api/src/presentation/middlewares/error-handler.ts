@@ -40,8 +40,16 @@ export function errorHandler(
   }
 
   if (fastifyErr.statusCode && fastifyErr.statusCode >= 400 && fastifyErr.statusCode < 500) {
+    const codeByStatus: Record<number, ErrorResponse['code']> = {
+      401: 'UNAUTHORIZED',
+      403: 'FORBIDDEN',
+      404: 'NOT_FOUND',
+      409: 'CONFLICT',
+      413: 'PAYLOAD_TOO_LARGE',
+      429: 'RATE_LIMITED',
+    };
     const body: ErrorResponse = {
-      code: fastifyErr.statusCode === 429 ? 'PIN_LOCKED' : 'VALIDATION_ERROR',
+      code: codeByStatus[fastifyErr.statusCode] ?? 'VALIDATION_ERROR',
       message: fastifyErr.message,
     };
     void reply.status(fastifyErr.statusCode).send(body);

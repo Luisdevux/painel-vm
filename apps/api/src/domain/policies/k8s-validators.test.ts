@@ -28,6 +28,9 @@ describe('K8s OWASP security validators', () => {
     expect(assertValidOciImage('docker.io/luisdev18/rotardv-api:e6096346')).toBe(
       'docker.io/luisdev18/rotardv-api:e6096346',
     );
+    expect(assertValidOciImage('localhost:5000/org/app:v1.2.3')).toBe(
+      'localhost:5000/org/app:v1.2.3',
+    );
     expect(() => assertValidOciImage('nginx:latest; whoami')).toThrow(ValidationError);
 
     expect(assertValidConfigKey('DATABASE_URL')).toBe('DATABASE_URL');

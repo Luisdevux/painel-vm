@@ -3,7 +3,7 @@ import { ForbiddenError, ValidationError } from '../errors/app-error.js';
 const RFC1123_LABEL_RE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const RFC1123_SUBDOMAIN_RE = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
 const OCI_IMAGE_RE =
-  /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,200}(:[a-zA-Z0-9._-]{1,128})?(@sha256:[a-f0-9]{64})?$/;
+  /^(?:[a-zA-Z0-9][a-zA-Z0-9._-]*(?::[0-9]{1,5})?\/)?[a-zA-Z0-9][a-zA-Z0-9._/-]{0,200}(?::[a-zA-Z0-9._-]{1,128})?(?:@sha256:[a-f0-9]{64})?$/;
 const CONFIG_KEY_RE = /^[-._a-zA-Z0-9]{1,253}$/;
 const IMAGE_ID_RE = /^(sha256:)?[a-f0-9]{12,64}$/i;
 

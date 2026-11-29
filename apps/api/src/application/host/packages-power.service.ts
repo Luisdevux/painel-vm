@@ -8,12 +8,12 @@ import { ValidationError } from '../../domain/errors/app-error.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
 export function parseAptUpgradable(stdout: string): AptPackage[] {
-  const lines = stdout.split('\n').slice(1);
+  const lines = stdout.split('\n');
   const packages: AptPackage[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line || !line.includes('upgradable from')) continue;
+    if (!line || line.startsWith('Listing') || !line.includes('upgradable from')) continue;
     // Exemplo: openssl/noble-updates,noble-security 3.0.13-0ubuntu3.4 arm64 [upgradable from: 3.0.13-0ubuntu3.3]
     const match = line.match(/^([^/\s]+)\/(\S+)\s+(\S+)\s+(\S+)\s+\[upgradable from:\s+([^\]]+)\]/);
     if (!match) continue;
@@ -67,7 +67,14 @@ export class PackagesPowerService {
 
     const argsMap: Record<typeof action, string[]> = {
       update: ['update'],
-      upgrade: ['-y', '-o', 'Dpkg::Options::=--force-confold', 'upgrade'],
+      upgrade: [
+        '-y',
+        '-o',
+        'Dpkg::Options::=--force-confdef',
+        '-o',
+        'Dpkg::Options::=--force-confold',
+        'upgrade',
+      ],
       autoremove: ['-y', 'autoremove'],
       clean: ['clean'],
     };
@@ -75,6 +82,10 @@ export class PackagesPowerService {
     const { stdout, stderr } = await this.runner.run('apt-get', argsMap[action], {
       useSudo: true,
       timeoutMs: 180_000,
+      extraEnv: {
+        DEBIAN_FRONTEND: 'noninteractive',
+        NEEDRESTART_MODE: 'l',
+      },
     });
 
     return {

@@ -33,6 +33,60 @@ export function assertSafeArchiveEntries(entries: readonly string[]): void {
   }
 }
 
+/**
+ * Valida saída detalhada de `tar -tvf` / `tar -tvzf` ou `unzip -Zl` bloqueando
+ * symlinks (l), hardlinks (h), dispositivos (b/c) e FIFOs (p), além de Zip Slip nos nomes.
+ */
+export function assertSafeVerboseArchiveListing(rawOutput: string, format: 'tar' | 'zip'): void {
+  const lines = rawOutput
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+
+  const entryPaths: string[] = [];
+
+  for (const line of lines) {
+    if (format === 'zip') {
+      // Pula cabeçalhos/rodapés do `unzip -Zl` (ex.: "Archive: ...", "Zip file size: ...", "N files, ...")
+      if (
+        line.startsWith('Archive:') ||
+        line.startsWith('Zip file size:') ||
+        /^\d+\s+files?,/.test(line.trim())
+      ) {
+        continue;
+      }
+      // Formato típico: "-rw-r--r--  2.0 unx  1234 bl defN 26-Nov-28 12:00 path/to/file"
+      // ou symlink:     "lrwxrwxrwx  2.0 unx    10 b- stor 26-Nov-28 12:00 linkname"
+      const m = line.match(/^([dlcbps-][rwxstST-]{9})\s+\S+\s+\S+\s+\d+\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/);
+      if (!m) continue;
+      const mode = m[1] ?? '';
+      const filePath = (m[2] ?? '').trim();
+      const fileType = mode[0];
+      if (fileType && fileType !== '-' && fileType !== 'd') {
+        throw new PathDeniedError(
+          `Entrada não permitida no arquivo ZIP (tipo "${fileType}" / symlink ou especial): ${filePath}`,
+        );
+      }
+      entryPaths.push(filePath);
+    } else {
+      // Formato típico `tar -tvf`: "drwxr-xr-x user/group 0 2026-01-01 00:00 path"
+      // Symlink: "lrwxrwxrwx ... link -> target" | Hardlink: "hrw-r--r-- ... a link to b"
+      const fileType = line[0];
+      if (fileType && ['l', 'h', 'b', 'c', 'p'].includes(fileType)) {
+        throw new PathDeniedError(
+          `Entrada bloqueada no arquivo TAR (symlink/hardlink/dispositivo não permitido): ${line.slice(0, 140)}`,
+        );
+      }
+      const m = line.match(/^[d-][rwxstST-]{9}\s+\S+\s+\S+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/);
+      if (m && m[1]) {
+        entryPaths.push(m[1].trim());
+      }
+    }
+  }
+
+  assertSafeArchiveEntries(entryPaths);
+}
+
 export function sanitizeUploadFileName(rawName: string): string {
   const base = path.basename(rawName.replace(/\\/g, '/')).trim();
   if (!base || base === '.' || base === '..' || base.includes('\0') || /[\r\n]/.test(base)) {

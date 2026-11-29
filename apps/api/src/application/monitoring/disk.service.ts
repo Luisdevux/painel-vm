@@ -44,16 +44,16 @@ export function parseDfOutput(stdout: string): DiskMount[] {
 
 export function parseHumanSizeToBytes(raw: string): number {
   const cleaned = raw.trim();
-  const match = cleaned.match(/^([\d.]+)\s*(B|kB|KB|MB|MiB|GB|GiB|TB)$/i);
+  const match = cleaned.match(/^([\d.]+)\s*(B|kB|KB|KiB|MB|MiB|GB|GiB|TB|TiB)$/i);
   if (!match) return 0;
   const num = Number.parseFloat(match[1]!);
   const unit = match[2]!.toLowerCase();
   if (!Number.isFinite(num)) return 0;
   if (unit === 'b') return Math.round(num);
-  if (unit === 'kb') return Math.round(num * 1024);
+  if (unit === 'kb' || unit === 'kib') return Math.round(num * 1024);
   if (unit === 'mb' || unit === 'mib') return Math.round(num * 1024 * 1024);
   if (unit === 'gb' || unit === 'gib') return Math.round(num * 1024 * 1024 * 1024);
-  if (unit === 'tb') return Math.round(num * 1024 * 1024 * 1024 * 1024);
+  if (unit === 'tb' || unit === 'tib') return Math.round(num * 1024 * 1024 * 1024 * 1024);
   return 0;
 }
 
@@ -184,14 +184,16 @@ export class DiskService {
       { label: 'Logs do Sistema', path: '/var/log', useSudo: true },
       { label: 'Cache APT', path: '/var/cache/apt', useSudo: true },
       { label: 'Pacotes Snap', path: '/snap', useSudo: false },
-    ].filter((c) => fs.existsSync(c.path));
+    ].filter((c) => c.useSudo || fs.existsSync(c.path));
 
     const results = await Promise.all(
       candidates.map(async (item) => {
         try {
-          const { stdout } = await this.runner.run('du', ['-sk', item.path], {
+          // Usa -x para não cruzar mountpoints e allowNonZeroExit pois du retorna 1 se algum arquivo temporário sumir durante a leitura
+          const { stdout } = await this.runner.run('du', ['-skx', item.path], {
             useSudo: item.useSudo,
             timeoutMs: 12_000,
+            allowNonZeroExit: true,
           });
           const kb = Number.parseInt(stdout.trim().split(/\s+/)[0] ?? '0', 10) || 0;
           return { label: item.label, path: item.path, bytes: kb * 1024 };

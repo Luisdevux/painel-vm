@@ -25,14 +25,18 @@ export async function registerHostTerminalWs(
     const cols = Number.parseInt(query.cols ?? '120', 10) || 120;
     const rows = Number.parseInt(query.rows ?? '32', 10) || 32;
 
+    const sendJson = (payload: Record<string, unknown>) => {
+      if (socket.readyState === 1) {
+        socket.send(JSON.stringify(payload));
+      }
+    };
+
     if (asRoot && !actor.sudoActive) {
-      socket.send(
-        JSON.stringify({
-          type: 'error',
-          code: 'SUDO_REQUIRED',
-          message: 'Terminal root exige desbloqueio via PIN (modo elevado).',
-        }),
-      );
+      sendJson({
+        type: 'error',
+        code: 'SUDO_REQUIRED',
+        message: 'Terminal root exige desbloqueio via PIN (modo elevado).',
+      });
       socket.close(1008, 'SUDO_REQUIRED');
       return;
     }
@@ -41,12 +45,10 @@ export async function registerHostTerminalWs(
     try {
       session = deps.ptyManager.spawnSession({ asRoot, cols, rows });
     } catch (err) {
-      socket.send(
-        JSON.stringify({
-          type: 'error',
-          message: err instanceof Error ? err.message : 'Falha ao iniciar terminal PTY.',
-        }),
-      );
+      sendJson({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Falha ao iniciar terminal PTY.',
+      });
       socket.close(1011, 'PTY_ERROR');
       return;
     }
@@ -61,24 +63,20 @@ export async function registerHostTerminalWs(
       ip: request.ip,
     });
 
-    socket.send(
-      JSON.stringify({
-        type: 'ready',
-        sessionId: session.id,
-        shell: session.shell,
-        asRoot: session.asRoot,
-      }),
-    );
+    sendJson({
+      type: 'ready',
+      sessionId: session.id,
+      shell: session.shell,
+      asRoot: session.asRoot,
+    });
 
     session.onData((chunk) => {
-      if (socket.readyState === 1) {
-        socket.send(JSON.stringify({ type: 'output', data: chunk }));
-      }
+      sendJson({ type: 'output', data: chunk });
     });
 
     session.onExit((code) => {
+      sendJson({ type: 'exit', code });
       if (socket.readyState === 1) {
-        socket.send(JSON.stringify({ type: 'exit', code }));
         socket.close(1000, 'Exited');
       }
     });

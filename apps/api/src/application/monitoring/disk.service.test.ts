@@ -29,5 +29,7 @@ describe('DiskService parsers', () => {
     expect(images[0]!.repo).toBe('docker.io/itzg/minecraft-server');
     expect(images[2]!.dangling).toBe(true);
     expect(parseHumanSizeToBytes('1.5GB')).toBeGreaterThan(1_500_000_000);
+    expect(parseHumanSizeToBytes('512KiB')).toBe(512 * 1024);
+    expect(parseHumanSizeToBytes('1TiB')).toBe(1024 ** 4);
   });
 });

@@ -194,10 +194,14 @@ export async function registerDockerRoutes(
   // Compose Stacks
   app.get('/api/docker/stacks', async () => deps.compose.listStacks());
 
-  app.get('/api/docker/stacks/:name/files', async (request) => {
-    const { name } = request.params as { name: string };
-    return deps.compose.getStackFiles(name);
-  });
+  app.get(
+    '/api/docker/stacks/:name/files',
+    { preHandler: requireSudoMiddleware },
+    async (request) => {
+      const { name } = request.params as { name: string };
+      return deps.compose.getStackFiles(name);
+    },
+  );
 
   app.post('/api/docker/stacks', { preHandler: requireSudoMiddleware }, async (request) => {
     const body = DockerSaveStackBodySchema.parse(request.body);

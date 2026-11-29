@@ -44,13 +44,20 @@ interface SudoTokenPayload {
 
 export class SudoPinService {
   private readonly attempts = new Map<string, AttemptTracker>();
+  private pinUpdatedAtMs = 0;
 
   constructor(
     private readonly secret: string,
     private readonly ttlSeconds: number,
     private readonly mongo: MongoManager,
     private readonly localStore: LocalSecurityStore,
-  ) {}
+  ) {
+    const local = this.localStore.read();
+    if (local.pinUpdatedAt) {
+      const parsed = Date.parse(local.pinUpdatedAt);
+      if (Number.isFinite(parsed)) this.pinUpdatedAtMs = parsed;
+    }
+  }
 
   async hashPin(pin: string): Promise<string> {
     const salt = crypto.randomBytes(16).toString('hex');
@@ -77,12 +84,28 @@ export class SudoPinService {
   }
 
   private async getStoredPinHash(): Promise<string | null> {
+    const local = this.localStore.read();
+    const localUpdatedMs = local.pinUpdatedAt ? Date.parse(local.pinUpdatedAt) || 0 : 0;
+
     if (this.mongo.isConnected()) {
       try {
         const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
         if (doc?.pinHash) {
-          // Sincroniza fallback local silenciosamente
-          const local = this.localStore.read();
+          const mongoUpdatedMs = doc.pinUpdatedAt ? doc.pinUpdatedAt.getTime() : 0;
+          // Se o fallback local foi alterado mais recentemente (ex.: troca offline), promove local para o Mongo
+          if (local.pinHash && localUpdatedMs > mongoUpdatedMs) {
+            this.pinUpdatedAtMs = Math.max(this.pinUpdatedAtMs, localUpdatedMs);
+            void PanelSettingModel.findOneAndUpdate(
+              { key: 'global' },
+              { $set: { pinHash: local.pinHash, pinUpdatedAt: new Date(localUpdatedMs) } },
+              { upsert: true },
+            ).catch(() => undefined);
+            return local.pinHash;
+          }
+
+          if (mongoUpdatedMs > this.pinUpdatedAtMs) {
+            this.pinUpdatedAtMs = mongoUpdatedMs;
+          }
           if (local.pinHash !== doc.pinHash) {
             this.localStore.write({
               pinHash: doc.pinHash,
@@ -95,11 +118,15 @@ export class SudoPinService {
         // Fallback transparente para armazenamento local
       }
     }
-    return this.localStore.read().pinHash;
+    if (localUpdatedMs > this.pinUpdatedAtMs) {
+      this.pinUpdatedAtMs = localUpdatedMs;
+    }
+    return local.pinHash;
   }
 
   private async persistPinHash(hash: string): Promise<void> {
     const now = new Date();
+    this.pinUpdatedAtMs = now.getTime();
     this.localStore.write({ pinHash: hash, pinUpdatedAt: now.toISOString() });
 
     if (this.mongo.isConnected()) {
@@ -185,6 +212,11 @@ export class SudoPinService {
     if (payload.email !== expectedEmail.toLowerCase()) {
       return { active: false, expiresAt: null, ttlSeconds: 0 };
     }
+    // Revoga imediatamente tokens emitidos antes da última troca de PIN
+    const pinRevokeSec = Math.floor(this.pinUpdatedAtMs / 1000);
+    if (pinRevokeSec > 0 && payload.iat < pinRevokeSec) {
+      return { active: false, expiresAt: null, ttlSeconds: 0 };
+    }
     const nowSec = Math.floor(Date.now() / 1000);
     const remaining = payload.exp - nowSec;
     if (remaining <= 0) {
@@ -231,7 +263,21 @@ export class SudoPinService {
     }
   }
 
+  private pruneExpiredAttempts(): void {
+    const now = Date.now();
+    for (const [k, tracker] of this.attempts.entries()) {
+      if (tracker.lockedUntilMs && now >= tracker.lockedUntilMs) {
+        this.attempts.delete(k);
+      }
+    }
+    if (this.attempts.size > 500) {
+      const oldestKey = this.attempts.keys().next().value;
+      if (oldestKey) this.attempts.delete(oldestKey);
+    }
+  }
+
   private assertNotLocked(actorKey: string): void {
+    this.pruneExpiredAttempts();
     const tracker = this.attempts.get(actorKey);
     if (!tracker || !tracker.lockedUntilMs) return;
     const now = Date.now();
@@ -242,6 +288,7 @@ export class SudoPinService {
   }
 
   private recordFailure(actorKey: string): void {
+    this.pruneExpiredAttempts();
     const tracker = this.attempts.get(actorKey) ?? { failures: 0, lockedUntilMs: null };
     tracker.failures += 1;
     if (tracker.failures >= MAX_ATTEMPTS) {

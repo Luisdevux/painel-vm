@@ -12,7 +12,7 @@ import type {
   UfwRule,
   UfwStatus,
 } from '@vmcontrol/shared';
-import { NotFoundError } from '../../domain/errors/app-error.js';
+import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import {
   assertSafeNetworkTarget,
   assertSafeSshPublicKey,
@@ -57,7 +57,9 @@ export function parseUfwStatus(stdout: string): UfwStatus {
   const rules: UfwRule[] = [];
 
   for (const rawLine of lines) {
-    const match = rawLine.match(/^\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(?:IN|OUT))?\s+(.+)$/i);
+    const match = rawLine.match(
+      /^\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(?:IN|OUT|FWD))?\s+(.+)$/i,
+    );
     if (!match) continue;
     rules.push({
       number: Number.parseInt(match[1]!, 10),
@@ -76,6 +78,16 @@ export function parseUfwStatus(stdout: string): UfwStatus {
   };
 }
 
+const SSH_KEY_TYPES = new Set([
+  'ssh-ed25519',
+  'ssh-rsa',
+  'ecdsa-sha2-nistp256',
+  'ecdsa-sha2-nistp384',
+  'ecdsa-sha2-nistp521',
+  'sk-ssh-ed25519@openssh.com',
+  'sk-ecdsa-sha2-nistp256@openssh.com',
+]);
+
 export function parseAuthorizedKeys(content: string): SshAuthorizedKey[] {
   const keys: SshAuthorizedKey[] = [];
   content.split('\n').forEach((line, index) => {
@@ -83,9 +95,13 @@ export function parseAuthorizedKeys(content: string): SshAuthorizedKey[] {
     if (!trimmed || trimmed.startsWith('#')) return;
     const parts = trimmed.split(/\s+/);
     if (parts.length < 2) return;
-    const type = parts[0]!;
-    const blob = parts[1]!;
-    const comment = parts.slice(2).join(' ') || 'sem-comentário';
+    // Suporta opções OpenSSH opcionais antes do tipo da chave (ex.: no-port-forwarding,... ssh-rsa AAAA...)
+    let typeIdx = parts.findIndex((p) => SSH_KEY_TYPES.has(p));
+    if (typeIdx === -1) typeIdx = 0;
+    const type = parts[typeIdx];
+    const blob = parts[typeIdx + 1];
+    if (!type || !blob) return;
+    const comment = parts.slice(typeIdx + 2).join(' ') || 'sem-comentário';
     const preview = `${blob.slice(0, 14)}...${blob.slice(-10)}`;
     keys.push({ index, type, comment, preview });
   });
@@ -174,6 +190,11 @@ export class NetworkSecurityService {
 
   async addUfwRule(body: AddUfwRuleBody): Promise<UfwStatus> {
     const port = assertSafeUfwPort(body.port);
+    if (port.includes(':') && body.protocol === 'any') {
+      throw new ValidationError(
+        'Faixas de portas no UFW (ex.: 8000:8010) exigem especificar o protocolo "tcp" ou "udp".',
+      );
+    }
     if (process.platform !== 'linux') return this.readUfw();
 
     const spec = body.protocol === 'any' ? port : `${port}/${body.protocol}`;
@@ -204,18 +225,40 @@ export class NetworkSecurityService {
     }
   }
 
-  addSshKey(publicKey: string): SshAuthorizedKey[] {
-    const safeKey = assertSafeSshPublicKey(publicKey);
+  private writeAuthorizedKeysAtomic(content: string): void {
     const sshDir = path.dirname(this.authorizedKeysPath);
     fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+    const tmpPath = `${this.authorizedKeysPath}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+      try {
+        fs.chmodSync(tmpPath, 0o600);
+      } catch {
+        // noop on Windows
+      }
+      fs.renameSync(tmpPath, this.authorizedKeysPath);
+    } catch {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // noop
+      }
+      fs.writeFileSync(this.authorizedKeysPath, content, { encoding: 'utf8', mode: 0o600 });
+    }
+    try {
+      fs.chmodSync(this.authorizedKeysPath, 0o600);
+    } catch {
+      // noop on Windows
+    }
+  }
+
+  addSshKey(publicKey: string): SshAuthorizedKey[] {
+    const safeKey = assertSafeSshPublicKey(publicKey);
     const existing = fs.existsSync(this.authorizedKeysPath)
       ? fs.readFileSync(this.authorizedKeysPath, 'utf8')
       : '';
     const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-    fs.writeFileSync(this.authorizedKeysPath, `${existing}${prefix}${safeKey}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
+    this.writeAuthorizedKeysAtomic(`${existing}${prefix}${safeKey}\n`);
     return this.readSshKeys();
   }
 
@@ -223,12 +266,14 @@ export class NetworkSecurityService {
     if (!fs.existsSync(this.authorizedKeysPath)) {
       throw new NotFoundError('Arquivo authorized_keys não encontrado.');
     }
-    const lines = fs.readFileSync(this.authorizedKeysPath, 'utf8').split('\n');
-    if (index < 0 || index >= lines.length || !lines[index]?.trim()) {
+    const content = fs.readFileSync(this.authorizedKeysPath, 'utf8');
+    const parsedKeys = parseAuthorizedKeys(content);
+    if (!parsedKeys.some((k) => k.index === index)) {
       throw new NotFoundError('Chave SSH não encontrada.');
     }
+    const lines = content.split('\n');
     lines.splice(index, 1);
-    fs.writeFileSync(this.authorizedKeysPath, lines.join('\n'), { encoding: 'utf8', mode: 0o600 });
+    this.writeAuthorizedKeysAtomic(lines.join('\n'));
     return this.readSshKeys();
   }
 
@@ -241,6 +286,15 @@ export class NetworkSecurityService {
         .filter((l) => l && !l.startsWith('wtmp begins'))
         .map((line) => {
           const parts = line.split(/\s+/);
+          if (parts[0] === 'reboot' && parts[1] === 'system' && parts[2] === 'boot') {
+            return {
+              user: 'reboot',
+              tty: 'system boot',
+              host: parts[3] ?? '?',
+              startedAt: parts.slice(4, 8).join(' '),
+              raw: line,
+            };
+          }
           return {
             user: parts[0] ?? '?',
             tty: parts[1] ?? '?',
@@ -267,10 +321,13 @@ export class NetworkSecurityService {
     }
 
     const args = tool === 'ping' ? ['-c', '4', '-W', '3', safeTarget] : ['+time=4', '+tries=1', safeTarget];
-    const { stdout, stderr } = await this.runner.run(tool, args, { timeoutMs: 15_000 });
+    const { stdout, stderr, exitCode } = await this.runner.run(tool, args, {
+      timeoutMs: 15_000,
+      allowNonZeroExit: true,
+    });
     return {
-      ok: true,
-      output: [stdout, stderr].filter(Boolean).join('\n').trim(),
+      ok: (exitCode ?? 0) === 0,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim() || `Comando ${tool} finalizado (código ${exitCode ?? 0}).`,
       durationMs: Math.round(performance.now() - started),
     };
   }

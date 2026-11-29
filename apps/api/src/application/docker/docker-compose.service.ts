@@ -21,8 +21,13 @@ const COMPOSE_FILENAMES = ['compose.yml', 'compose.yaml', 'docker-compose.yml', 
 function findComposeFileInDir(dir: string): string | null {
   for (const name of COMPOSE_FILENAMES) {
     const candidate = path.join(dir, name);
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      return candidate;
+    try {
+      const lstat = fs.lstatSync(candidate);
+      if (lstat.isFile() && !lstat.isSymbolicLink()) {
+        return candidate;
+      }
+    } catch {
+      // não existe
     }
   }
   return null;
@@ -64,8 +69,11 @@ export class DockerComposeService {
         const sub = path.join(dir, d.name);
         const composeFile = findComposeFileInDir(sub);
         if (composeFile) {
-          const stackName = d.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-          if (!found.has(stackName)) {
+          const stackName = d.name
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, '-')
+            .replace(/^[^a-z0-9]+/, '');
+          if (stackName && !found.has(stackName)) {
             found.set(stackName, { dirPath: sub, composeFile });
           }
         } else if (depth < 2) {
@@ -156,7 +164,18 @@ export class DockerComposeService {
 
     const composeYaml = await fsp.readFile(found.composeFile, 'utf8');
     const envPath = path.join(found.dirPath, '.env');
-    const envContent = fs.existsSync(envPath) ? await fsp.readFile(envPath, 'utf8') : '';
+    let envContent = '';
+    try {
+      const envLstat = await fsp.lstat(envPath);
+      if (envLstat.isSymbolicLink()) {
+        throw new ValidationError('Arquivo .env da stack não pode ser um link simbólico.');
+      }
+      if (envLstat.isFile()) {
+        envContent = await fsp.readFile(envPath, 'utf8');
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) throw err;
+    }
 
     return {
       name,
@@ -188,6 +207,14 @@ export class DockerComposeService {
     await fsp.writeFile(composePath, body.composeYaml, 'utf8');
 
     const envPath = path.join(targetDir, '.env');
+    try {
+      const existingEnvStat = await fsp.lstat(envPath);
+      if (existingEnvStat.isSymbolicLink()) {
+        throw new ValidationError('Arquivo .env da stack não pode ser um link simbólico.');
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) throw err;
+    }
     if (body.envContent.trim()) {
       await fsp.writeFile(envPath, `${body.envContent.replace(/\r\n/g, '\n').trimEnd()}\n`, {
         encoding: 'utf8',

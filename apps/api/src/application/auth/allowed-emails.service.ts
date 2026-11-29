@@ -25,11 +25,13 @@ export class AllowedEmailsService {
     private readonly mongo: MongoManager,
     private readonly localStore: LocalSecurityStore,
   ) {
-    this.envEmails = new Set(initialEnvEmails.map(normalizeEmail).filter(Boolean));
+    this.envEmails = new Set(
+      initialEnvEmails.map(normalizeEmail).filter((e) => Boolean(e) && SIMPLE_EMAIL_RE.test(e)),
+    );
     const local = this.localStore.read().allowedEmails ?? [];
     for (const email of local) {
       const clean = normalizeEmail(email);
-      if (clean && !this.envEmails.has(clean)) {
+      if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
         this.dynamicEmails.add(clean);
       }
     }
@@ -40,17 +42,39 @@ export class AllowedEmailsService {
     if (this.hydratedFromDb && !force) return;
 
     try {
+      const localData = this.localStore.read();
+      const localUpdatedMs = localData.allowedEmailsUpdatedAt
+        ? Date.parse(localData.allowedEmailsUpdatedAt) || 0
+        : 0;
       const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
       if (doc && Array.isArray(doc.allowedEmails)) {
+        const mongoUpdatedMs = doc.allowedEmailsUpdatedAt ? doc.allowedEmailsUpdatedAt.getTime() : 0;
+        // Se houver alteração local mais recente (feita offline), promove para o MongoDB sem sobrescrever
+        if (localUpdatedMs > mongoUpdatedMs) {
+          const sortedLocal = Array.from(this.dynamicEmails).sort();
+          void PanelSettingModel.findOneAndUpdate(
+            { key: 'global' },
+            {
+              $set: {
+                allowedEmails: sortedLocal,
+                allowedEmailsUpdatedAt: new Date(localUpdatedMs),
+              },
+            },
+            { upsert: true },
+          ).catch(() => undefined);
+          this.hydratedFromDb = true;
+          return;
+        }
+
         const next = new Set<string>();
         for (const e of doc.allowedEmails) {
           const clean = normalizeEmail(e);
-          if (clean && !this.envEmails.has(clean)) {
+          if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
             next.add(clean);
           }
         }
         this.dynamicEmails = next;
-        this.persistLocal();
+        this.persistLocal(mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : null);
       }
       this.hydratedFromDb = true;
     } catch {
@@ -58,25 +82,32 @@ export class AllowedEmailsService {
     }
   }
 
-  private persistLocal(): void {
+  private persistLocal(updatedAtIso?: string | null): void {
     const current = this.localStore.read();
     this.localStore.write({
       pinHash: current.pinHash,
       pinUpdatedAt: current.pinUpdatedAt,
       allowedEmails: Array.from(this.dynamicEmails).sort(),
+      allowedEmailsUpdatedAt:
+        updatedAtIso !== undefined ? updatedAtIso : new Date().toISOString(),
     });
   }
 
   private async persistAll(): Promise<void> {
+    const now = new Date();
     const sorted = Array.from(this.dynamicEmails).sort();
-    this.persistLocal();
+    this.persistLocal(now.toISOString());
     if (this.mongo.isConnected()) {
-      await PanelSettingModel.findOneAndUpdate(
-        { key: 'global' },
-        { $set: { allowedEmails: sorted } },
-        { upsert: true },
-      );
-      this.hydratedFromDb = true;
+      try {
+        await PanelSettingModel.findOneAndUpdate(
+          { key: 'global' },
+          { $set: { allowedEmails: sorted, allowedEmailsUpdatedAt: now } },
+          { upsert: true },
+        );
+        this.hydratedFromDb = true;
+      } catch {
+        // Já persistido no armazenamento local 0600 — degradação graciosa
+      }
     }
   }
 
@@ -107,7 +138,7 @@ export class AllowedEmailsService {
     };
   }
 
-  async add(rawEmail: string): Promise<AllowedEmailsResponse> {
+  async add(rawEmail: string, actorEmail?: string): Promise<AllowedEmailsResponse> {
     await this.syncFromStorage(true);
     const clean = normalizeEmail(rawEmail);
     if (!SIMPLE_EMAIL_RE.test(clean) || clean.length > 180) {
@@ -118,6 +149,14 @@ export class AllowedEmailsService {
     }
     if (this.dynamicEmails.size >= 50) {
       throw new ValidationError('Limite máximo de 50 e-mails dinâmicos atingido.');
+    }
+
+    // Anti-lockout: se a lista estava vazia e o operador adiciona outro e-mail, inclui automaticamente o próprio operador
+    if (this.envEmails.size === 0 && this.dynamicEmails.size === 0 && actorEmail) {
+      const actor = normalizeEmail(actorEmail);
+      if (actor && actor !== clean && SIMPLE_EMAIL_RE.test(actor)) {
+        this.dynamicEmails.add(actor);
+      }
     }
 
     this.dynamicEmails.add(clean);
