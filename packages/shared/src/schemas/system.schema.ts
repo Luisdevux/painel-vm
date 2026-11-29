@@ -39,6 +39,8 @@ export const ErrorCodeSchema = z.enum([
   'SUDO_REQUIRED',
   'PIN_NOT_CONFIGURED',
   'PIN_LOCKED',
+  'RATE_LIMITED',
+  'PAYLOAD_TOO_LARGE',
   'NOT_FOUND',
   'CONFLICT',
   'PATH_DENIED',
