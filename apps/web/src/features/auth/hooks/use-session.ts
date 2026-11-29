@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { AuthSession } from '@vmcontrol/shared';
 import { queryKeys } from '@/core/query/query-client';
 import { authApi } from '../api/auth.api';
 
@@ -15,6 +16,9 @@ export function useSetupPinMutation() {
   return useMutation({
     mutationFn: authApi.setupPin,
     onSuccess: () => {
+      qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
+        prev ? { ...prev, pinConfigured: true } : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
     },
   });
@@ -25,6 +29,9 @@ export function useChangePinMutation() {
   return useMutation({
     mutationFn: authApi.changePin,
     onSuccess: () => {
+      qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
+        prev ? { ...prev, sudoActive: false, sudoExpiresAt: null } : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
     },
   });
@@ -34,7 +41,17 @@ export function useUnlockSudoMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: authApi.unlockSudo,
-    onSuccess: () => {
+    onSuccess: (status) => {
+      qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
+        prev
+          ? {
+              ...prev,
+              pinConfigured: true,
+              sudoActive: status.active,
+              sudoExpiresAt: status.expiresAt,
+            }
+          : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
     },
   });
@@ -45,6 +62,9 @@ export function useLockSudoMutation() {
   return useMutation({
     mutationFn: authApi.lockSudo,
     onSuccess: () => {
+      qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
+        prev ? { ...prev, sudoActive: false, sudoExpiresAt: null } : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
     },
   });

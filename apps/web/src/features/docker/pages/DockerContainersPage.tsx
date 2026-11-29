@@ -215,6 +215,7 @@ export function DockerContainersPage() {
                       {filtered.map((c) => {
                         const running = c.state === 'running';
                         const paused = c.state === 'paused';
+                        const busy = actionMutation.isPending || removeMutation.isPending;
                         return (
                           <tr key={c.id} className="hover:bg-muted/30">
                             <td className="px-4 py-2.5">
@@ -262,6 +263,7 @@ export function DockerContainersPage() {
                                     variant="ghost"
                                     className="h-7 w-7 text-emerald-500"
                                     title="Iniciar (PIN)"
+                                    disabled={busy}
                                     onClick={() => actionMutation.mutate({ id: c.id, action: 'start' })}
                                   >
                                     <Play className="h-3.5 w-3.5" />
@@ -273,6 +275,7 @@ export function DockerContainersPage() {
                                     variant="ghost"
                                     className="h-7 w-7 text-emerald-500"
                                     title="Retomar (PIN)"
+                                    disabled={busy}
                                     onClick={() => actionMutation.mutate({ id: c.id, action: 'unpause' })}
                                   >
                                     <Play className="h-3.5 w-3.5" />
@@ -285,6 +288,7 @@ export function DockerContainersPage() {
                                       variant="ghost"
                                       className="h-7 w-7"
                                       title="Pausar (PIN)"
+                                      disabled={busy}
                                       onClick={() => actionMutation.mutate({ id: c.id, action: 'pause' })}
                                     >
                                       <Pause className="h-3.5 w-3.5" />
@@ -294,6 +298,7 @@ export function DockerContainersPage() {
                                       variant="ghost"
                                       className="h-7 w-7"
                                       title="Reiniciar (PIN)"
+                                      disabled={busy}
                                       onClick={() => actionMutation.mutate({ id: c.id, action: 'restart' })}
                                     >
                                       <RotateCw className="h-3.5 w-3.5" />
@@ -303,6 +308,7 @@ export function DockerContainersPage() {
                                       variant="ghost"
                                       className="h-7 w-7 text-amber-500"
                                       title="Parar (PIN)"
+                                      disabled={busy}
                                       onClick={() => actionMutation.mutate({ id: c.id, action: 'stop' })}
                                     >
                                       <Square className="h-3.5 w-3.5" />
@@ -343,6 +349,7 @@ export function DockerContainersPage() {
                                   variant="ghost"
                                   className="h-7 w-7 text-rose-500"
                                   title="Remover (PIN)"
+                                  disabled={busy}
                                   onClick={() => {
                                     if (window.confirm(`Remover container "${c.name}"?`)) {
                                       removeMutation.mutate({ id: c.id, force: running });

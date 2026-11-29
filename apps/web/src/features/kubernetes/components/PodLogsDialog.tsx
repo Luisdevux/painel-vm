@@ -18,37 +18,49 @@ interface PodLogsDialogProps {
 }
 
 export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
-  const [container, setContainer] = useState('');
+  const [selectedContainer, setSelectedContainer] = useState('');
   const [lines, setLines] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
   const [connected, setConnected] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!pod) return;
-    setContainer(pod.containers[0]?.name ?? '');
-  }, [pod]);
+  const effectiveContainer = pod
+    ? pod.containers.some((c) => c.name === selectedContainer)
+      ? selectedContainer
+      : (pod.containers[0]?.name ?? '')
+    : '';
 
   useEffect(() => {
     if (!pod) return;
+    let active = true;
+    let partialLine = '';
     setLines([]);
+    setFilter('');
     setErrorMsg(null);
     setConnected(false);
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const q = new URLSearchParams({ ns: pod.namespace, pod: pod.name, tailLines: '250', timestamps: 'true' });
-    if (container) q.set('container', container);
+    if (effectiveContainer) q.set('container', effectiveContainer);
 
     const ws = new WebSocket(`${proto}//${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
 
-    ws.onopen = () => setConnected(true);
+    ws.onopen = () => {
+      if (active) setConnected(true);
+    };
     ws.onmessage = (e) => {
+      if (!active) return;
       try {
         const msg = JSON.parse(String(e.data)) as { type?: string; data?: string; message?: string };
         if (msg.type === 'log' && typeof msg.data === 'string') {
-          const split = msg.data.split('\n').filter((l) => l.length > 0);
-          setLines((prev) => [...prev.slice(-1800), ...split]);
+          const combined = partialLine + msg.data;
+          const parts = combined.split(/\r?\n/);
+          partialLine = parts.pop() ?? '';
+          const complete = parts.filter((l) => l.length > 0);
+          if (complete.length > 0) {
+            setLines((prev) => [...prev.slice(-1800), ...complete]);
+          }
         } else if (msg.type === 'error') {
           setErrorMsg(msg.message ?? 'Erro no stream de logs.');
         }
@@ -56,11 +68,28 @@ export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
         // noop
       }
     };
-    ws.onclose = () => setConnected(false);
-    ws.onerror = () => setErrorMsg('Falha de conexão WebSocket nos logs.');
+    ws.onclose = () => {
+      if (!active) return;
+      if (partialLine.length > 0) {
+        const tail = partialLine;
+        partialLine = '';
+        setLines((prev) => [...prev.slice(-1800), tail]);
+      }
+      setConnected(false);
+    };
+    ws.onerror = () => {
+      if (active) setErrorMsg('Falha de conexão WebSocket nos logs.');
+    };
 
-    return () => ws.close();
-  }, [pod, container]);
+    return () => {
+      active = false;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      ws.close();
+    };
+  }, [pod, effectiveContainer]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -101,8 +130,8 @@ export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
         <div className="flex flex-wrap items-center gap-2">
           {pod && pod.containers.length > 1 && (
             <select
-              value={container}
-              onChange={(e) => setContainer(e.target.value)}
+              value={effectiveContainer}
+              onChange={(e) => setSelectedContainer(e.target.value)}
               className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
             >
               {pod.containers.map((c) => (

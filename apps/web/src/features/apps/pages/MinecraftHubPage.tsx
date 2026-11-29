@@ -47,6 +47,7 @@ import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { snippetsApi } from '@/features/settings/api/snippets.api';
 import { appsApi } from '../api/apps.api';
 
 interface RconHistoryItem {
@@ -57,9 +58,16 @@ interface RconHistoryItem {
   isError?: boolean;
 }
 
+interface PropRow {
+  rowId: string;
+  key: string;
+  value: string;
+}
+
 const RCON_QUICK_COMMANDS = ['list', 'save-all', 'whitelist list', 'time set day', 'weather clear'];
 
 const JSON_FILES: MinecraftJsonConfigName[] = ['ops.json', 'whitelist.json', 'banned-players.json'];
+const JSON_EDITOR_EXTENSIONS = [jsonLang()];
 
 export function MinecraftHubPage() {
   const qc = useQueryClient();
@@ -95,10 +103,19 @@ export function MinecraftHubPage() {
   const [backupUploadPct, setBackupUploadPct] = useState<number | null>(null);
 
   // Properties & JSON config editors
-  const [propEntries, setPropEntries] = useState<Array<{ key: string; value: string }>>([]);
+  const [propEntries, setPropEntries] = useState<PropRow[]>([]);
   const [propFilter, setPropFilter] = useState('');
   const [selectedJsonFile, setSelectedJsonFile] = useState<MinecraftJsonConfigName>('ops.json');
   const [jsonText, setJsonText] = useState('[]\n');
+
+  const snippetsQuery = useQuery({
+    queryKey: queryKeys.snippets.list,
+    queryFn: snippetsApi.list,
+  });
+  const rconSnippets = useMemo(
+    () => (snippetsQuery.data ?? []).filter((s) => s.category === 'rcon'),
+    [snippetsQuery.data],
+  );
 
   const statusQuery = useQuery({
     queryKey: queryKeys.apps.minecraftStatus,
@@ -135,17 +152,23 @@ export function MinecraftHubPage() {
 
   useEffect(() => {
     if (propertiesQuery.data) {
-      setPropEntries(propertiesQuery.data.entries);
+      setPropEntries(
+        propertiesQuery.data.entries.map((e, idx) => ({
+          rowId: `prop-${idx}-${e.key}`,
+          key: e.key,
+          value: e.value,
+        })),
+      );
     }
   }, [propertiesQuery.data]);
 
   useEffect(() => {
-    if (jsonQuery.data) {
+    if (jsonQuery.data && jsonQuery.data.fileName === selectedJsonFile) {
       setJsonText(jsonQuery.data.raw);
     }
-  }, [jsonQuery.data]);
+  }, [jsonQuery.data, selectedJsonFile]);
 
-  // Live Pod Logs WebSocket conectado ao endpoint nativo K8s da Fase 4
+  // Live Pod Logs WebSocket conectado ao endpoint nativo K8s
   const podNs = activeConfig?.namespace;
   const podName = statusQuery.data?.podName;
   const containerName = activeConfig?.containerName;
@@ -156,25 +179,34 @@ export function MinecraftHubPage() {
       return;
     }
 
+    let active = true;
+    let partialLine = '';
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const q = new URLSearchParams({
       ns: podNs,
       pod: podName,
-      tail: '120',
+      tailLines: '120',
     });
     if (containerName) q.set('container', containerName);
 
     const ws = new WebSocket(`${proto}://${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
     ws.onopen = () => {
+      if (!active) return;
       setLogsConnected(true);
       setLiveLogs([]);
     };
     ws.onmessage = (ev) => {
+      if (!active) return;
       try {
         const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string };
         if (msg.type === 'log' && msg.data) {
-          const lines = msg.data.split(/\r?\n/).filter((l) => l.length > 0);
-          setLiveLogs((prev) => [...prev.slice(-400), ...lines]);
+          const combined = partialLine + msg.data;
+          const parts = combined.split(/\r?\n/);
+          partialLine = parts.pop() ?? '';
+          const lines = parts.filter((l) => l.length > 0);
+          if (lines.length > 0) {
+            setLiveLogs((prev) => [...prev.slice(-400), ...lines]);
+          }
         } else if (msg.type === 'error' && msg.message) {
           setLiveLogs((prev) => [...prev, `[erro] ${msg.message}`]);
         }
@@ -182,9 +214,22 @@ export function MinecraftHubPage() {
         // noop
       }
     };
-    ws.onclose = () => setLogsConnected(false);
+    ws.onclose = () => {
+      if (!active) return;
+      if (partialLine.length > 0) {
+        const tail = partialLine;
+        partialLine = '';
+        setLiveLogs((prev) => [...prev.slice(-400), tail]);
+      }
+      setLogsConnected(false);
+    };
 
     return () => {
+      active = false;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       ws.close();
     };
   }, [podNs, podName, containerName]);
@@ -200,6 +245,7 @@ export function MinecraftHubPage() {
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftMods });
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftBackups });
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(selectedJsonFile) });
   };
 
   const openConfigDialog = () => {
@@ -298,7 +344,12 @@ export function MinecraftHubPage() {
   });
 
   const savePropertiesMutation = useMutation({
-    mutationFn: () => appsApi.updateProperties(propEntries),
+    mutationFn: () => {
+      const cleaned = propEntries
+        .map((e) => ({ key: e.key.trim(), value: e.value }))
+        .filter((e) => e.key.length > 0);
+      return appsApi.updateProperties(cleaned);
+    },
     onSuccess: () => {
       toast.success('server.properties salvo com sucesso.');
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
@@ -307,12 +358,14 @@ export function MinecraftHubPage() {
   });
 
   const saveJsonMutation = useMutation({
-    mutationFn: () => appsApi.updateJsonConfig(selectedJsonFile, jsonText),
-    onSuccess: () => {
-      toast.success(`${selectedJsonFile} salvo com sucesso.`);
-      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(selectedJsonFile) });
+    mutationFn: (vars: { fileName: MinecraftJsonConfigName; raw: string }) =>
+      appsApi.updateJsonConfig(vars.fileName, vars.raw),
+    onSuccess: (_, vars) => {
+      toast.success(`${vars.fileName} salvo com sucesso.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(vars.fileName) });
     },
-    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : `Erro ao salvar ${selectedJsonFile}.`),
+    onError: (err, vars) =>
+      toast.error(err instanceof ApiClientError ? err.message : `Erro ao salvar ${vars.fileName}.`),
   });
 
   const createBackupMutation = useMutation({
@@ -389,10 +442,12 @@ export function MinecraftHubPage() {
 
   const filteredProps = useMemo(() => {
     const q = propFilter.trim().toLowerCase();
-    return propEntries
-      .map((entry, index) => ({ ...entry, index }))
-      .filter((item) => !q || item.key.toLowerCase().includes(q) || item.value.toLowerCase().includes(q));
+    return propEntries.filter(
+      (item) => !q || item.key.toLowerCase().includes(q) || item.value.toLowerCase().includes(q),
+    );
   }, [propEntries, propFilter]);
+
+  const jsonReady = Boolean(jsonQuery.data && jsonQuery.data.fileName === selectedJsonFile && !jsonQuery.isFetching);
 
   const st = statusQuery.data;
   const isOnline = Boolean(st && st.readyReplicas > 0 && st.podPhase === 'Running');
@@ -531,6 +586,19 @@ export function MinecraftHubPage() {
                           onClick={() => rconMutation.mutate(cmd)}
                         >
                           /{cmd}
+                        </Button>
+                      ))}
+                      {rconSnippets.map((snippet) => (
+                        <Button
+                          key={snippet.id}
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 font-mono text-[11px]"
+                          disabled={!isOnline || rconMutation.isPending}
+                          onClick={() => rconMutation.mutate(snippet.command)}
+                          title={snippet.command}
+                        >
+                          {snippet.name}
                         </Button>
                       ))}
                     </div>
@@ -733,7 +801,12 @@ export function MinecraftHubPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => setPropEntries((prev) => [{ key: '', value: '' }, ...prev])}
+                          onClick={() =>
+                            setPropEntries((prev) => [
+                              { rowId: `new-${Date.now()}-${Math.random()}`, key: '', value: '' },
+                              ...prev,
+                            ])
+                          }
                         >
                           <Plus className="h-3.5 w-3.5" />
                         </Button>
@@ -756,12 +829,12 @@ export function MinecraftHubPage() {
                     />
                     <div className="max-h-96 space-y-1.5 overflow-y-auto pr-1">
                       {filteredProps.map((item) => (
-                        <div key={item.index} className="grid grid-cols-[1fr_1fr] gap-2">
+                        <div key={item.rowId} className="grid grid-cols-[1fr_1fr_auto] gap-2">
                           <Input
                             value={item.key}
                             onChange={(e) =>
                               setPropEntries((prev) =>
-                                prev.map((p, idx) => (idx === item.index ? { ...p, key: e.target.value } : p)),
+                                prev.map((p) => (p.rowId === item.rowId ? { ...p, key: e.target.value } : p)),
                               )
                             }
                             className="h-8 font-mono text-xs"
@@ -771,12 +844,24 @@ export function MinecraftHubPage() {
                             value={item.value}
                             onChange={(e) =>
                               setPropEntries((prev) =>
-                                prev.map((p, idx) => (idx === item.index ? { ...p, value: e.target.value } : p)),
+                                prev.map((p) => (p.rowId === item.rowId ? { ...p, value: e.target.value } : p)),
                               )
                             }
                             className="h-8 font-mono text-xs"
                             placeholder="valor"
                           />
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-8 w-8 text-rose-500"
+                            title="Remover propriedade"
+                            onClick={() =>
+                              setPropEntries((prev) => prev.filter((p) => p.rowId !== item.rowId))
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -802,22 +887,28 @@ export function MinecraftHubPage() {
                       </div>
                       <Button
                         size="sm"
-                        disabled={saveJsonMutation.isPending}
-                        onClick={() => saveJsonMutation.mutate()}
+                        disabled={!jsonReady || saveJsonMutation.isPending}
+                        onClick={() => saveJsonMutation.mutate({ fileName: selectedJsonFile, raw: jsonText })}
                       >
                         <Save className="h-3.5 w-3.5" /> Salvar JSON
                       </Button>
                     </div>
                   </CardHeader>
                   <CardContent className="p-0">
-                    <CodeMirror
-                      value={jsonText}
-                      height="415px"
-                      theme={theme === 'dark' ? oneDark : 'light'}
-                      extensions={[jsonLang()]}
-                      onChange={setJsonText}
-                      className="text-xs"
-                    />
+                    {!jsonReady ? (
+                      <div className="p-4">
+                        <Skeleton className="h-[380px] w-full" />
+                      </div>
+                    ) : (
+                      <CodeMirror
+                        value={jsonText}
+                        height="415px"
+                        theme={theme === 'dark' ? oneDark : 'light'}
+                        extensions={JSON_EDITOR_EXTENSIONS}
+                        onChange={setJsonText}
+                        className="text-xs"
+                      />
+                    )}
                   </CardContent>
                 </Card>
               </div>

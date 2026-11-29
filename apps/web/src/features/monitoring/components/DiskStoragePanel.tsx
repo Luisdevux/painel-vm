@@ -57,7 +57,11 @@ export function DiskStoragePanel() {
               size="sm"
               variant="destructive"
               disabled={cleanup.isPending}
-              onClick={() => cleanup.mutate('all')}
+              onClick={() => {
+                if (window.confirm('Executar limpeza completa (imagens containerd órfãs, cache APT e journald)?')) {
+                  cleanup.mutate('all');
+                }
+              }}
             >
               <ShieldAlert className="h-3.5 w-3.5" />
               Limpeza Completa
@@ -188,7 +192,7 @@ export function DiskStoragePanel() {
                   const shortRepo = img.repo.replace('docker.io/', '').replace('registry.gitlab.com/', '');
                   return (
                     <div
-                      key={`${img.id}-${img.tag}`}
+                      key={`${img.id}-${img.repo}-${img.tag}`}
                       className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
                     >
                       <div className="min-w-0">

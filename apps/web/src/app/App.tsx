@@ -1,5 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
+import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { queryClient } from '@/core/query/query-client';
 import { AppRouter } from './AppRouter';
@@ -12,7 +13,9 @@ export function App() {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={200}>
           <SudoProvider>
-            <AppRouter />
+            <ErrorBoundary>
+              <AppRouter />
+            </ErrorBoundary>
             <Toaster position="bottom-right" richColors closeButton />
           </SudoProvider>
         </TooltipProvider>

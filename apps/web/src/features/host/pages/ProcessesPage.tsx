@@ -133,50 +133,58 @@ export function ProcessesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y font-mono tabular-nums">
-                  {filtered.map((p) => (
-                    <tr key={p.pid} className="hover:bg-muted/30">
-                      <td className="px-4 py-2 font-semibold">{p.pid}</td>
-                      <td className="px-4 py-2 text-muted-foreground">{p.user}</td>
-                      <td className="px-4 py-2">
-                        <Badge variant={p.state.startsWith('R') ? 'success' : 'secondary'}>
-                          {p.state}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-2">{p.cpuPercent.toFixed(1)}%</td>
-                      <td className="whitespace-nowrap px-4 py-2">
-                        {formatBytes(p.rssBytes)}{' '}
-                        <span className="text-muted-foreground">({p.memPercent.toFixed(1)}%)</span>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-2 text-muted-foreground">{p.elapsed}</td>
-                      <td className="max-w-md truncate px-4 py-2" title={p.command}>
-                        {p.command}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-2 text-right">
-                        <div className="inline-flex gap-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-amber-500 hover:text-amber-400"
-                            title="SIGTERM (encerramento gracioso)"
-                            disabled={p.pid <= 1 || signalMutation.isPending}
-                            onClick={() => handleSignal(p.pid, p.command, 'SIGTERM')}
-                          >
-                            <Square className="h-3 w-3" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-rose-500 hover:text-rose-400"
-                            title="SIGKILL (forçar encerramento)"
-                            disabled={p.pid <= 1 || signalMutation.isPending}
-                            onClick={() => handleSignal(p.pid, p.command, 'SIGKILL')}
-                          >
-                            <Skull className="h-3 w-3" />
-                          </Button>
-                        </div>
+                  {filtered.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center font-sans text-sm text-muted-foreground">
+                        Nenhum processo encontrado para o filtro atual.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filtered.map((p) => (
+                      <tr key={p.pid} className="hover:bg-muted/30">
+                        <td className="px-4 py-2 font-semibold">{p.pid}</td>
+                        <td className="px-4 py-2 text-muted-foreground">{p.user}</td>
+                        <td className="px-4 py-2">
+                          <Badge variant={p.state.startsWith('R') ? 'success' : 'secondary'}>
+                            {p.state}
+                          </Badge>
+                        </td>
+                        <td className="px-4 py-2">{p.cpuPercent.toFixed(1)}%</td>
+                        <td className="whitespace-nowrap px-4 py-2">
+                          {formatBytes(p.rssBytes)}{' '}
+                          <span className="text-muted-foreground">({p.memPercent.toFixed(1)}%)</span>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2 text-muted-foreground">{p.elapsed}</td>
+                        <td className="max-w-md truncate px-4 py-2" title={p.command}>
+                          {p.command}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2 text-right">
+                          <div className="inline-flex gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-amber-500 hover:text-amber-400"
+                              title="SIGTERM (encerramento gracioso)"
+                              disabled={p.pid <= 1 || signalMutation.isPending}
+                              onClick={() => handleSignal(p.pid, p.command, 'SIGTERM')}
+                            >
+                              <Square className="h-3 w-3" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-rose-500 hover:text-rose-400"
+                              title="SIGKILL (forçar encerramento)"
+                              disabled={p.pid <= 1 || signalMutation.isPending}
+                              onClick={() => handleSignal(p.pid, p.command, 'SIGKILL')}
+                            >
+                              <Skull className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

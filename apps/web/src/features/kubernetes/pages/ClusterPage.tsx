@@ -193,6 +193,7 @@ export function ClusterPage() {
                             size="icon"
                             variant="ghost"
                             className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                            disabled={deleteNs.isPending}
                             onClick={() => {
                               if (
                                 window.confirm(
@@ -262,7 +263,7 @@ export function ClusterPage() {
                       {ev.lastTimestamp ? formatDateTime(ev.lastTimestamp) : '—'}
                     </span>
                   </div>
-                  <p className="mt-1 text-zinc-300">{ev.message}</p>
+                  <p className="mt-1 text-foreground">{ev.message}</p>
                 </div>
               ))}
             </div>

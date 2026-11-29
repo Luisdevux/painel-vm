@@ -38,7 +38,7 @@ function formatAxisTime(iso: string, range: MetricsRange): string {
 
 export function MetricsChartsPanel() {
   const [range, setRange] = useState<MetricsRange>('1h');
-  const { data, isLoading } = useMetricsHistory(range);
+  const { data, isLoading, isError } = useMetricsHistory(range);
 
   const chartData = useMemo(() => {
     return (data?.points ?? []).map((p) => ({
@@ -100,6 +100,12 @@ export function MetricsChartsPanel() {
           <Skeleton className="h-72 w-full" />
           <Skeleton className="h-72 w-full" />
         </div>
+      ) : isError ? (
+        <Card className="border-destructive/30">
+          <CardContent className="py-12 text-center text-sm text-destructive">
+            Não foi possível carregar o histórico de telemetria. Tente novamente em instantes.
+          </CardContent>
+        </Card>
       ) : chartData.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-sm text-muted-foreground">
@@ -129,7 +135,10 @@ export function MetricsChartsPanel() {
                   <Tooltip
                     contentStyle={tooltipStyle}
                     labelFormatter={(_, payload) => payload?.[0]?.payload?.fullTime ?? ''}
-                    formatter={(val, name) => [`${Number(val).toFixed(1)}%`, String(name)]}
+                    formatter={(val, name) => [
+                      val == null || Number.isNaN(Number(val)) ? '—' : `${Number(val).toFixed(1)}%`,
+                      String(name),
+                    ]}
                   />
                   <Area type="monotone" dataKey="cpuTotal" name="Total" stroke="#38bdf8" fill="url(#cpuGrad)" strokeWidth={2} isAnimationActive={false} />
                   <Area type="monotone" dataKey="cpuSys" name="System" stroke="#f59e0b" fill="none" strokeWidth={1.5} isAnimationActive={false} />
@@ -161,6 +170,7 @@ export function MetricsChartsPanel() {
                     contentStyle={tooltipStyle}
                     labelFormatter={(_, payload) => payload?.[0]?.payload?.fullTime ?? ''}
                     formatter={(val, name, item) => {
+                      if (val == null || Number.isNaN(Number(val))) return ['—', String(name)];
                       if (name === 'RAM Usada') {
                         const p = item?.payload as { memUsedGb?: number; memShmemGb?: number } | undefined;
                         return [
@@ -202,7 +212,10 @@ export function MetricsChartsPanel() {
                   <Tooltip
                     contentStyle={tooltipStyle}
                     labelFormatter={(_, payload) => payload?.[0]?.payload?.fullTime ?? ''}
-                    formatter={(val, name) => [formatBytesPerSec(Number(val)), String(name)]}
+                    formatter={(val, name) => [
+                      val == null || Number.isNaN(Number(val)) ? '—' : formatBytesPerSec(Number(val)),
+                      String(name),
+                    ]}
                   />
                   <Area type="monotone" dataKey="rxBytes" name="Download (RX)" stroke="#10b981" fill="url(#rxGrad)" strokeWidth={2} isAnimationActive={false} />
                   <Area type="monotone" dataKey="txBytes" name="Upload (TX)" stroke="#3b82f6" fill="none" strokeWidth={2} isAnimationActive={false} />
@@ -226,7 +239,10 @@ export function MetricsChartsPanel() {
                   <Tooltip
                     contentStyle={tooltipStyle}
                     labelFormatter={(_, payload) => payload?.[0]?.payload?.fullTime ?? ''}
-                    formatter={(val, name) => [Number(val).toFixed(2), String(name)]}
+                    formatter={(val, name) => [
+                      val == null || Number.isNaN(Number(val)) ? '—' : Number(val).toFixed(2),
+                      String(name),
+                    ]}
                   />
                   <ReferenceLine y={1.2} stroke="#f59e0b" strokeDasharray="4 4" />
                   <Line type="monotone" dataKey="load1" name="1 min" stroke="#f97316" dot={false} strokeWidth={2} isAnimationActive={false} />

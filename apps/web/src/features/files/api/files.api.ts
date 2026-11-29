@@ -10,53 +10,73 @@ import type {
   FileSearchResponse,
   FileWriteBody,
 } from '@vmcontrol/shared';
-import { ApiClientError, apiClient } from '@/core/api/api-client';
+import { ApiClientError, apiClient, triggerSudoRequired } from '@/core/api/api-client';
 
-export function uploadMultipartWithProgress<T>(
+export async function uploadMultipartWithProgress<T>(
   url: string,
   file: File,
   onProgress?: (percent: number) => void,
+  skipSudoRetry = false,
 ): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', url, true);
-    xhr.withCredentials = true;
+  const attempt = () =>
+    new Promise<T>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url, true);
+      xhr.withCredentials = true;
 
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        onProgress(Math.round((ev.loaded / ev.total) * 100));
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onProgress) {
+          onProgress(Math.round((ev.loaded / ev.total) * 100));
+        }
+      };
+
+      xhr.onload = () => {
+        let data: unknown = null;
+        try {
+          data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          data = null;
+        }
+
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data as T);
+          return;
+        }
+
+        const payload = (data ?? {}) as { code?: ErrorCode; message?: string };
+        reject(
+          new ApiClientError(
+            xhr.status,
+            payload.code ?? 'INTERNAL_ERROR',
+            payload.message ?? `Falha no upload (HTTP ${xhr.status}).`,
+          ),
+        );
+      };
+
+      xhr.onerror = () => reject(new ApiClientError(0, 'NETWORK_ERROR', 'Erro de rede durante o upload.'));
+
+      const form = new FormData();
+      form.append('file', file, file.name);
+      xhr.send(form);
+    });
+
+  try {
+    return await attempt();
+  } catch (err) {
+    if (
+      !skipSudoRetry &&
+      err instanceof ApiClientError &&
+      err.status === 403 &&
+      err.code === 'SUDO_REQUIRED'
+    ) {
+      const unlocked = await triggerSudoRequired();
+      if (unlocked) {
+        onProgress?.(0);
+        return uploadMultipartWithProgress<T>(url, file, onProgress, true);
       }
-    };
-
-    xhr.onload = () => {
-      let data: unknown = null;
-      try {
-        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      } catch {
-        data = null;
-      }
-
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(data as T);
-        return;
-      }
-
-      const payload = (data ?? {}) as { code?: ErrorCode; message?: string };
-      reject(
-        new ApiClientError(
-          xhr.status,
-          payload.code ?? 'INTERNAL_ERROR',
-          payload.message ?? `Falha no upload (HTTP ${xhr.status}).`,
-        ),
-      );
-    };
-
-    xhr.onerror = () => reject(new ApiClientError(0, 'NETWORK_ERROR', 'Erro de rede durante o upload.'));
-
-    const form = new FormData();
-    form.append('file', file, file.name);
-    xhr.send(form);
-  });
+    }
+    throw err;
+  }
 }
 
 export const filesApi = {

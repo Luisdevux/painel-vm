@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { K8sPod } from '@vmcontrol/shared';
+import { useSudo } from '@/app/providers/SudoProvider';
 import { Badge } from '@/components/ui/badge';
 import {
   Dialog,
@@ -18,18 +19,29 @@ interface PodExecDialogProps {
 }
 
 export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
-  const [container, setContainer] = useState('');
+  const { requestSudo } = useSudo();
+  const [selectedContainer, setSelectedContainer] = useState('');
   const [shell, setShell] = useState<'sh' | 'bash' | 'ash'>('sh');
   const [status, setStatus] = useState<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
+  const [reconnectKey, setReconnectKey] = useState(0);
   const elRef = useRef<HTMLDivElement | null>(null);
 
+  // Calcula container válido de forma síncrona evitando conexão duplicada / container de outro pod
+  const effectiveContainer = pod
+    ? pod.containers.some((c) => c.name === selectedContainer)
+      ? selectedContainer
+      : (pod.containers[0]?.name ?? '')
+    : '';
+
   useEffect(() => {
-    if (pod) setContainer(pod.containers[0]?.name ?? '');
-  }, [pod]);
+    setShell('sh');
+  }, [pod?.namespace, pod?.name]);
 
   useEffect(() => {
     if (!pod || !elRef.current) return;
 
+    let active = true;
+    const el = elRef.current;
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: '"JetBrains Mono", ui-monospace, monospace',
@@ -38,27 +50,60 @@ export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.open(elRef.current);
+    term.open(el);
     fit.fit();
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const q = new URLSearchParams({ ns: pod.namespace, pod: pod.name, shell });
-    if (container) q.set('container', container);
+    const q = new URLSearchParams({
+      ns: pod.namespace,
+      pod: pod.name,
+      shell,
+      cols: String(term.cols),
+      rows: String(term.rows),
+    });
+    if (effectiveContainer) q.set('container', effectiveContainer);
 
     setStatus('connecting');
     const ws = new WebSocket(`${proto}//${window.location.host}/api/k8s/exec?${q.toString()}`);
 
-    ws.onopen = () => setStatus('connected');
-    ws.onmessage = (e) => {
+    const sendResize = () => {
+      if (!active) return;
       try {
-        const msg = JSON.parse(String(e.data)) as { type?: string; data?: string; message?: string };
+        fit.fit();
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+      } catch {
+        // noop
+      }
+    };
+
+    ws.onopen = () => {
+      if (active) setStatus('connected');
+    };
+    ws.onmessage = (e) => {
+      if (!active) return;
+      try {
+        const msg = JSON.parse(String(e.data)) as {
+          type?: string;
+          code?: string;
+          data?: string;
+          message?: string;
+        };
         if (msg.type === 'output' && typeof msg.data === 'string') {
           term.write(msg.data);
         } else if (msg.type === 'ready') {
+          sendResize();
+          term.focus();
           term.writeln(`\x1b[90m[exec conectado: ${pod.namespace}/${pod.name} (${shell})]\x1b[0m`);
         } else if (msg.type === 'error') {
           setStatus('error');
           term.writeln(`\r\n\x1b[31m[erro] ${msg.message ?? 'Falha no exec'}\x1b[0m`);
+          if (msg.code === 'SUDO_REQUIRED') {
+            void requestSudo().then((unlocked) => {
+              if (active && unlocked) setReconnectKey((k) => k + 1);
+            });
+          }
         } else if (msg.type === 'exit') {
           setStatus('closed');
           term.writeln('\r\n\x1b[33m[sessão encerrada]\x1b[0m');
@@ -67,28 +112,33 @@ export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
         term.write(String(e.data));
       }
     };
-    ws.onerror = () => setStatus('error');
-    ws.onclose = () => setStatus((p) => (p === 'error' ? 'error' : 'closed'));
+    ws.onerror = () => {
+      if (active) setStatus('error');
+    };
+    ws.onclose = () => {
+      if (active) setStatus((p) => (p === 'error' ? 'error' : 'closed'));
+    };
 
     const disp = term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }));
-    });
-    const ro = new ResizeObserver(() => {
-      try {
-        fit.fit();
-      } catch {
-        // noop
+      if (active && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'input', data }));
       }
     });
-    ro.observe(elRef.current);
+    const ro = new ResizeObserver(() => sendResize());
+    ro.observe(el);
 
     return () => {
+      active = false;
       ro.disconnect();
       disp.dispose();
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       ws.close();
       term.dispose();
     };
-  }, [pod, container, shell]);
+  }, [pod, effectiveContainer, shell, reconnectKey, requestSudo]);
 
   return (
     <Dialog open={Boolean(pod)} onOpenChange={(o) => !o && onClose()}>
@@ -110,8 +160,8 @@ export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
         <div className="flex items-center gap-2">
           {pod && pod.containers.length > 1 && (
             <select
-              value={container}
-              onChange={(e) => setContainer(e.target.value)}
+              value={effectiveContainer}
+              onChange={(e) => setSelectedContainer(e.target.value)}
               className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
             >
               {pod.containers.map((c) => (

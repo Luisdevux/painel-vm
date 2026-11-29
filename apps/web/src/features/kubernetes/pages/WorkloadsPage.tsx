@@ -92,8 +92,10 @@ export function WorkloadsPage() {
   });
 
   const invalidateAll = () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.k8s.overview });
     void qc.invalidateQueries({ queryKey: queryKeys.k8s.workloads(selectedNs) });
     void qc.invalidateQueries({ queryKey: queryKeys.k8s.pods(selectedNs) });
+    void qc.invalidateQueries({ queryKey: ['k8s', 'revisions'] });
   };
 
   const scaleMutation = useMutation({
@@ -116,13 +118,13 @@ export function WorkloadsPage() {
   });
 
   const imageMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: { workload: K8sWorkload; containerName: string; image: string }) =>
       k8sApi.updateWorkloadImage(
-        imageTarget!.workload.kind,
-        imageTarget!.workload.namespace,
-        imageTarget!.workload.name,
-        imageTarget!.containerName,
-        imageTarget!.image,
+        vars.workload.kind,
+        vars.workload.namespace,
+        vars.workload.name,
+        vars.containerName,
+        vars.image.trim(),
       ),
     onSuccess: () => {
       toast.success('Imagem atualizada com sucesso.');
@@ -381,6 +383,7 @@ export function WorkloadsPage() {
                                 variant="ghost"
                                 className="h-7 px-2 text-rose-500"
                                 title="Excluir/Reiniciar Pod (PIN)"
+                                disabled={deletePodMutation.isPending}
                                 onClick={() => {
                                   if (window.confirm(`Excluir pod ${p.namespace}/${p.name}?`)) {
                                     deletePodMutation.mutate(p);
@@ -416,6 +419,30 @@ export function WorkloadsPage() {
             </DialogTitle>
             <DialogDescription>Container: {imageTarget?.containerName} (exige PIN)</DialogDescription>
           </DialogHeader>
+          {imageTarget && imageTarget.workload.containers.length > 1 && (
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground">Selecionar Container</label>
+              <select
+                value={imageTarget.containerName}
+                onChange={(e) => {
+                  const nextName = e.target.value;
+                  const found = imageTarget.workload.containers.find((c) => c.name === nextName);
+                  setImageTarget((prev) =>
+                    prev
+                      ? { ...prev, containerName: nextName, image: found?.image ?? prev.image }
+                      : null,
+                  );
+                }}
+                className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs"
+              >
+                {imageTarget.workload.containers.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <Input
             value={imageTarget?.image ?? ''}
             onChange={(e) =>
@@ -428,7 +455,13 @@ export function WorkloadsPage() {
             <Button variant="outline" onClick={() => setImageTarget(null)}>
               Cancelar
             </Button>
-            <Button disabled={imageMutation.isPending} onClick={() => imageMutation.mutate()}>
+            <Button
+              disabled={imageMutation.isPending || !imageTarget?.image.trim()}
+              onClick={() => {
+                if (!imageTarget || !imageTarget.image.trim()) return;
+                imageMutation.mutate(imageTarget);
+              }}
+            >
               Aplicar Nova Imagem
             </Button>
           </DialogFooter>

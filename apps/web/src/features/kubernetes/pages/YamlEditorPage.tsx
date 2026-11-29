@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { yaml as yamlLang } from '@codemirror/lang-yaml';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import CodeMirror from '@uiw/react-codemirror';
 import {
   CheckCircle2,
@@ -124,9 +124,13 @@ data:
   },
 } as const;
 
+const YAML_EDITOR_EXTENSIONS = [yamlLang()];
+
 export function YamlEditorPage() {
+  const qc = useQueryClient();
   const { theme } = useTheme();
   const [searchParams, setSearchParams] = useSearchParams();
+  const lastLoadedQueryKeyRef = useRef<string | null>(null);
 
   const initialKind = RESOURCE_KINDS.includes(searchParams.get('kind') as K8sYamlQuery['kind'])
     ? (searchParams.get('kind') as K8sYamlQuery['kind'])
@@ -227,6 +231,8 @@ export function YamlEditorPage() {
         toast.success(`Dry-Run aprovado: ${res.applied.length} documento(s) válido(s).`);
       } else {
         toast.success(`Apply concluído: ${res.applied.length} recurso(s) aplicado(s) no cluster.`);
+        void qc.invalidateQueries({ queryKey: ['k8s'] });
+        void qc.invalidateQueries({ queryKey: queryKeys.apps.projects });
       }
     },
     onError: (err) => {
@@ -236,19 +242,23 @@ export function YamlEditorPage() {
     },
   });
 
-  // Auto-load when navigating directly via ?kind=&namespace=&name=
+  // Auto-load when navigating directly via ?kind=&namespace=&name= (deduplicado contra StrictMode)
+  const qKindParam = searchParams.get('kind') as K8sYamlQuery['kind'] | null;
+  const qNsParam = searchParams.get('namespace');
+  const qNameParam = searchParams.get('name');
+
   useEffect(() => {
-    const qKind = searchParams.get('kind') as K8sYamlQuery['kind'] | null;
-    const qNs = searchParams.get('namespace');
-    const qName = searchParams.get('name');
-    if (qKind && RESOURCE_KINDS.includes(qKind) && qNs && qName) {
-      setKind(qKind);
-      setNamespace(qNs);
-      setResourceName(qName);
-      loadMutation.mutate({ kind: qKind, namespace: qNs, name: qName });
+    if (qKindParam && RESOURCE_KINDS.includes(qKindParam) && qNsParam && qNameParam) {
+      const tupleKey = `${qKindParam}:${qNsParam}:${qNameParam}`;
+      if (lastLoadedQueryKeyRef.current === tupleKey) return;
+      lastLoadedQueryKeyRef.current = tupleKey;
+      setKind(qKindParam);
+      setNamespace(qNsParam);
+      setResourceName(qNameParam);
+      loadMutation.mutate({ kind: qKindParam, namespace: qNsParam, name: qNameParam });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [qKindParam, qNsParam, qNameParam]);
 
   const namespaces = overviewQuery.data?.namespaces ?? [];
 
@@ -418,7 +428,7 @@ export function YamlEditorPage() {
             value={yamlText}
             height="480px"
             theme={theme === 'dark' ? oneDark : 'light'}
-            extensions={[yamlLang()]}
+            extensions={YAML_EDITOR_EXTENSIONS}
             onChange={(value) => setYamlText(value)}
             basicSetup={{
               lineNumbers: true,

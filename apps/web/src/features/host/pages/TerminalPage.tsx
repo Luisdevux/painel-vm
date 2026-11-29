@@ -56,18 +56,18 @@ export function TerminalPage() {
   };
 
   const closeTab = (id: string) => {
-    setTabs((prev) => {
-      const remaining = prev.filter((t) => t.id !== id);
-      if (remaining.length === 0) {
-        const fresh: TermTab = { id: `tab-${nextIdxRef.current++}`, label: 'ubuntu', asRoot: false };
-        setActiveId(fresh.id);
-        return [fresh];
-      }
-      if (activeId === id) {
-        setActiveId(remaining[remaining.length - 1]!.id);
-      }
-      return remaining;
-    });
+    const remaining = tabs.filter((t) => t.id !== id);
+    if (remaining.length === 0) {
+      const idx = nextIdxRef.current++;
+      const fresh: TermTab = { id: `tab-${idx}`, label: `ubuntu #${idx}`, asRoot: false };
+      setTabs([fresh]);
+      setActiveId(fresh.id);
+      return;
+    }
+    setTabs(remaining);
+    if (activeId === id) {
+      setActiveId(remaining[remaining.length - 1]!.id);
+    }
   };
 
   const sendToActive = (command: string) => {

@@ -62,6 +62,7 @@ export function DockerResourcesPage() {
 
   const refreshAll = () => {
     void qc.invalidateQueries({ queryKey: queryKeys.docker.overview });
+    void qc.invalidateQueries({ queryKey: queryKeys.docker.containers });
     void qc.invalidateQueries({ queryKey: queryKeys.docker.images });
     void qc.invalidateQueries({ queryKey: queryKeys.docker.volumes });
     void qc.invalidateQueries({ queryKey: queryKeys.docker.networks });
@@ -208,7 +209,11 @@ export function DockerResourcesPage() {
                 type="button"
                 variant="outline"
                 disabled={pruneMutation.isPending}
-                onClick={() => pruneMutation.mutate('images')}
+                onClick={() => {
+                  if (window.confirm('Remover todas as imagens Docker não utilizadas (dangling)?')) {
+                    pruneMutation.mutate('images');
+                  }
+                }}
               >
                 <Sparkles className="h-3.5 w-3.5" /> Prune Dangling
               </Button>
@@ -216,53 +221,64 @@ export function DockerResourcesPage() {
 
             <Card>
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Repositório / Tags</th>
-                        <th className="px-4 py-2.5">ID</th>
-                        <th className="px-4 py-2.5">Tamanho</th>
-                        <th className="px-4 py-2.5">Criada em</th>
-                        <th className="px-4 py-2.5 text-right">Ação</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono tabular-nums">
-                      {(imagesQuery.data ?? []).map((img) => (
-                        <tr key={img.id} className="hover:bg-muted/30">
-                          <td className="px-4 py-2.5">
-                            <div className="flex flex-wrap gap-1">
-                              {img.repoTags.map((t) => (
-                                <Badge key={t} variant={img.dangling ? 'warning' : 'secondary'}>
-                                  {t}
-                                </Badge>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="px-4 py-2.5 text-muted-foreground">{img.shortId}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5">{formatBytes(img.sizeBytes)}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
-                            {formatDateTime(img.createdAt)}
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-rose-500"
-                              onClick={() => {
-                                if (window.confirm(`Remover imagem ${img.repoTags[0]}?`)) {
-                                  removeImageMutation.mutate(img.id);
-                                }
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </td>
+                {imagesQuery.isLoading ? (
+                  <div className="p-5">
+                    <Skeleton className="h-48 w-full" />
+                  </div>
+                ) : !(imagesQuery.data ?? []).length ? (
+                  <p className="py-12 text-center text-sm text-muted-foreground">
+                    Nenhuma imagem Docker encontrada.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Repositório / Tags</th>
+                          <th className="px-4 py-2.5">ID</th>
+                          <th className="px-4 py-2.5">Tamanho</th>
+                          <th className="px-4 py-2.5">Criada em</th>
+                          <th className="px-4 py-2.5 text-right">Ação</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y font-mono tabular-nums">
+                        {(imagesQuery.data ?? []).map((img) => (
+                          <tr key={img.id} className="hover:bg-muted/30">
+                            <td className="px-4 py-2.5">
+                              <div className="flex flex-wrap gap-1">
+                                {img.repoTags.map((t) => (
+                                  <Badge key={t} variant={img.dangling ? 'warning' : 'secondary'}>
+                                    {t}
+                                  </Badge>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 text-muted-foreground">{img.shortId}</td>
+                            <td className="whitespace-nowrap px-4 py-2.5">{formatBytes(img.sizeBytes)}</td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
+                              {formatDateTime(img.createdAt)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-rose-500"
+                                disabled={removeImageMutation.isPending}
+                                onClick={() => {
+                                  if (window.confirm(`Remover imagem ${img.repoTags[0] ?? img.shortId}?`)) {
+                                    removeImageMutation.mutate(img.id);
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -290,7 +306,15 @@ export function DockerResourcesPage() {
                 type="button"
                 variant="outline"
                 disabled={pruneMutation.isPending}
-                onClick={() => pruneMutation.mutate('volumes')}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      'ATENÇÃO: remover permanentemente todos os volumes Docker órfãos (não montados por containers)?',
+                    )
+                  ) {
+                    pruneMutation.mutate('volumes');
+                  }
+                }}
               >
                 <Sparkles className="h-3.5 w-3.5" /> Prune Órfãos
               </Button>
@@ -298,33 +322,44 @@ export function DockerResourcesPage() {
 
             <Card>
               <CardContent className="p-0">
-                <div className="divide-y font-mono text-xs">
-                  {(volumesQuery.data ?? []).map((v) => (
-                    <div key={v.name} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold">{v.name}</span>
-                          <Badge variant="outline" className="text-[10px]">
-                            {v.driver}
-                          </Badge>
+                {volumesQuery.isLoading ? (
+                  <div className="p-5">
+                    <Skeleton className="h-40 w-full" />
+                  </div>
+                ) : !(volumesQuery.data ?? []).length ? (
+                  <p className="py-12 text-center text-sm text-muted-foreground">
+                    Nenhum volume Docker encontrado.
+                  </p>
+                ) : (
+                  <div className="divide-y font-mono text-xs">
+                    {(volumesQuery.data ?? []).map((v) => (
+                      <div key={v.name} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold">{v.name}</span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {v.driver}
+                            </Badge>
+                          </div>
+                          <div className="truncate text-[11px] text-muted-foreground">{v.mountpoint}</div>
                         </div>
-                        <div className="truncate text-[11px] text-muted-foreground">{v.mountpoint}</div>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-500"
+                          disabled={removeVolMutation.isPending}
+                          onClick={() => {
+                            if (window.confirm(`Excluir volume "${v.name}" permanentemente?`)) {
+                              removeVolMutation.mutate(v.name);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
                       </div>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-7 w-7 text-rose-500"
-                        onClick={() => {
-                          if (window.confirm(`Excluir volume "${v.name}" permanentemente?`)) {
-                            removeVolMutation.mutate(v.name);
-                          }
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -365,43 +400,54 @@ export function DockerResourcesPage() {
 
             <Card>
               <CardContent className="p-0">
-                <div className="divide-y font-mono text-xs">
-                  {(networksQuery.data ?? []).map((n) => (
-                    <div key={n.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold">{n.name}</span>
-                          <Badge variant="outline" className="text-[10px]">
-                            {n.driver}
-                          </Badge>
-                          {n.isSystem && (
-                            <Badge variant="secondary" className="gap-1 text-[10px]">
-                              <Lock className="h-2.5 w-2.5" /> Sistema
+                {networksQuery.isLoading ? (
+                  <div className="p-5">
+                    <Skeleton className="h-40 w-full" />
+                  </div>
+                ) : !(networksQuery.data ?? []).length ? (
+                  <p className="py-12 text-center text-sm text-muted-foreground">
+                    Nenhuma rede Docker encontrada.
+                  </p>
+                ) : (
+                  <div className="divide-y font-mono text-xs">
+                    {(networksQuery.data ?? []).map((n) => (
+                      <div key={n.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold">{n.name}</span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {n.driver}
                             </Badge>
-                          )}
-                          {n.internal && <Badge variant="warning">Interna</Badge>}
+                            {n.isSystem && (
+                              <Badge variant="secondary" className="gap-1 text-[10px]">
+                                <Lock className="h-2.5 w-2.5" /> Sistema
+                              </Badge>
+                            )}
+                            {n.internal && <Badge variant="warning">Interna</Badge>}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            Subnet: {n.subnet ?? '—'} · GW: {n.gateway ?? '—'} · Containers: {n.containersCount}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-muted-foreground">
-                          Subnet: {n.subnet ?? '—'} · GW: {n.gateway ?? '—'} · Containers: {n.containersCount}
-                        </div>
+                        {!n.isSystem && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-rose-500"
+                            disabled={removeNetMutation.isPending}
+                            onClick={() => {
+                              if (window.confirm(`Remover rede Docker "${n.name}"?`)) {
+                                removeNetMutation.mutate(n.id);
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
-                      {!n.isSystem && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-rose-500"
-                          onClick={() => {
-                            if (window.confirm(`Remover rede Docker "${n.name}"?`)) {
-                              removeNetMutation.mutate(n.id);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

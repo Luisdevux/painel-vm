@@ -22,29 +22,37 @@ export function DockerLogsDialog({ container, onClose }: Props) {
   const [connected, setConnected] = useState(false);
   const [paused, setPaused] = useState(false);
   const [filter, setFilter] = useState('');
-  const pausedRef = useRef(false);
   const endRef = useRef<HTMLDivElement | null>(null);
-
-  pausedRef.current = paused;
 
   useEffect(() => {
     if (!container) return;
+    let active = true;
+    let partialLine = '';
     setLines([]);
     setPaused(false);
+    setFilter('');
+    setConnected(false);
 
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(
       `${proto}://${window.location.host}/api/docker/logs/stream?id=${encodeURIComponent(container.id)}&tail=200`,
     );
 
-    ws.onopen = () => setConnected(true);
+    ws.onopen = () => {
+      if (active) setConnected(true);
+    };
     ws.onmessage = (ev) => {
-      if (pausedRef.current) return;
+      if (!active) return;
       try {
         const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string };
         if (msg.type === 'log' && msg.data) {
-          const split = msg.data.split(/\r?\n/).filter((l) => l.length > 0);
-          setLines((prev) => [...prev.slice(-1000), ...split]);
+          const combined = partialLine + msg.data;
+          const parts = combined.split(/\r?\n/);
+          partialLine = parts.pop() ?? '';
+          const complete = parts.filter((l) => l.length > 0);
+          if (complete.length > 0) {
+            setLines((prev) => [...prev.slice(-1000), ...complete]);
+          }
         } else if (msg.type === 'error' && msg.message) {
           setLines((prev) => [...prev, `[erro] ${msg.message}`]);
         }
@@ -52,9 +60,24 @@ export function DockerLogsDialog({ container, onClose }: Props) {
         // noop
       }
     };
-    ws.onclose = () => setConnected(false);
+    ws.onclose = () => {
+      if (!active) return;
+      if (partialLine.length > 0) {
+        const tail = partialLine;
+        partialLine = '';
+        setLines((prev) => [...prev.slice(-1000), tail]);
+      }
+      setConnected(false);
+    };
 
-    return () => ws.close();
+    return () => {
+      active = false;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      ws.close();
+    };
   }, [container]);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Play, RefreshCw, RotateCw, Search, Server, Square } from 'lucide-react';
 import { toast } from 'sonner';
@@ -22,8 +22,18 @@ export function ServicesPage() {
   const [stateFilter, setStateFilter] = useState<'all' | 'active' | 'failed' | 'inactive'>('all');
 
   const [journalUnit, setJournalUnit] = useState('');
+  const [debouncedJournalUnit, setDebouncedJournalUnit] = useState('');
   const [journalPriority, setJournalPriority] = useState<'all' | 'err' | 'warning' | 'info'>('all');
-  const [journalLines, setJournalLines] = useState(150);
+  const [journalLines, setJournalLines] = useState(200);
+
+  useEffect(() => {
+    const trimmed = journalUnit.trim();
+    if (trimmed === debouncedJournalUnit) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedJournalUnit(trimmed);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [journalUnit, debouncedJournalUnit]);
 
   const { data: units = [], isLoading, refetch, isFetching } = useQuery({
     queryKey: queryKeys.host.services,
@@ -31,9 +41,13 @@ export function ServicesPage() {
   });
 
   const journalQuery = useQuery({
-    queryKey: queryKeys.host.journal(journalUnit, journalPriority, journalLines),
+    queryKey: queryKeys.host.journal(debouncedJournalUnit, journalPriority, journalLines),
     queryFn: () =>
-      hostApi.getJournal({ unit: journalUnit || undefined, priority: journalPriority, lines: journalLines }),
+      hostApi.getJournal({
+        unit: debouncedJournalUnit || undefined,
+        priority: journalPriority,
+        lines: journalLines,
+      }),
     enabled: activeTab === 'journal',
   });
 
@@ -60,6 +74,7 @@ export function ServicesPage() {
 
   const openLogsForUnit = (unitName: string) => {
     setJournalUnit(unitName);
+    setDebouncedJournalUnit(unitName.trim());
     setActiveTab('journal');
   };
 

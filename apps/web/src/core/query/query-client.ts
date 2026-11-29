@@ -57,7 +57,6 @@ export const queryKeys = {
     volumes: ['docker', 'volumes'] as const,
     networks: ['docker', 'networks'] as const,
     stacks: ['docker', 'stacks'] as const,
-    stackFiles: (name: string) => ['docker', 'stack-files', name] as const,
   },
   files: {
     list: (path: string, rootMode: boolean) => ['files', 'list', path, rootMode] as const,

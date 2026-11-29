@@ -25,7 +25,6 @@ export interface NavItem {
   label: string;
   path: string;
   icon: LucideIcon;
-  phase?: number;
   keywords?: string[];
 }
 
@@ -192,5 +191,3 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
 ];
-
-export const ALL_NAV_ITEMS: NavItem[] = NAV_SECTIONS.flatMap((s) => s.items);

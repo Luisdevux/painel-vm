@@ -184,18 +184,23 @@ export function ConfigsNetworkPage() {
   };
 
   const updateCmMutation = useMutation({
-    mutationFn: () =>
-      k8sApi.updateConfigMap(editingCm!.namespace, editingCm!.name, {
-        data: entriesToRecord(cmEntries),
-        rolloutWorkloads: cmRollout,
+    mutationFn: (vars: {
+      namespace: string;
+      name: string;
+      data: Record<string, string>;
+      rolloutWorkloads: boolean;
+    }) =>
+      k8sApi.updateConfigMap(vars.namespace, vars.name, {
+        data: vars.data,
+        rolloutWorkloads: vars.rolloutWorkloads,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       const restarted = res.restartedWorkloads.length
         ? ` Rollout disparado em: ${res.restartedWorkloads.join(', ')}.`
         : '';
-      toast.success(`ConfigMap ${editingCm?.name} salvo.${restarted}`);
+      toast.success(`ConfigMap ${vars.name} salvo.${restarted}`);
       setEditingCm(null);
-      void qc.invalidateQueries({ queryKey: queryKeys.k8s.configMaps(activeSingleNs) });
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.configMaps(vars.namespace) });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar ConfigMap.'),
   });
@@ -213,18 +218,23 @@ export function ConfigsNetworkPage() {
   });
 
   const updateSecretMutation = useMutation({
-    mutationFn: () =>
-      k8sApi.updateSecret(revealedSecret!.namespace, revealedSecret!.name, {
-        data: entriesToRecord(secretEntries),
-        rolloutWorkloads: secretRollout,
+    mutationFn: (vars: {
+      namespace: string;
+      name: string;
+      data: Record<string, string>;
+      rolloutWorkloads: boolean;
+    }) =>
+      k8sApi.updateSecret(vars.namespace, vars.name, {
+        data: vars.data,
+        rolloutWorkloads: vars.rolloutWorkloads,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       const restarted = res.restartedWorkloads.length
         ? ` Rollout disparado em: ${res.restartedWorkloads.join(', ')}.`
         : '';
-      toast.success(`Secret ${revealedSecret?.name} atualizado.${restarted}`);
+      toast.success(`Secret ${vars.name} atualizado.${restarted}`);
       closeSecretDialog();
-      void qc.invalidateQueries({ queryKey: queryKeys.k8s.secrets(activeSingleNs) });
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.secrets(vars.namespace) });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao atualizar Secret.'),
   });
@@ -247,7 +257,8 @@ export function ConfigsNetworkPage() {
       setIngPath('/');
       setIngServiceName('');
       setIngServicePort('80');
-      void qc.invalidateQueries({ queryKey: queryKeys.k8s.ingresses(selectedNs) });
+      void qc.invalidateQueries({ queryKey: ['k8s', 'ingresses'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.overview });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar Ingress.'),
   });
@@ -256,7 +267,8 @@ export function ConfigsNetworkPage() {
     mutationFn: ({ ns, name }: { ns: string; name: string }) => k8sApi.deleteIngress(ns, name),
     onSuccess: (_, { ns, name }) => {
       toast.success(`Ingress ${ns}/${name} removido.`);
-      void qc.invalidateQueries({ queryKey: queryKeys.k8s.ingresses(selectedNs) });
+      void qc.invalidateQueries({ queryKey: ['k8s', 'ingresses'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.overview });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover Ingress.'),
   });
@@ -525,22 +537,32 @@ export function ConfigsNetworkPage() {
                           </td>
                           <td className="px-4 py-3 align-top">
                             <div className="space-y-1">
-                              {ing.paths.map((p, idx) => (
-                                <div key={`${p.host}-${p.path}-${idx}`} className="flex flex-wrap items-center gap-2">
-                                  <a
-                                    href={`https://${p.host}${p.path}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-primary underline-offset-4 hover:underline"
-                                  >
-                                    https://{p.host}
-                                    {p.path}
-                                  </a>
-                                  <span className="text-muted-foreground">
-                                    → {p.serviceName}:{p.servicePort}
-                                  </span>
-                                </div>
-                              ))}
+                              {ing.paths.map((p, idx) => {
+                                const isWildcard = !p.host || p.host.includes('*');
+                                return (
+                                  <div key={`${p.host}-${p.path}-${idx}`} className="flex flex-wrap items-center gap-2">
+                                    {isWildcard ? (
+                                      <Badge variant="outline" className="font-mono text-[11px]">
+                                        {p.host || '*'}
+                                        {p.path}
+                                      </Badge>
+                                    ) : (
+                                      <a
+                                        href={`https://${p.host}${p.path}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-primary underline-offset-4 hover:underline"
+                                      >
+                                        https://{p.host}
+                                        {p.path}
+                                      </a>
+                                    )}
+                                    <span className="text-muted-foreground">
+                                      → {p.serviceName}:{p.servicePort}
+                                    </span>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right align-top">
@@ -751,7 +773,18 @@ export function ConfigsNetworkPage() {
             <Button variant="outline" onClick={() => setEditingCm(null)}>
               Cancelar
             </Button>
-            <Button disabled={updateCmMutation.isPending} onClick={() => updateCmMutation.mutate()}>
+            <Button
+              disabled={updateCmMutation.isPending || !editingCm}
+              onClick={() => {
+                if (!editingCm) return;
+                updateCmMutation.mutate({
+                  namespace: editingCm.namespace,
+                  name: editingCm.name,
+                  data: entriesToRecord(cmEntries),
+                  rolloutWorkloads: cmRollout,
+                });
+              }}
+            >
               Salvar ConfigMap (PIN)
             </Button>
           </DialogFooter>
@@ -883,7 +916,18 @@ export function ConfigsNetworkPage() {
             <Button variant="outline" onClick={closeSecretDialog}>
               Fechar
             </Button>
-            <Button disabled={updateSecretMutation.isPending} onClick={() => updateSecretMutation.mutate()}>
+            <Button
+              disabled={updateSecretMutation.isPending || !revealedSecret}
+              onClick={() => {
+                if (!revealedSecret) return;
+                updateSecretMutation.mutate({
+                  namespace: revealedSecret.namespace,
+                  name: revealedSecret.name,
+                  data: entriesToRecord(secretEntries),
+                  rolloutWorkloads: secretRollout,
+                });
+              }}
+            >
               Salvar Secret (PIN)
             </Button>
           </DialogFooter>

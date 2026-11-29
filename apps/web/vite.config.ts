@@ -35,7 +35,6 @@ export default defineConfig({
           'vendor-terminal': ['@xterm/xterm', '@xterm/addon-fit'],
           'vendor-radix': [
             '@radix-ui/react-dialog',
-            '@radix-ui/react-dropdown-menu',
             '@radix-ui/react-separator',
             '@radix-ui/react-slot',
             '@radix-ui/react-switch',

@@ -27,6 +27,8 @@ import { queryKeys } from '@/core/query/query-client';
 import { dockerApi } from '../api/docker.api';
 import { DockerUnavailableCard } from '../components/DockerUnavailableCard';
 
+const YAML_EXTENSIONS = [yamlLang()];
+
 const STARTER_COMPOSE = `services:
   app:
     image: nginx:alpine
@@ -75,6 +77,7 @@ export function DockerStacksPage() {
       }),
     onSuccess: (res) => {
       toast.success(`Stack "${res.name}" salva em disco (${res.composeFile}).`);
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.overview });
       void qc.invalidateQueries({ queryKey: queryKeys.docker.stacks });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar stack.'),
@@ -86,8 +89,12 @@ export function DockerStacksPage() {
     onSuccess: (res, { name, action }) => {
       setLastOutput(res.output);
       toast.success(`docker compose ${action} concluído em "${name}".`);
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.overview });
       void qc.invalidateQueries({ queryKey: queryKeys.docker.stacks });
       void qc.invalidateQueries({ queryKey: queryKeys.docker.containers });
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.images });
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.volumes });
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.networks });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no Docker Compose.'),
   });
@@ -98,7 +105,7 @@ export function DockerStacksPage() {
     <div className="space-y-4">
       <PageHeader
         title="Docker Compose Stacks"
-        description="Descubra, crie e opere stacks docker-compose.yml + .env com validação YAML JSON_SCHEMA e execução sem shell."
+        description="Descubra, crie e opere stacks docker-compose.yml + .env com validação YAML segura (CORE_SCHEMA) e execução sem shell."
         actions={
           <div className="flex items-center gap-2">
             <Button
@@ -240,7 +247,7 @@ export function DockerStacksPage() {
               </div>
               <Button
                 size="sm"
-                disabled={!stackName.trim() || saveMutation.isPending}
+                disabled={!stackName.trim() || composeYaml.trim().length < 10 || saveMutation.isPending}
                 onClick={() => saveMutation.mutate()}
               >
                 <Save className="h-3.5 w-3.5" /> Salvar Stack (PIN)
@@ -253,7 +260,7 @@ export function DockerStacksPage() {
                 value={composeYaml}
                 height="320px"
                 theme={theme === 'dark' ? oneDark : 'light'}
-                extensions={[yamlLang()]}
+                extensions={YAML_EXTENSIONS}
                 onChange={setComposeYaml}
                 className="text-xs"
               />

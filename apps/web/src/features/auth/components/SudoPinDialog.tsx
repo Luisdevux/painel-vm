@@ -16,8 +16,16 @@ import { useSetupPinMutation, useUnlockSudoMutation } from '../hooks/use-session
 
 interface SudoPinDialogProps {
   open: boolean;
-  pinConfigured: boolean;
+  pinConfigured: boolean | undefined;
   onResolved: (unlocked: boolean) => void;
+}
+
+function formatTtlDuration(ttlSeconds: number): string {
+  if (ttlSeconds >= 60) {
+    const mins = Math.round(ttlSeconds / 60);
+    return mins === 1 ? '1 minuto' : `${mins} minutos`;
+  }
+  return `${ttlSeconds}s`;
 }
 
 export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialogProps) {
@@ -28,6 +36,8 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
   const setupMutation = useSetupPinMutation();
   const unlockMutation = useUnlockSudoMutation();
   const isSubmitting = setupMutation.isPending || unlockMutation.isPending;
+  const sessionLoading = pinConfigured === undefined;
+  const isConfigured = pinConfigured === true;
 
   const reset = () => {
     setPin('');
@@ -37,6 +47,7 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
 
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) {
+      if (isSubmitting) return;
       reset();
       onResolved(false);
     }
@@ -44,10 +55,11 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (sessionLoading || isSubmitting) return;
     setError(null);
 
     try {
-      if (!pinConfigured) {
+      if (!isConfigured) {
         if (pin.length < 6) {
           setError('O PIN deve ter no mínimo 6 caracteres.');
           return;
@@ -57,11 +69,11 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
           return;
         }
         await setupMutation.mutateAsync({ pin });
-        await unlockMutation.mutateAsync({ pin });
-        toast.success('PIN configurado e modo elevado ativado!');
+        const status = await unlockMutation.mutateAsync({ pin });
+        toast.success(`PIN configurado e modo elevado ativado por ${formatTtlDuration(status.ttlSeconds)}!`);
       } else {
-        await unlockMutation.mutateAsync({ pin });
-        toast.success('Modo elevado ativado por 5 minutos.');
+        const status = await unlockMutation.mutateAsync({ pin });
+        toast.success(`Modo elevado ativado por ${formatTtlDuration(status.ttlSeconds)}.`);
       }
       reset();
       onResolved(true);
@@ -79,27 +91,34 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
       <DialogContent>
         <DialogHeader>
           <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-500">
-            {pinConfigured ? <ShieldAlert className="h-5 w-5" /> : <KeyRound className="h-5 w-5" />}
+            {isConfigured ? <ShieldAlert className="h-5 w-5" /> : <KeyRound className="h-5 w-5" />}
           </div>
           <DialogTitle>
-            {pinConfigured ? 'Desbloquear Modo Elevado (PIN)' : 'Configurar PIN de Segurança'}
+            {sessionLoading
+              ? 'Verificando sessão...'
+              : isConfigured
+                ? 'Desbloquear Modo Elevado (PIN)'
+                : 'Configurar PIN de Segurança'}
           </DialogTitle>
           <DialogDescription>
-            {pinConfigured
-              ? 'Operações críticas (terminal root, firewall, modo Raiz /, reboot e exclusões) exigem seu PIN.'
-              : 'Defina um PIN pessoal (mínimo 6 caracteres) para proteger ações administrativas sensíveis.'}
+            {sessionLoading
+              ? 'Aguarde um instante enquanto verificamos o status do seu PIN.'
+              : isConfigured
+                ? 'Operações críticas (terminal root, firewall, modo Raiz /, reboot e exclusões) exigem seu PIN.'
+                : 'Defina um PIN pessoal (mínimo 6 caracteres) para proteger ações administrativas sensíveis.'}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-muted-foreground" htmlFor="sudo-pin-input">
-              {pinConfigured ? 'PIN de Segurança' : 'Novo PIN'}
+              {isConfigured ? 'PIN de Segurança' : 'Novo PIN'}
             </label>
             <Input
               id="sudo-pin-input"
               type="password"
               autoFocus
+              disabled={sessionLoading || isSubmitting}
               autoComplete="current-password"
               placeholder="••••••"
               value={pin}
@@ -108,7 +127,7 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
             />
           </div>
 
-          {!pinConfigured && (
+          {!sessionLoading && !isConfigured && (
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-muted-foreground" htmlFor="sudo-pin-confirm">
                 Confirmar PIN
@@ -116,6 +135,7 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
               <Input
                 id="sudo-pin-confirm"
                 type="password"
+                disabled={isSubmitting}
                 autoComplete="new-password"
                 placeholder="••••••"
                 value={confirmPin}
@@ -128,13 +148,13 @@ export function SudoPinDialog({ open, pinConfigured, onResolved }: SudoPinDialog
           {error && <p className="text-xs font-medium text-destructive">{error}</p>}
 
           <DialogFooter className="pt-2">
-            <Button type="button" variant="outline" onClick={() => handleClose(false)}>
+            <Button type="button" variant="outline" disabled={isSubmitting} onClick={() => handleClose(false)}>
               Cancelar
             </Button>
-            <Button type="submit" disabled={isSubmitting || !pin}>
+            <Button type="submit" disabled={sessionLoading || isSubmitting || !pin}>
               {isSubmitting
                 ? 'Validando...'
-                : pinConfigured
+                : isConfigured
                   ? 'Ativar Modo Elevado'
                   : 'Salvar PIN e Ativar'}
             </Button>

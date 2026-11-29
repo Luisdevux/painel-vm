@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
+import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { Skeleton } from '@/components/ui/skeleton';
 import { OverviewPage } from '@/features/overview/pages/OverviewPage';
 
@@ -88,32 +89,34 @@ export function AppRouter() {
   return (
     <BrowserRouter>
       <AppShell>
-        <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path="/" element={<OverviewPage />} />
-            <Route path="/monitoring" element={<MonitoringPage />} />
-            <Route path="/host/terminal" element={<TerminalPage />} />
-            <Route path="/host/processes" element={<ProcessesPage />} />
-            <Route path="/host/services" element={<ServicesPage />} />
-            <Route path="/host/cron" element={<CronPage />} />
-            <Route path="/host/packages" element={<PackagesPowerPage />} />
-            <Route path="/host/network" element={<NetworkSecurityPage />} />
-            <Route path="/k8s/cluster" element={<ClusterPage />} />
-            <Route path="/k8s/workloads" element={<WorkloadsPage />} />
-            <Route path="/k8s/configs" element={<ConfigsNetworkPage />} />
-            <Route path="/k8s/storage" element={<StorageImagesPage />} />
-            <Route path="/k8s/yaml" element={<YamlEditorPage />} />
-            <Route path="/docker/containers" element={<DockerContainersPage />} />
-            <Route path="/docker/stacks" element={<DockerStacksPage />} />
-            <Route path="/docker/resources" element={<DockerResourcesPage />} />
-            <Route path="/files" element={<FilesPage />} />
-            <Route path="/minecraft" element={<MinecraftHubPage />} />
-            <Route path="/projects" element={<ProjectsHubPage />} />
-            <Route path="/audit" element={<AuditPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={<OverviewPage />} />
+              <Route path="/monitoring" element={<MonitoringPage />} />
+              <Route path="/host/terminal" element={<TerminalPage />} />
+              <Route path="/host/processes" element={<ProcessesPage />} />
+              <Route path="/host/services" element={<ServicesPage />} />
+              <Route path="/host/cron" element={<CronPage />} />
+              <Route path="/host/packages" element={<PackagesPowerPage />} />
+              <Route path="/host/network" element={<NetworkSecurityPage />} />
+              <Route path="/k8s/cluster" element={<ClusterPage />} />
+              <Route path="/k8s/workloads" element={<WorkloadsPage />} />
+              <Route path="/k8s/configs" element={<ConfigsNetworkPage />} />
+              <Route path="/k8s/storage" element={<StorageImagesPage />} />
+              <Route path="/k8s/yaml" element={<YamlEditorPage />} />
+              <Route path="/docker/containers" element={<DockerContainersPage />} />
+              <Route path="/docker/stacks" element={<DockerStacksPage />} />
+              <Route path="/docker/resources" element={<DockerResourcesPage />} />
+              <Route path="/files" element={<FilesPage />} />
+              <Route path="/minecraft" element={<MinecraftHubPage />} />
+              <Route path="/projects" element={<ProjectsHubPage />} />
+              <Route path="/audit" element={<AuditPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
+        </ErrorBoundary>
       </AppShell>
     </BrowserRouter>
   );

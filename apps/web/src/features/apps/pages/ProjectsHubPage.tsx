@@ -195,13 +195,23 @@ export function ProjectsHubPage() {
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     {project.ingresses.flatMap((ing) =>
-                      ing.hosts.map((host) => (
-                        <Button key={`${ing.name}-${host}`} size="sm" variant="outline" className="h-7 font-mono text-xs" asChild>
-                          <a href={`https://${host}`} target="_blank" rel="noopener noreferrer">
-                            <Globe className="h-3 w-3" /> {host} <ExternalLink className="h-3 w-3 opacity-60" />
-                          </a>
-                        </Button>
-                      )),
+                      ing.hosts.map((host) =>
+                        !host || host.includes('*') ? (
+                          <Badge
+                            key={`${ing.name}-${host}`}
+                            variant="outline"
+                            className="h-7 gap-1 font-mono text-xs"
+                          >
+                            <Globe className="h-3 w-3" /> {host || '*'}
+                          </Badge>
+                        ) : (
+                          <Button key={`${ing.name}-${host}`} size="sm" variant="outline" className="h-7 font-mono text-xs" asChild>
+                            <a href={`https://${host}`} target="_blank" rel="noopener noreferrer">
+                              <Globe className="h-3 w-3" /> {host} <ExternalLink className="h-3 w-3 opacity-60" />
+                            </a>
+                          </Button>
+                        ),
+                      ),
                     )}
                   </div>
                 </div>

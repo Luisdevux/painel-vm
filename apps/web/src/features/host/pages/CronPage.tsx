@@ -177,6 +177,7 @@ export function CronPage() {
                   <div className="flex items-center gap-2">
                     <Switch
                       checked={job.enabled}
+                      disabled={toggleMutation.isPending || deleteMutation.isPending}
                       onCheckedChange={(checked) =>
                         toggleMutation.mutate({ index: job.index, enabled: checked })
                       }
@@ -195,6 +196,7 @@ export function CronPage() {
                       size="icon"
                       variant="ghost"
                       className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      disabled={deleteMutation.isPending || toggleMutation.isPending}
                       onClick={() => {
                         if (window.confirm('Remover este cron job?')) {
                           deleteMutation.mutate(job.index);

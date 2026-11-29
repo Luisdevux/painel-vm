@@ -76,7 +76,11 @@ export function StorageImagesPage() {
   const pruneMutation = useMutation({
     mutationFn: () => monitoringApi.cleanupDisk({ target: 'images' }),
     onSuccess: (res) => {
-      toast.success(`Prune concluído: ${res.imagesRemoved} imagem(ns) removida(s).`);
+      if (res.ok) {
+        toast.success(`Prune concluído: ${res.imagesRemoved} imagem(ns) removida(s).`);
+      } else {
+        toast.warning(res.messages.join(' · ') || 'Prune concluído com avisos.');
+      }
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.disk });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao executar prune.'),
@@ -281,7 +285,11 @@ export function StorageImagesPage() {
                   size="sm"
                   variant="outline"
                   disabled={pruneMutation.isPending}
-                  onClick={() => pruneMutation.mutate()}
+                  onClick={() => {
+                    if (window.confirm('Remover imagens containerd não utilizadas (dangling)?')) {
+                      pruneMutation.mutate();
+                    }
+                  }}
                 >
                   <Sparkles className="h-3.5 w-3.5" /> Prune (PIN)
                 </Button>
@@ -344,8 +352,10 @@ export function StorageImagesPage() {
                                 className="inline-flex items-center gap-1 hover:text-foreground"
                                 title="Copiar ID completo"
                                 onClick={() => {
-                                  void navigator.clipboard.writeText(img.id);
-                                  toast.success('Image ID copiado.');
+                                  void navigator.clipboard.writeText(img.id).then(
+                                    () => toast.success('Image ID copiado.'),
+                                    () => toast.error('Não foi possível copiar o Image ID.'),
+                                  );
                                 }}
                               >
                                 {shortId}

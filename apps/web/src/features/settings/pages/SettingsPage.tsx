@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { authApi } from '@/features/auth/api/auth.api';
@@ -84,6 +85,9 @@ export function SettingsPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.snippets.list });
       toast.success('Snippet removido.');
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover snippet.');
     },
   });
 
@@ -238,50 +242,58 @@ export function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <KeyRound className="h-4 w-4" />
-              {session?.pinConfigured ? 'Alterar PIN do Modo Elevado' : 'Configurar PIN Inicial'}
+              {session === undefined
+                ? 'PIN do Modo Elevado'
+                : session.pinConfigured
+                  ? 'Alterar PIN do Modo Elevado'
+                  : 'Configurar PIN Inicial'}
             </CardTitle>
             <CardDescription>
               Armazenado com hash scrypt no MongoDB Atlas e em cache local protegido (chmod 600).
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={(e) => void handlePinSubmit(e)} className="space-y-3">
-              {session?.pinConfigured && (
+            {session === undefined ? (
+              <Skeleton className="h-44 w-full" />
+            ) : (
+              <form onSubmit={(e) => void handlePinSubmit(e)} className="space-y-3">
+                {session.pinConfigured && (
+                  <div className="space-y-1">
+                    <label className="text-xs text-muted-foreground">PIN atual</label>
+                    <Input
+                      type="password"
+                      value={currentPin}
+                      onChange={(e) => setCurrentPin(e.target.value)}
+                      placeholder="••••••"
+                      className="font-mono"
+                    />
+                  </div>
+                )}
                 <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">PIN atual</label>
+                  <label className="text-xs text-muted-foreground">Novo PIN (mín. 6 caracteres)</label>
                   <Input
                     type="password"
-                    value={currentPin}
-                    onChange={(e) => setCurrentPin(e.target.value)}
+                    value={newPin}
+                    onChange={(e) => setNewPin(e.target.value)}
                     placeholder="••••••"
                     className="font-mono"
                   />
                 </div>
-              )}
-              <div className="space-y-1">
-                <label className="text-xs text-muted-foreground">Novo PIN (mín. 6 caracteres)</label>
-                <Input
-                  type="password"
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
-                  placeholder="••••••"
-                  className="font-mono"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs text-muted-foreground">Confirmar novo PIN</label>
-                <Input
-                  type="password"
-                  value={confirmPin}
-                  onChange={(e) => setConfirmPin(e.target.value)}
-                  placeholder="••••••"
-                  className="font-mono"
-                />
-              </div>
-              <Button type="submit" disabled={setupPin.isPending || changePin.isPending}>
-                {session?.pinConfigured ? 'Atualizar PIN' : 'Salvar PIN'}
-              </Button>
-            </form>
+                <div className="space-y-1">
+                  <label className="text-xs text-muted-foreground">Confirmar novo PIN</label>
+                  <Input
+                    type="password"
+                    value={confirmPin}
+                    onChange={(e) => setConfirmPin(e.target.value)}
+                    placeholder="••••••"
+                    className="font-mono"
+                  />
+                </div>
+                <Button type="submit" disabled={setupPin.isPending || changePin.isPending}>
+                  {session.pinConfigured ? 'Atualizar PIN' : 'Salvar PIN'}
+                </Button>
+              </form>
+            )}
           </CardContent>
         </Card>
 
@@ -349,6 +361,7 @@ export function SettingsPage() {
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                      disabled={deleteSnippet.isPending}
                       onClick={() => deleteSnippet.mutate(s.id)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />

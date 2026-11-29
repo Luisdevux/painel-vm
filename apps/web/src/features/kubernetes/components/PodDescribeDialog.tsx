@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
 import { k8sApi } from '../api/k8s.api';
@@ -19,7 +20,7 @@ interface PodDescribeDialogProps {
 }
 
 export function PodDescribeDialog({ pod, onClose }: PodDescribeDialogProps) {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: pod ? queryKeys.k8s.podDescribe(pod.namespace, pod.name) : ['k8s', 'pod-describe', 'none'],
     queryFn: () => k8sApi.describePod(pod!.namespace, pod!.name),
     enabled: Boolean(pod),
@@ -36,8 +37,14 @@ export function PodDescribeDialog({ pod, onClose }: PodDescribeDialogProps) {
         </DialogHeader>
 
         <div className="flex-1 space-y-4 overflow-y-auto pr-1 text-xs">
-          {isLoading || !data ? (
+          {isLoading ? (
             <Skeleton className="h-52 w-full" />
+          ) : isError || !data ? (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+              {error instanceof ApiClientError
+                ? error.message
+                : 'Não foi possível carregar os detalhes deste pod.'}
+            </div>
           ) : (
             <>
               <div className="grid gap-2 sm:grid-cols-3">
@@ -116,7 +123,7 @@ export function PodDescribeDialog({ pod, onClose }: PodDescribeDialogProps) {
                             {ev.lastTimestamp ? formatDateTime(ev.lastTimestamp) : '—'}
                           </span>
                         </div>
-                        <p className="mt-1 text-zinc-300">{ev.message}</p>
+                        <p className="mt-1 text-foreground">{ev.message}</p>
                       </div>
                     ))}
                   </div>

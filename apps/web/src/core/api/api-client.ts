@@ -22,14 +22,20 @@ export function registerSudoRequiredHandler(handler: SudoRequestHandler | null):
   onSudoRequired = handler;
 }
 
+export async function triggerSudoRequired(): Promise<boolean> {
+  if (!onSudoRequired) return false;
+  return onSudoRequired();
+}
+
 export interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   skipSudoRetry?: boolean;
 }
 
 async function executeFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers = new Headers(options.headers);
-  const hasJsonBody = options.body !== undefined && !(options.body instanceof FormData);
+  const { body, skipSudoRetry, headers: rawHeaders, ...fetchInit } = options;
+  const headers = new Headers(rawHeaders);
+  const hasJsonBody = body !== undefined && !(body instanceof FormData);
 
   if (hasJsonBody && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -38,14 +44,17 @@ async function executeFetch<T>(path: string, options: RequestOptions = {}): Prom
   let response: Response;
   try {
     response = await fetch(path, {
-      ...options,
+      ...fetchInit,
       headers,
       credentials: 'include',
       body: hasJsonBody
-        ? JSON.stringify(options.body)
-        : (options.body as BodyInit | null | undefined),
+        ? JSON.stringify(body)
+        : (body as BodyInit | null | undefined),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
     throw new ApiClientError(0, 'NETWORK_ERROR', 'Falha de conexão com a API do painel.');
   }
 
@@ -65,7 +74,7 @@ async function executeFetch<T>(path: string, options: RequestOptions = {}): Prom
   const message = parsed.message ?? `Erro HTTP ${response.status}`;
 
   // Se o servidor exigir modo elevado, abre automaticamente o modal de PIN e repete a requisição
-  if (response.status === 403 && code === 'SUDO_REQUIRED' && !options.skipSudoRetry && onSudoRequired) {
+  if (response.status === 403 && code === 'SUDO_REQUIRED' && !skipSudoRetry && onSudoRequired) {
     const unlocked = await onSudoRequired();
     if (unlocked) {
       return executeFetch<T>(path, { ...options, skipSudoRetry: true });

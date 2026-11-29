@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Network, Play, Plus, RefreshCw, Shield, TerminalSquare, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import type { NetworkOverviewResponse } from '@vmcontrol/shared';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,10 +37,13 @@ export function NetworkSecurityPage() {
 
   const addUfw = useMutation({
     mutationFn: hostApi.addUfwRule,
-    onSuccess: () => {
+    onSuccess: (ufw) => {
       setUfwPort('');
       setUfwComment('');
       toast.success('Regra UFW adicionada.');
+      qc.setQueryData<NetworkOverviewResponse>(queryKeys.host.network, (prev) =>
+        prev ? { ...prev, ufw } : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.host.network });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao adicionar regra UFW.'),
@@ -47,8 +51,11 @@ export function NetworkSecurityPage() {
 
   const delUfw = useMutation({
     mutationFn: hostApi.deleteUfwRule,
-    onSuccess: () => {
+    onSuccess: (ufw) => {
       toast.success('Regra UFW removida.');
+      qc.setQueryData<NetworkOverviewResponse>(queryKeys.host.network, (prev) =>
+        prev ? { ...prev, ufw } : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.host.network });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover regra UFW.'),
@@ -56,9 +63,12 @@ export function NetworkSecurityPage() {
 
   const addSsh = useMutation({
     mutationFn: hostApi.addSshKey,
-    onSuccess: () => {
+    onSuccess: (sshKeys) => {
       setSshKey('');
       toast.success('Chave SSH adicionada a authorized_keys.');
+      qc.setQueryData<NetworkOverviewResponse>(queryKeys.host.network, (prev) =>
+        prev ? { ...prev, sshKeys } : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.host.network });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao adicionar chave SSH.'),
@@ -66,8 +76,11 @@ export function NetworkSecurityPage() {
 
   const delSsh = useMutation({
     mutationFn: hostApi.removeSshKey,
-    onSuccess: () => {
+    onSuccess: (sshKeys) => {
       toast.success('Chave SSH removida.');
+      qc.setQueryData<NetworkOverviewResponse>(queryKeys.host.network, (prev) =>
+        prev ? { ...prev, sshKeys } : prev,
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.host.network });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover chave SSH.'),
@@ -164,7 +177,11 @@ export function NetworkSecurityPage() {
                               <td className="px-4 py-2 text-muted-foreground">{p.localAddress}</td>
                               <td className="px-4 py-2 font-semibold">{p.localPort}</td>
                               <td className="px-4 py-2 text-muted-foreground">
-                                {p.processName ? `${p.processName} (pid ${p.pid})` : '—'}
+                                {p.processName
+                                  ? p.pid !== null
+                                    ? `${p.processName} (pid ${p.pid})`
+                                    : p.processName
+                                  : '—'}
                               </td>
                             </tr>
                           ))}
@@ -266,6 +283,7 @@ export function NetworkSecurityPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                          disabled={delUfw.isPending || addUfw.isPending}
                           onClick={() => {
                             if (window.confirm(`Remover regra UFW #${r.number}?`)) {
                               delUfw.mutate(r.number);
@@ -322,6 +340,7 @@ export function NetworkSecurityPage() {
                         size="icon"
                         variant="ghost"
                         className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                        disabled={delSsh.isPending || addSsh.isPending}
                         onClick={() => {
                           if (window.confirm(`Remover chave SSH "${k.comment}"?`)) {
                             delSsh.mutate(k.index);

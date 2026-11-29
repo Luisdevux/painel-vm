@@ -54,7 +54,7 @@ export function OverviewPage() {
         description="Telemetria em tempo real, saúde do ecossistema e segurança do host Oracle ARM64."
         actions={
           <div className="flex items-center gap-2">
-            {!session?.pinConfigured && (
+            {session && !session.pinConfigured && (
               <Button size="sm" variant="default" onClick={() => void requestSudo()}>
                 <KeyRound className="h-3.5 w-3.5" />
                 Configurar PIN de Segurança

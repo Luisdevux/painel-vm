@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { RotateCw } from 'lucide-react';
+import { useSudo } from '@/app/providers/SudoProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -21,6 +22,7 @@ type ConnState = 'connecting' | 'connected' | 'closed' | 'error';
 
 export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProps>(
   function TerminalTabView({ asRoot, visible }, ref) {
+    const { requestSudo } = useSudo();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const termRef = useRef<Terminal | null>(null);
     const fitRef = useRef<FitAddon | null>(null);
@@ -43,6 +45,7 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
       const el = containerRef.current;
       if (!el) return;
 
+      let active = true;
       const term = new Terminal({
         cursorBlink: true,
         fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -71,17 +74,19 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (!active) return;
         setConnState('connected');
       };
 
       ws.onmessage = (event) => {
+        if (!active) return;
         try {
           const msg = JSON.parse(String(event.data)) as {
             type?: string;
             data?: string;
             shell?: string;
             asRoot?: boolean;
-            code?: number;
+            code?: number | string;
             message?: string;
           };
           if (msg.type === 'output' && typeof msg.data === 'string') {
@@ -93,6 +98,13 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
           } else if (msg.type === 'error') {
             setConnState('error');
             term.writeln(`\r\n\x1b[31m[erro] ${msg.message ?? 'Falha de conexão'}\x1b[0m`);
+            if (msg.code === 'SUDO_REQUIRED') {
+              void requestSudo().then((unlocked) => {
+                if (active && unlocked) {
+                  setReconnectKey((k) => k + 1);
+                }
+              });
+            }
           } else if (msg.type === 'exit') {
             setConnState('closed');
             term.writeln(`\r\n\x1b[33m[sessão encerrada · código ${msg.code ?? 0}]\x1b[0m`);
@@ -103,20 +115,23 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
       };
 
       ws.onerror = () => {
+        if (!active) return;
         setConnState('error');
       };
 
       ws.onclose = () => {
+        if (!active) return;
         setConnState((prev) => (prev === 'error' ? 'error' : 'closed'));
       };
 
       const dataDisp = term.onData((data) => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (active && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'input', data }));
         }
       });
 
       const resizeObserver = new ResizeObserver(() => {
+        if (!active) return;
         try {
           fitAddon.fit();
           if (ws.readyState === WebSocket.OPEN) {
@@ -129,15 +144,20 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
       resizeObserver.observe(el);
 
       return () => {
+        active = false;
         resizeObserver.disconnect();
         dataDisp.dispose();
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
         ws.close();
         term.dispose();
         termRef.current = null;
         fitRef.current = null;
         wsRef.current = null;
       };
-    }, [asRoot, reconnectKey]);
+    }, [asRoot, reconnectKey, requestSudo]);
 
     useEffect(() => {
       if (visible && fitRef.current) {

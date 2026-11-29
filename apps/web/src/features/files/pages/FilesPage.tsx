@@ -28,7 +28,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { FileEntry, FileSearchResponse } from '@vmcontrol/shared';
+import type { FileEntry, FileReadResponse, FileSearchResponse } from '@vmcontrol/shared';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -81,21 +81,63 @@ interface DiffLine {
   text: string;
 }
 
-function computeSimpleLineDiff(before: string, after: string): DiffLine[] {
+function computeLcsLineDiff(before: string, after: string): DiffLine[] {
   const oldLines = before.split('\n');
   const newLines = after.split('\n');
-  const maxLen = Math.max(oldLines.length, newLines.length);
-  const diff: DiffLine[] = [];
+  const m = oldLines.length;
+  const n = newLines.length;
 
-  for (let i = 0; i < maxLen; i++) {
-    const a = oldLines[i];
-    const b = newLines[i];
-    if (a === b) {
-      if (a !== undefined) diff.push({ type: 'same', lineNum: i + 1, text: a });
-    } else {
-      if (a !== undefined) diff.push({ type: 'removed', lineNum: i + 1, text: a });
-      if (b !== undefined) diff.push({ type: 'added', lineNum: i + 1, text: b });
+  // Fallback rápido para arquivos muito grandes (>1500 linhas) mantendo complexidade O(N)
+  if (m * n > 2_250_000) {
+    const maxLen = Math.max(m, n);
+    const diff: DiffLine[] = [];
+    for (let i = 0; i < maxLen; i++) {
+      const a = oldLines[i];
+      const b = newLines[i];
+      if (a === b) {
+        if (a !== undefined) diff.push({ type: 'same', lineNum: i + 1, text: a });
+      } else {
+        if (a !== undefined) diff.push({ type: 'removed', lineNum: i + 1, text: a });
+        if (b !== undefined) diff.push({ type: 'added', lineNum: i + 1, text: b });
+      }
     }
+    return diff;
+  }
+
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (oldLines[i] === newLines[j]) {
+        dp[i]![j] = (dp[i + 1]?.[j + 1] ?? 0) + 1;
+      } else {
+        dp[i]![j] = Math.max(dp[i + 1]?.[j] ?? 0, dp[i]?.[j + 1] ?? 0);
+      }
+    }
+  }
+
+  const diff: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (oldLines[i] === newLines[j]) {
+      diff.push({ type: 'same', lineNum: j + 1, text: oldLines[i]! });
+      i++;
+      j++;
+    } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
+      diff.push({ type: 'removed', lineNum: i + 1, text: oldLines[i]! });
+      i++;
+    } else {
+      diff.push({ type: 'added', lineNum: j + 1, text: newLines[j]! });
+      j++;
+    }
+  }
+  while (i < m) {
+    diff.push({ type: 'removed', lineNum: i + 1, text: oldLines[i]! });
+    i++;
+  }
+  while (j < n) {
+    diff.push({ type: 'added', lineNum: j + 1, text: newLines[j]! });
+    j++;
   }
   return diff;
 }
@@ -110,6 +152,7 @@ export function FilesPage() {
   const [rootMode, setRootMode] = useState(false);
   const [currentPath, setCurrentPath] = useState('/');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [loadedFileKey, setLoadedFileKey] = useState<string | null>(null);
   const [originalContent, setOriginalContent] = useState('');
   const [editorContent, setEditorContent] = useState('');
   const [showDiffDialog, setShowDiffDialog] = useState(false);
@@ -140,34 +183,98 @@ export function FilesPage() {
     enabled: Boolean(selectedFile),
   });
 
+  const currentFileKey = selectedFile ? `${rootMode ? 'root' : 'app'}:${selectedFile}` : null;
+
   useEffect(() => {
-    if (fileQuery.data && !fileQuery.data.isBinary) {
+    if (!currentFileKey) {
+      setLoadedFileKey(null);
+      setOriginalContent('');
+      setEditorContent('');
+      return;
+    }
+    if (fileQuery.isSuccess && fileQuery.data && !fileQuery.data.isBinary) {
+      setLoadedFileKey(currentFileKey);
       setOriginalContent(fileQuery.data.content);
       setEditorContent(fileQuery.data.content);
+    } else if (fileQuery.isError || fileQuery.data?.isBinary) {
+      setLoadedFileKey(null);
+      setOriginalContent('');
+      setEditorContent('');
     }
-  }, [fileQuery.data]);
+  }, [currentFileKey, fileQuery.data, fileQuery.isSuccess, fileQuery.isError]);
 
-  const isDirty = Boolean(selectedFile && !fileQuery.data?.isBinary && editorContent !== originalContent);
+  const isEditorSynced = Boolean(
+    currentFileKey &&
+      loadedFileKey === currentFileKey &&
+      fileQuery.isSuccess &&
+      !fileQuery.data?.isBinary,
+  );
+  const isDirty = Boolean(isEditorSynced && editorContent !== originalContent);
+
+  const selectFileSafely = (nextPath: string | null) => {
+    if (nextPath === selectedFile) return;
+    if (isDirty && !window.confirm('Existem alterações não salvas no arquivo atual. Descartar e trocar de arquivo?')) {
+      return;
+    }
+    setShowDiffDialog(false);
+    setLoadedFileKey(null);
+    setOriginalContent('');
+    setEditorContent('');
+    setSelectedFile(nextPath);
+  };
 
   const invalidateDir = () => {
     void qc.invalidateQueries({ queryKey: queryKeys.files.list(currentPath, rootMode) });
   };
 
   const writeMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: { path: string; content: string; rootMode: boolean }) =>
       filesApi.write({
-        path: selectedFile!,
-        rootMode,
-        content: editorContent,
+        path: vars.path,
+        rootMode: vars.rootMode,
+        content: vars.content,
       }),
-    onSuccess: (res) => {
-      setOriginalContent(editorContent);
+    onSuccess: (res, vars) => {
+      qc.setQueryData<FileReadResponse>(queryKeys.files.read(vars.path, vars.rootMode), (prev) =>
+        prev
+          ? {
+              ...prev,
+              content: vars.content,
+              sizeBytes: res.sizeBytes,
+              modifiedAt: new Date().toISOString(),
+            }
+          : prev,
+      );
+      if (selectedFile === vars.path && rootMode === vars.rootMode) {
+        setOriginalContent(vars.content);
+      }
       setShowDiffDialog(false);
       toast.success(`Arquivo salvo (${formatBytes(res.sizeBytes)}).`);
       invalidateDir();
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar arquivo.'),
   });
+
+  const canSave = Boolean(
+    isEditorSynced && isDirty && !fileQuery.data?.truncated && !writeMutation.isPending,
+  );
+
+  const triggerSave = () => {
+    if (!selectedFile || !canSave) return;
+    writeMutation.mutate({ path: selectedFile, content: editorContent, rootMode });
+  };
+
+  const handleDownload = async (targetPath: string) => {
+    if (rootMode && !session?.sudoActive) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    const a = document.createElement('a');
+    a.href = filesApi.downloadUrl(targetPath, rootMode);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
 
   const createMutation = useMutation({
     mutationFn: async () => {
@@ -257,7 +364,10 @@ export function FilesPage() {
       if (!ok) return;
     }
     setRootMode(checked);
-    setCurrentPath(checked ? '/' : '/');
+    setCurrentPath('/');
+    setLoadedFileKey(null);
+    setOriginalContent('');
+    setEditorContent('');
     setSelectedFile(null);
     setSearchResults(null);
   };
@@ -285,14 +395,14 @@ export function FilesPage() {
   // Atalho Ctrl+S no editor
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && selectedFile && isDirty) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && canSave) {
         e.preventDefault();
-        writeMutation.mutate();
+        triggerSave();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedFile, isDirty, writeMutation]);
+  });
 
   const breadcrumbs = useMemo(() => {
     const parts = currentPath.split('/').filter(Boolean);
@@ -308,7 +418,7 @@ export function FilesPage() {
   }, [currentPath, rootMode]);
 
   const diffLines = useMemo(
-    () => (showDiffDialog ? computeSimpleLineDiff(originalContent, editorContent) : []),
+    () => (showDiffDialog ? computeLcsLineDiff(originalContent, editorContent) : []),
     [showDiffDialog, originalContent, editorContent],
   );
 
@@ -406,10 +516,13 @@ export function FilesPage() {
               >
                 <Upload className="h-3.5 w-3.5" /> Upload
               </Button>
-              <Button size="sm" variant="outline" className="h-8 text-xs" asChild>
-                <a href={filesApi.downloadUrl(currentPath, rootMode)}>
-                  <Download className="h-3.5 w-3.5" /> Baixar Pasta (.zip)
-                </a>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                onClick={() => void handleDownload(currentPath)}
+              >
+                <Download className="h-3.5 w-3.5" /> Baixar Pasta (.zip)
               </Button>
               <input
                 ref={fileInputRef}
@@ -477,7 +590,7 @@ export function FilesPage() {
                   <button
                     key={`${m.path}-${m.line}-${idx}`}
                     type="button"
-                    onClick={() => setSelectedFile(m.path)}
+                    onClick={() => selectFileSafely(m.path)}
                     className="flex w-full items-start gap-2 rounded px-2 py-1 text-left hover:bg-muted"
                   >
                     <span className="shrink-0 text-primary">
@@ -501,7 +614,11 @@ export function FilesPage() {
             e.preventDefault();
             setIsDragging(true);
           }}
-          onDragLeave={() => setIsDragging(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDragging(false);
+            }
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setIsDragging(false);
@@ -542,7 +659,7 @@ export function FilesPage() {
                           if (entry.isDirectory) {
                             setCurrentPath(entry.path);
                           } else {
-                            setSelectedFile(entry.path);
+                            selectFileSafely(entry.path);
                           }
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
@@ -580,10 +697,14 @@ export function FilesPage() {
                             <Archive className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        <Button size="icon" variant="ghost" className="h-7 w-7" asChild title="Download streaming">
-                          <a href={filesApi.downloadUrl(entry.path, rootMode)}>
-                            <Download className="h-3.5 w-3.5" />
-                          </a>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          title="Download streaming"
+                          onClick={() => void handleDownload(entry.path)}
+                        >
+                          <Download className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           size="icon"
@@ -641,7 +762,7 @@ export function FilesPage() {
               </span>
               {isDirty && <Badge variant="warning">Modificado</Badge>}
             </div>
-            {selectedFile && !fileQuery.data?.isBinary && (
+            {isEditorSynced && (
               <div className="flex items-center gap-1.5">
                 <Button
                   size="sm"
@@ -655,8 +776,8 @@ export function FilesPage() {
                 <Button
                   size="sm"
                   className="h-7 px-2.5 text-xs"
-                  disabled={!isDirty || writeMutation.isPending || fileQuery.data?.truncated}
-                  onClick={() => writeMutation.mutate()}
+                  disabled={!canSave}
+                  onClick={triggerSave}
                 >
                   <Save className="h-3 w-3" /> Salvar
                 </Button>
@@ -670,19 +791,29 @@ export function FilesPage() {
                 <p>Clique em qualquer arquivo de texto à esquerda para abrir no CodeMirror 6.</p>
                 <p>Suporte nativo a YAML, JSON, JS/TS, Python, Markdown, .env, .sh e .properties.</p>
               </div>
-            ) : fileQuery.isLoading ? (
+            ) : fileQuery.isLoading || (!fileQuery.isError && !fileQuery.data?.isBinary && !isEditorSynced) ? (
               <div className="p-4">
                 <Skeleton className="h-[500px] w-full" />
+              </div>
+            ) : fileQuery.isError ? (
+              <div className="flex h-[540px] flex-col items-center justify-center gap-2 p-6 text-center text-xs text-rose-500">
+                <ShieldAlert className="h-8 w-8 opacity-80" />
+                <p>
+                  {fileQuery.error instanceof ApiClientError
+                    ? fileQuery.error.message
+                    : 'Falha ao carregar o conteúdo do arquivo.'}
+                </p>
+                <Button size="sm" variant="outline" onClick={() => void fileQuery.refetch()}>
+                  Tentar novamente
+                </Button>
               </div>
             ) : fileQuery.data?.isBinary ? (
               <div className="flex h-[540px] flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
                 <p>
                   Arquivo binário ({formatBytes(fileQuery.data.sizeBytes)}). Edição de texto desabilitada.
                 </p>
-                <Button size="sm" asChild>
-                  <a href={filesApi.downloadUrl(selectedFile, rootMode)}>
-                    <Download className="h-3.5 w-3.5" /> Baixar Arquivo
-                  </a>
+                <Button size="sm" onClick={() => void handleDownload(selectedFile)}>
+                  <Download className="h-3.5 w-3.5" /> Baixar Arquivo
                 </Button>
               </div>
             ) : (
@@ -749,7 +880,7 @@ export function FilesPage() {
             <Button variant="outline" onClick={() => setShowDiffDialog(false)}>
               Voltar ao Editor
             </Button>
-            <Button disabled={writeMutation.isPending} onClick={() => writeMutation.mutate()}>
+            <Button disabled={!canSave} onClick={triggerSave}>
               Confirmar e Salvar
             </Button>
           </DialogFooter>

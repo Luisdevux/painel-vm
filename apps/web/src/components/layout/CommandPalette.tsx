@@ -9,7 +9,6 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { Badge } from '@/components/ui/badge';
 import { NAV_SECTIONS } from './navigation';
 
 interface CommandPaletteProps {
@@ -100,11 +99,6 @@ export function CommandPalette({
                 >
                   <Icon className="h-4 w-4 text-muted-foreground" />
                   <span className="flex-1">{item.label}</span>
-                  {item.phase && (
-                    <Badge variant="outline" className="text-[10px] font-mono">
-                      Fase {item.phase}
-                    </Badge>
-                  )}
                 </CommandItem>
               );
             })}

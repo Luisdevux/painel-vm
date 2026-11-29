@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { registerSudoRequiredHandler } from '@/core/api/api-client';
+import { ApiClientError, registerSudoRequiredHandler } from '@/core/api/api-client';
 import { SudoPinDialog } from '@/features/auth/components/SudoPinDialog';
 import { useAuthSession, useLockSudoMutation } from '@/features/auth/hooks/use-session';
 
@@ -13,7 +13,7 @@ const SudoContext = createContext<SudoContextValue | null>(null);
 
 export function SudoProvider({ children }: { children: ReactNode }) {
   const { data: session } = useAuthSession();
-  const lockMutation = useLockSudoMutation();
+  const { mutateAsync: lockSudoAsync } = useLockSudoMutation();
   const [dialogOpen, setDialogOpen] = useState(false);
   const resolversRef = useRef<Array<(unlocked: boolean) => void>>([]);
 
@@ -31,9 +31,13 @@ export function SudoProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const lockSudo = useCallback(async () => {
-    await lockMutation.mutateAsync();
-    toast.info('Modo elevado bloqueado.');
-  }, [lockMutation]);
+    try {
+      await lockSudoAsync();
+      toast.info('Modo elevado bloqueado.');
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao bloquear modo elevado.');
+    }
+  }, [lockSudoAsync]);
 
   useEffect(() => {
     registerSudoRequiredHandler(requestSudo);
@@ -45,7 +49,7 @@ export function SudoProvider({ children }: { children: ReactNode }) {
       {children}
       <SudoPinDialog
         open={dialogOpen}
-        pinConfigured={session?.pinConfigured ?? false}
+        pinConfigured={session?.pinConfigured}
         onResolved={handleResolved}
       />
     </SudoContext.Provider>

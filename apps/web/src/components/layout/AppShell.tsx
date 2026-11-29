@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Database,
   Lock,
@@ -12,11 +13,13 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import type { AuthSession } from '@vmcontrol/shared';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
+import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { formatCountdown } from '@/core/utils/format';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
@@ -25,6 +28,7 @@ import { CommandPalette } from './CommandPalette';
 import { NAV_SECTIONS } from './navigation';
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
   const { theme, toggleTheme } = useTheme();
   const { requestSudo, lockSudo } = useSudo();
   const { data: session } = useAuthSession();
@@ -35,16 +39,35 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [commandOpen, setCommandOpen] = useState(false);
   const [countdown, setCountdown] = useState('');
 
+  const isSudoActive = Boolean(
+    session?.sudoActive &&
+      (!session.sudoExpiresAt || Date.parse(session.sudoExpiresAt) > Date.now()),
+  );
+
   useEffect(() => {
     if (!session?.sudoActive || !session.sudoExpiresAt) {
       setCountdown('');
       return;
     }
-    const tick = () => setCountdown(formatCountdown(session.sudoExpiresAt));
-    tick();
-    const id = setInterval(tick, 1000);
+    const expiresAtMs = Date.parse(session.sudoExpiresAt);
+    const tick = () => {
+      if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
+        setCountdown('');
+        qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
+          prev ? { ...prev, sudoActive: false, sudoExpiresAt: null } : prev,
+        );
+        void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+        return false;
+      }
+      setCountdown(formatCountdown(session.sudoExpiresAt));
+      return true;
+    };
+    if (!tick()) return;
+    const id = setInterval(() => {
+      if (!tick()) clearInterval(id);
+    }, 1000);
     return () => clearInterval(id);
-  }, [session?.sudoActive, session?.sudoExpiresAt]);
+  }, [qc, session?.sudoActive, session?.sudoExpiresAt]);
 
   const mongoStatus = status?.services.mongodb.status ?? 'disabled';
 
@@ -88,11 +111,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     <span className="flex-1 truncate">{item.label}</span>
-                    {item.phase && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        F{item.phase}
-                      </span>
-                    )}
                   </NavLink>
                 );
               })}
@@ -205,7 +223,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             )}
 
-            {session?.sudoActive ? (
+            {isSudoActive ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -228,7 +246,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <Shield className="h-3.5 w-3.5 text-muted-foreground" />
                 <span className="hidden sm:inline">
-                  {session?.pinConfigured ? 'Modo Elevado' : 'Configurar PIN'}
+                  {session === undefined || session.pinConfigured ? 'Modo Elevado' : 'Configurar PIN'}
                 </span>
               </Button>
             )}
@@ -240,7 +258,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </header>
 
         {/* Banner de Modo Elevado Ativo */}
-        {session?.sudoActive && (
+        {isSudoActive && (
           <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-600 dark:text-amber-300 lg:px-6">
             <span className="flex items-center gap-2">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -263,7 +281,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <CommandPalette
         open={commandOpen}
         onOpenChange={setCommandOpen}
-        sudoActive={session?.sudoActive ?? false}
+        sudoActive={isSudoActive}
         onRequestSudo={() => void requestSudo()}
         onLockSudo={() => void lockSudo()}
         theme={theme}
