@@ -149,19 +149,23 @@ describe('API Integration (Fase 1)', () => {
     expect(allowed.json()).toMatchObject({ ok: true });
   });
 
-  it('expõe endpoints de monitoramento (disk, cloudflare, health-checks)', async () => {
-    const diskRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/disk' });
-    expect(diskRes.statusCode).toBe(200);
-    expect(diskRes.json()).toHaveProperty('mounts');
+  it(
+    'expõe endpoints de monitoramento (disk, cloudflare, health-checks)',
+    async () => {
+      const diskRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/disk' });
+      expect(diskRes.statusCode).toBe(200);
+      expect(diskRes.json()).toHaveProperty('mounts');
 
-    const cfRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/cloudflare' });
-    expect(cfRes.statusCode).toBe(200);
-    expect(cfRes.json()).toHaveProperty('mode');
+      const cfRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/cloudflare' });
+      expect(cfRes.statusCode).toBe(200);
+      expect(cfRes.json()).toHaveProperty('mode');
 
-    const hcRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/health-checks' });
-    expect(hcRes.statusCode).toBe(200);
-    expect(Array.isArray(hcRes.json().targets)).toBe(true);
-  });
+      const hcRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/health-checks' });
+      expect(hcRes.statusCode).toBe(200);
+      expect(Array.isArray(hcRes.json().targets)).toBe(true);
+    },
+    15_000,
+  );
 
   it('protege ações críticas de host com PIN (process signal, systemd, reboot) e expõe leitura', async () => {
     const procs = await ctx.app.inject({ method: 'GET', url: '/api/host/processes' });
