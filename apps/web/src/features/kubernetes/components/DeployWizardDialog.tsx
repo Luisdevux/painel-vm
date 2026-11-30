@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Rocket } from 'lucide-react';
 import { toast } from 'sonner';
@@ -50,11 +50,19 @@ export function DeployWizardDialog({
   const [pvcMountPath, setPvcMountPath] = useState('/data');
   const [showPreview, setShowPreview] = useState(false);
 
+  useEffect(() => {
+    if (open && defaultNamespace) {
+      setNamespace(defaultNamespace);
+    }
+  }, [open, defaultNamespace]);
+
   const generatedYaml = useMemo(() => {
     const safeName = (name.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-') || 'meu-app').replace(/^-+|-+$/g, '') || 'meu-app';
     const ns = namespace.trim() || 'default';
-    const rep = Math.max(0, Math.min(20, Number(replicas) || 1));
-    const portNum = Math.max(1, Math.min(65535, Number(port) || 80));
+    const parsedRep = Number(replicas);
+    const rep = Math.max(0, Math.min(20, replicas.trim() !== '' && Number.isFinite(parsedRep) ? parsedRep : 1));
+    const parsedPort = Number(port);
+    const portNum = Math.max(1, Math.min(65535, port.trim() !== '' && Number.isFinite(parsedPort) ? parsedPort : 80));
 
     const envPairs = envText
       .split(/\r?\n/)

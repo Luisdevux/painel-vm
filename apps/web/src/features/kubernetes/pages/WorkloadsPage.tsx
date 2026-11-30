@@ -41,7 +41,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { k8sApi } from '../api/k8s.api';
 import { DeployWizardDialog } from '../components/DeployWizardDialog';
 import { PodDescribeDialog } from '../components/PodDescribeDialog';
@@ -208,7 +208,7 @@ export function WorkloadsPage() {
   });
 
   const handleOpenExec = async (pod: K8sPod) => {
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }

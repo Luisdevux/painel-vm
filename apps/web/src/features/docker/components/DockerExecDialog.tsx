@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -20,7 +20,7 @@ interface Props {
 
 export function DockerExecDialog({ container, onClose }: Props) {
   const { requestSudo } = useSudo();
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
   const [shell, setShell] = useState<'sh' | 'bash' | 'ash'>('sh');
   const [connected, setConnected] = useState(false);
   const [reconnectKey, setReconnectKey] = useState(0);
@@ -30,10 +30,10 @@ export function DockerExecDialog({ container, onClose }: Props) {
   }, [container?.id]);
 
   useEffect(() => {
-    if (!container || !hostRef.current) return;
+    if (!container || !hostEl) return;
 
     let active = true;
-    const el = hostRef.current;
+    const el = hostEl;
     const term = new XTerm({
       cursorBlink: true,
       fontFamily: '"JetBrains Mono", monospace',
@@ -120,7 +120,7 @@ export function DockerExecDialog({ container, onClose }: Props) {
       ws.close();
       term.dispose();
     };
-  }, [container, shell, reconnectKey, requestSudo]);
+  }, [container, hostEl, shell, reconnectKey, requestSudo]);
 
   return (
     <Dialog open={Boolean(container)} onOpenChange={(o) => !o && onClose()}>
@@ -150,7 +150,7 @@ export function DockerExecDialog({ container, onClose }: Props) {
           </div>
         </DialogHeader>
 
-        <div ref={hostRef} className="h-[420px] w-full overflow-hidden rounded-md border bg-zinc-950 p-1" />
+        <div ref={setHostEl} className="h-[420px] w-full overflow-hidden rounded-md border bg-zinc-950 p-1" />
       </DialogContent>
     </Dialog>
   );

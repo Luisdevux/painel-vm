@@ -25,7 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { k8sApi } from '../api/k8s.api';
 
 function formatCpuMillis(m: number): string {
@@ -80,7 +80,7 @@ export function ClusterPage() {
   });
 
   const handleSudoDownload = async (url: string, label: string) => {
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }

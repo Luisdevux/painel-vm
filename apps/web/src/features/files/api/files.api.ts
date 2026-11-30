@@ -109,7 +109,7 @@ export const filesApi = {
     `/api/files/preview?path=${encodeURIComponent(filePath)}&rootMode=${rootMode ? 'true' : 'false'}`,
   batch: (body: FileBatchBody) =>
     apiClient.post<{ action: string; processed: number; errors: string[] }>('/api/files/batch', body),
-  downloadBatchZip: async (paths: string[], rootMode: boolean) => {
+  downloadBatchZip: async (paths: string[], rootMode: boolean, skipSudoRetry = false): Promise<void> => {
     const res = await fetch('/api/files/batch/zip', {
       method: 'POST',
       credentials: 'include',
@@ -117,14 +117,32 @@ export const filesApi = {
       body: JSON.stringify({ paths, rootMode }),
     });
     if (!res.ok) {
-      throw new ApiClientError(res.status, 'INTERNAL_ERROR', 'Falha ao gerar ZIP da seleção.');
+      let payload: { code?: ErrorCode; message?: string } = {};
+      try {
+        payload = (await res.json()) as { code?: ErrorCode; message?: string };
+      } catch {
+        // noop
+      }
+      if (!skipSudoRetry && res.status === 403 && payload.code === 'SUDO_REQUIRED') {
+        const unlocked = await triggerSudoRequired();
+        if (unlocked) {
+          return filesApi.downloadBatchZip(paths, rootMode, true);
+        }
+      }
+      throw new ApiClientError(
+        res.status,
+        payload.code ?? 'INTERNAL_ERROR',
+        payload.message ?? 'Falha ao gerar ZIP da seleção.',
+      );
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `selecao-${paths.length}-itens.zip`;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     URL.revokeObjectURL(url);
   },
   upload: (

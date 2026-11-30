@@ -37,7 +37,7 @@ import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { dockerApi } from '../api/docker.api';
 import { DockerExecDialog } from '../components/DockerExecDialog';
 import { DockerInspectDialog } from '../components/DockerInspectDialog';
@@ -174,7 +174,7 @@ export function DockerContainersPage() {
   });
 
   const handleOpenExec = async (c: DockerContainer) => {
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }

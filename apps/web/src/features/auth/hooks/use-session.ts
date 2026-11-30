@@ -3,6 +3,13 @@ import type { AuthSession } from '@vmcontrol/shared';
 import { queryKeys } from '@/core/query/query-client';
 import { authApi } from '../api/auth.api';
 
+export function isSudoValid(session: AuthSession | null | undefined): boolean {
+  if (!session?.sudoActive) return false;
+  if (!session.sudoExpiresAt) return true;
+  const expMs = Date.parse(session.sudoExpiresAt);
+  return Number.isFinite(expMs) && expMs > Date.now();
+}
+
 export function useAuthSession() {
   return useQuery({
     queryKey: queryKeys.auth.session,

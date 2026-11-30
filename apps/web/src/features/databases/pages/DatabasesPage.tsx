@@ -29,7 +29,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatUptime } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { databasesApi } from '../api/databases.api';
 
 export function DatabasesPage() {
@@ -80,7 +80,7 @@ export function DatabasesPage() {
   });
 
   const handleDownloadDump = async (inst: DatabaseInstance, dbName?: string) => {
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }

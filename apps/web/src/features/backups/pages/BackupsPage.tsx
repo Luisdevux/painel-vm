@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArchiveRestore,
   CheckCircle2,
   CloudUpload,
@@ -38,7 +39,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { backupsApi } from '../api/backups.api';
 
 const SOURCE_LABELS: Record<BackupSourceType, string> = {
@@ -59,6 +60,7 @@ export function BackupsPage() {
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
   const confirm = useConfirm();
+  const [activeTab, setActiveTab] = useState('policies');
 
   // S3 Config form
   const [provider, setProvider] = useState<BackupS3Provider>('r2');
@@ -128,13 +130,14 @@ export function BackupsPage() {
         region: region.trim() || 'auto',
         bucket: bucket.trim(),
         prefix: prefix.trim() || 'vmcontrol-backups',
-        accessKeyId: accessKeyId.trim(),
+        accessKeyId: accessKeyId.trim() || undefined,
         secretAccessKey: secretAccessKey.trim() || undefined,
         forcePathStyle,
         encryptionPassphrase: encPassphrase ? encPassphrase : undefined,
       }),
     onSuccess: () => {
       toast.success('Configuração S3/R2 salva criptografada (AES-256-GCM).');
+      setAccessKeyId('');
       setSecretAccessKey('');
       setEncPassphrase('');
       refreshAll();
@@ -152,17 +155,20 @@ export function BackupsPage() {
   });
 
   const savePolicyMutation = useMutation({
-    mutationFn: () =>
-      backupsApi.savePolicy({
+    mutationFn: () => {
+      const parsedHour = Number(pHourUtc);
+      const parsedRetention = Number(pRetention);
+      return backupsApi.savePolicy({
         name: pName.trim(),
         sourceType: pSourceType,
         sourcePath: pSourcePath.trim(),
         schedule: pSchedule,
-        hourUtc: Number(pHourUtc) || 3,
-        retentionCount: Number(pRetention) || 7,
+        hourUtc: pHourUtc.trim() !== '' && Number.isFinite(parsedHour) ? parsedHour : 3,
+        retentionCount: pRetention.trim() !== '' && Number.isFinite(parsedRetention) ? parsedRetention : 7,
         encrypt: pEncrypt,
         enabled: pEnabled,
-      }),
+      });
+    },
     onSuccess: (saved) => {
       toast.success(`Política "${saved.name}" salva.`);
       setPolicyOpen(false);
@@ -215,7 +221,7 @@ export function BackupsPage() {
   });
 
   const handleDownloadRemote = async (key: string) => {
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -234,14 +240,14 @@ export function BackupsPage() {
             <Badge variant={ov?.s3.configured ? 'success' : 'warning'}>
               {ov?.s3.configured ? `${ov.s3.provider.toUpperCase()}: ${ov.s3.bucket}` : 'S3 não configurado'}
             </Badge>
-            <Button size="sm" variant="outline" onClick={refreshAll}>
+            <Button size="sm" variant="outline" onClick={refreshAll} aria-label="Atualizar backups">
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
         }
       />
 
-      <Tabs defaultValue="policies" className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList className="flex-wrap">
           <TabsTrigger value="policies" className="gap-1.5">
             <CloudUpload className="h-3.5 w-3.5" /> Políticas & Execuções ({ov?.policies.length ?? 0})
@@ -256,6 +262,18 @@ export function BackupsPage() {
 
         {/* POLÍTICAS E HISTÓRICO */}
         <TabsContent value="policies" className="space-y-4">
+          {!overviewQuery.isLoading && !ov?.s3.configured && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Configure um bucket S3 / Cloudflare R2 / B2 antes de executar as políticas de backup.</span>
+              </div>
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setActiveTab('config')}>
+                <KeyRound className="h-3 w-3" /> Configurar S3
+              </Button>
+            </div>
+          )}
+
           <div className="flex justify-end">
             <Button size="sm" onClick={() => setPolicyOpen(true)}>
               <Plus className="h-3.5 w-3.5" /> Nova Política (PIN)
@@ -264,6 +282,12 @@ export function BackupsPage() {
 
           {overviewQuery.isLoading ? (
             <Skeleton className="h-44 w-full" />
+          ) : !(ov?.policies ?? []).length ? (
+            <Card>
+              <CardContent className="py-10 text-center text-xs text-muted-foreground">
+                Nenhuma política de backup cadastrada. Clique em &quot;Nova Política&quot; para agendar snapshots.
+              </CardContent>
+            </Card>
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
               {(ov?.policies ?? []).map((p) => (
@@ -535,12 +559,13 @@ export function BackupsPage() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label className="font-medium text-muted-foreground">
-                    Access Key ID {ov?.s3.accessKeyIdPreview ? `(atual: ${ov.s3.accessKeyIdPreview})` : ''}
+                    Access Key ID{' '}
+                    {ov?.s3.accessKeyIdPreview ? `(atual: ${ov.s3.accessKeyIdPreview} — deixe vazio para manter)` : ''}
                   </label>
                   <Input
                     value={accessKeyId}
                     onChange={(e) => setAccessKeyId(e.target.value)}
-                    placeholder="Access Key ID"
+                    placeholder={ov?.s3.configured ? 'Deixe vazio para manter a chave atual' : 'Access Key ID'}
                     className="font-mono text-xs"
                   />
                 </div>
@@ -585,7 +610,12 @@ export function BackupsPage() {
               <div className="flex flex-wrap gap-2 pt-2">
                 <Button
                   size="sm"
-                  disabled={!endpoint.trim() || !bucket.trim() || !accessKeyId.trim() || saveS3Mutation.isPending}
+                  disabled={
+                    !endpoint.trim() ||
+                    !bucket.trim() ||
+                    (!accessKeyId.trim() && !ov?.s3.configured) ||
+                    saveS3Mutation.isPending
+                  }
                   onClick={() => saveS3Mutation.mutate()}
                 >
                   <Save className="h-3.5 w-3.5" /> Salvar Configuração (PIN)
@@ -699,7 +729,11 @@ export function BackupsPage() {
               Cancelar
             </Button>
             <Button
-              disabled={!pName.trim() || savePolicyMutation.isPending}
+              disabled={
+                !pName.trim() ||
+                (pSourceType === 'directory' && !pSourcePath.trim()) ||
+                savePolicyMutation.isPending
+              }
               onClick={() => savePolicyMutation.mutate()}
             >
               Salvar Política (PIN)

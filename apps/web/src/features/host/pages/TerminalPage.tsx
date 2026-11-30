@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { snippetsApi } from '@/features/settings/api/snippets.api';
 import { TerminalTabView, type TerminalTabHandle } from '../components/TerminalTabView';
 
@@ -40,7 +40,7 @@ export function TerminalPage() {
   const refs = useRef<Record<string, TerminalTabHandle | null>>({});
 
   const addTab = async (asRoot: boolean) => {
-    if (asRoot && !session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -141,29 +141,31 @@ export function TerminalPage() {
             return (
               <div
                 key={tab.id}
-                onClick={() => setActiveId(tab.id)}
                 className={cn(
-                  'group flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                  'group flex items-center gap-1 rounded-md border px-1.5 py-1 text-xs font-medium transition-colors',
                   isActive
                     ? 'border-border bg-background text-foreground shadow-xs'
                     : 'border-transparent text-muted-foreground hover:bg-background/50 hover:text-foreground',
                 )}
               >
-                <Terminal className={cn('h-3.5 w-3.5', tab.asRoot ? 'text-amber-500' : 'text-emerald-500')} />
-                <span className="font-mono">{tab.label}</span>
-                {tab.asRoot && (
-                  <Badge variant="warning" className="px-1 py-0 text-[9px]">
-                    root
-                  </Badge>
-                )}
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeTab(tab.id);
-                  }}
+                  onClick={() => setActiveId(tab.id)}
+                  className="flex items-center gap-2 px-1 text-left focus-visible:outline-none"
+                >
+                  <Terminal className={cn('h-3.5 w-3.5', tab.asRoot ? 'text-amber-500' : 'text-emerald-500')} />
+                  <span className="font-mono">{tab.label}</span>
+                  {tab.asRoot && (
+                    <Badge variant="warning" className="px-1 py-0 text-[9px]">
+                      root
+                    </Badge>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => closeTab(tab.id)}
                   className="rounded p-0.5 opacity-60 hover:bg-muted hover:opacity-100"
-                  aria-label="Fechar aba"
+                  aria-label={`Fechar aba ${tab.label}`}
                 >
                   <X className="h-3 w-3" />
                 </button>

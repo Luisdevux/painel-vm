@@ -4,6 +4,7 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
+  Legend,
   Line,
   LineChart,
   ReferenceLine,
@@ -50,7 +51,7 @@ export function MetricsChartsPanel() {
   const { data, isLoading, isError } = useMetricsHistory(range, liveMode);
   const topConsumers = useTopConsumers();
 
-  // Stream Live WebSocket (2s) quando liveMode está ativo
+  // Stream Live WebSocket (2s) com reconexão automática exponencial quando liveMode está ativo
   useEffect(() => {
     if (!liveMode) {
       setLiveConnected(false);
@@ -59,33 +60,57 @@ export function MetricsChartsPanel() {
     }
 
     let active = true;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/metrics/stream`);
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
 
-    ws.onopen = () => {
-      if (active) setLiveConnected(true);
-    };
-    ws.onmessage = (ev) => {
+    const connect = () => {
       if (!active) return;
-      try {
-        const msg = JSON.parse(String(ev.data)) as { type?: string; data?: HostMetricSnapshot };
-        if (msg.type === 'snapshot' && msg.data) {
-          setLivePoints((prev) => [...prev, msg.data!].slice(-120));
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/api/metrics/stream`);
+
+      ws.onopen = () => {
+        if (!active) return;
+        attempt = 0;
+        setLiveConnected(true);
+      };
+      ws.onmessage = (ev) => {
+        if (!active) return;
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type?: string; data?: HostMetricSnapshot };
+          if (msg.type === 'snapshot' && msg.data) {
+            setLivePoints((prev) => [...prev, msg.data!].slice(-120));
+          }
+        } catch {
+          // noop
         }
-      } catch {
-        // noop
-      }
+      };
+      const scheduleReconnect = () => {
+        if (!active) return;
+        setLiveConnected(false);
+        const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt, 4));
+        attempt += 1;
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        reconnectTimer = window.setTimeout(connect, delayMs);
+      };
+      ws.onclose = scheduleReconnect;
+      ws.onerror = () => {
+        if (active) setLiveConnected(false);
+      };
     };
-    ws.onclose = () => {
-      if (active) setLiveConnected(false);
-    };
-    ws.onerror = () => {
-      if (active) setLiveConnected(false);
-    };
+
+    connect();
 
     return () => {
       active = false;
-      ws.close();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      }
     };
   }, [liveMode]);
 
@@ -259,6 +284,7 @@ export function MetricsChartsPanel() {
                       String(name),
                     ]}
                   />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Area type="monotone" dataKey="cpuTotal" name="Total" stroke="#38bdf8" fill="url(#cpuGrad)" strokeWidth={2} isAnimationActive={false} />
                   <Area type="monotone" dataKey="cpuSys" name="System" stroke="#f59e0b" fill="none" strokeWidth={1.5} isAnimationActive={false} />
                   <Area type="monotone" dataKey="cpuIo" name="IO Wait" stroke="#f43f5e" fill="none" strokeWidth={1.5} isAnimationActive={false} />
@@ -300,6 +326,7 @@ export function MetricsChartsPanel() {
                       return [`${Number(val).toFixed(1)}%`, String(name)];
                     }}
                   />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Area type="monotone" dataKey="memPercent" name="RAM Usada" stroke="#a855f7" fill="url(#memGrad)" strokeWidth={2} isAnimationActive={false} />
                   <Area type="monotone" dataKey="swapPercent" name="Swap" stroke="#f97316" fill="none" strokeWidth={1.5} isAnimationActive={false} />
                 </AreaChart>
@@ -341,6 +368,7 @@ export function MetricsChartsPanel() {
                       return [`${formatBytesPerSec(Number(val))} (${p?.diskWriteIops ?? 0} IOPS · busy ${p?.diskBusy ?? 0}%)`, 'Escrita'];
                     }}
                   />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Area type="monotone" dataKey="diskReadBps" name="Leitura" stroke="#06b6d4" fill="url(#diskReadGrad)" strokeWidth={2} isAnimationActive={false} />
                   <Area type="monotone" dataKey="diskWriteBps" name="Escrita" stroke="#ec4899" fill="none" strokeWidth={2} isAnimationActive={false} />
                 </AreaChart>
@@ -411,6 +439,7 @@ export function MetricsChartsPanel() {
                       String(name),
                     ]}
                   />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Area type="monotone" dataKey="rxBytes" name="Download (RX)" stroke="#10b981" fill="url(#rxGrad)" strokeWidth={2} isAnimationActive={false} />
                   <Area type="monotone" dataKey="txBytes" name="Upload (TX)" stroke="#3b82f6" fill="none" strokeWidth={2} isAnimationActive={false} />
                 </AreaChart>
@@ -438,6 +467,7 @@ export function MetricsChartsPanel() {
                       String(name),
                     ]}
                   />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <ReferenceLine y={1.2} stroke="#f59e0b" strokeDasharray="4 4" />
                   <Line type="monotone" dataKey="load1" name="1 min" stroke="#f97316" dot={false} strokeWidth={2} isAnimationActive={false} />
                   <Line type="monotone" dataKey="load5" name="5 min" stroke="#38bdf8" dot={false} strokeWidth={1.5} isAnimationActive={false} />

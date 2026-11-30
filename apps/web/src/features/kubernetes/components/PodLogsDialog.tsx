@@ -30,6 +30,7 @@ export function PodLogsDialog({ pod, workloadTarget, onClose }: PodLogsDialogPro
   const [previous, setPrevious] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
+  const [autoScroll, setAutoScroll] = useState(true);
   const [connected, setConnected] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -117,9 +118,10 @@ export function PodLogsDialog({ pod, workloadTarget, onClose }: PodLogsDialogPro
   }, [pod, workloadTarget, effectiveContainer, previous]);
 
   useEffect(() => {
+    if (!autoScroll) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [lines]);
+  }, [lines, autoScroll]);
 
   const filteredLines = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -204,7 +206,11 @@ export function PodLogsDialog({ pod, workloadTarget, onClose }: PodLogsDialogPro
               className="h-8 pl-8 text-xs"
             />
           </div>
-          <Button size="sm" variant="outline" className="h-8" onClick={() => setLines([])}>
+          <label className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs">
+            <Switch checked={autoScroll} onCheckedChange={setAutoScroll} />
+            <span className="font-mono text-[11px]">Auto-scroll</span>
+          </label>
+          <Button size="sm" variant="outline" className="h-8" onClick={() => setLines([])} aria-label="Limpar logs">
             <Trash2 className="h-3.5 w-3.5" />
           </Button>
           <Button size="sm" variant="outline" className="h-8" onClick={downloadLog}>

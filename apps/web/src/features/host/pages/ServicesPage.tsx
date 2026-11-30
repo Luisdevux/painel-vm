@@ -69,6 +69,8 @@ export function ServicesPage() {
   const [liveJournal, setLiveJournal] = useState(false);
   const [liveEntries, setLiveEntries] = useState<JournalEntry[]>([]);
   const [liveConnected, setLiveConnected] = useState(false);
+  const [autoScrollJournal, setAutoScrollJournal] = useState(true);
+  const [journalTextFilter, setJournalTextFilter] = useState('');
   const journalEndRef = useRef<HTMLDivElement | null>(null);
 
   // Unit file editor dialog
@@ -143,15 +145,19 @@ export function ServicesPage() {
 
     return () => {
       active = false;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       ws.close();
     };
   }, [activeTab, liveJournal, debouncedJournalUnit, journalPriority, journalLines]);
 
   useEffect(() => {
-    if (liveJournal) {
+    if (liveJournal && autoScrollJournal) {
       journalEndRef.current?.scrollIntoView({ behavior: 'auto' });
     }
-  }, [liveEntries.length, liveJournal]);
+  }, [liveEntries.length, liveJournal, autoScrollJournal]);
 
   const actionMutation = useMutation({
     mutationFn: ({ unit, action }: { unit: string; action: SystemdAction }) =>
@@ -230,7 +236,13 @@ export function ServicesPage() {
     setUnitDialogOpen(true);
   };
 
-  const displayedJournalEntries = liveJournal ? liveEntries : (journalQuery.data?.entries ?? []);
+  const displayedJournalEntries = useMemo(() => {
+    const raw = liveJournal ? liveEntries : (journalQuery.data?.entries ?? []);
+    const q = journalTextFilter.trim().toLowerCase();
+    return q
+      ? raw.filter((e) => e.message.toLowerCase().includes(q) || e.unit.toLowerCase().includes(q))
+      : raw;
+  }, [liveJournal, liveEntries, journalQuery.data?.entries, journalTextFilter]);
 
   return (
     <div>
@@ -447,11 +459,23 @@ export function ServicesPage() {
               <option value={200}>200 linhas</option>
               <option value={500}>500 linhas</option>
             </select>
+            <Input
+              placeholder="Filtrar texto nos logs..."
+              value={journalTextFilter}
+              onChange={(e) => setJournalTextFilter(e.target.value)}
+              className="w-full font-mono text-xs sm:w-56"
+            />
             <label className="flex cursor-pointer items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 text-xs">
               <Switch checked={liveJournal} onCheckedChange={setLiveJournal} />
               <Radio className={`h-3.5 w-3.5 ${liveConnected ? 'animate-pulse text-emerald-500' : 'text-muted-foreground'}`} />
               <span className="font-mono">Ao vivo (-f)</span>
             </label>
+            {liveJournal && (
+              <label className="flex cursor-pointer items-center gap-1.5 rounded-md border bg-card px-2.5 py-1.5 text-xs">
+                <Switch checked={autoScrollJournal} onCheckedChange={setAutoScrollJournal} />
+                <span className="font-mono">Auto-scroll</span>
+              </label>
+            )}
             {!liveJournal && (
               <Button
                 size="sm"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -24,7 +24,8 @@ export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
   const [shell, setShell] = useState<'sh' | 'bash' | 'ash'>('sh');
   const [status, setStatus] = useState<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   const [reconnectKey, setReconnectKey] = useState(0);
-  const elRef = useRef<HTMLDivElement | null>(null);
+  // Callback ref garante que o efeito rode assim que o DialogPortal montar o nó DOM
+  const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
 
   // Calcula container válido de forma síncrona evitando conexão duplicada / container de outro pod
   const effectiveContainer = pod
@@ -38,10 +39,10 @@ export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
   }, [pod?.namespace, pod?.name]);
 
   useEffect(() => {
-    if (!pod || !elRef.current) return;
+    if (!pod || !hostEl) return;
 
     let active = true;
-    const el = elRef.current;
+    const el = hostEl;
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: '"JetBrains Mono", ui-monospace, monospace',
@@ -138,7 +139,7 @@ export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
       ws.close();
       term.dispose();
     };
-  }, [pod, effectiveContainer, shell, reconnectKey, requestSudo]);
+  }, [pod, hostEl, effectiveContainer, shell, reconnectKey, requestSudo]);
 
   return (
     <Dialog open={Boolean(pod)} onOpenChange={(o) => !o && onClose()}>
@@ -182,7 +183,7 @@ export function PodExecDialog({ pod, onClose }: PodExecDialogProps) {
           </select>
         </div>
 
-        <div ref={elRef} className="flex-1 overflow-hidden rounded-lg border bg-[#09090b] p-2" />
+        <div ref={setHostEl} className="flex-1 overflow-hidden rounded-lg border bg-[#09090b] p-2" />
       </DialogContent>
     </Dialog>
   );

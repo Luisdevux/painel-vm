@@ -1,7 +1,14 @@
 export interface DiffLine {
   type: 'same' | 'added' | 'removed';
   lineNum: number;
+  oldLineNum: number | null;
+  newLineNum: number | null;
   text: string;
+}
+
+export interface SideBySideDiffRow {
+  left: DiffLine | null;
+  right: DiffLine | null;
 }
 
 export function computeLcsLineDiff(before: string, after: string): DiffLine[] {
@@ -18,10 +25,16 @@ export function computeLcsLineDiff(before: string, after: string): DiffLine[] {
       const a = oldLines[i];
       const b = newLines[i];
       if (a === b) {
-        if (a !== undefined) diff.push({ type: 'same', lineNum: i + 1, text: a });
+        if (a !== undefined) {
+          diff.push({ type: 'same', lineNum: i + 1, oldLineNum: i + 1, newLineNum: i + 1, text: a });
+        }
       } else {
-        if (a !== undefined) diff.push({ type: 'removed', lineNum: i + 1, text: a });
-        if (b !== undefined) diff.push({ type: 'added', lineNum: i + 1, text: b });
+        if (a !== undefined) {
+          diff.push({ type: 'removed', lineNum: i + 1, oldLineNum: i + 1, newLineNum: null, text: a });
+        }
+        if (b !== undefined) {
+          diff.push({ type: 'added', lineNum: i + 1, oldLineNum: null, newLineNum: i + 1, text: b });
+        }
       }
     }
     return diff;
@@ -43,24 +56,56 @@ export function computeLcsLineDiff(before: string, after: string): DiffLine[] {
   let j = 0;
   while (i < m && j < n) {
     if (oldLines[i] === newLines[j]) {
-      diff.push({ type: 'same', lineNum: j + 1, text: oldLines[i]! });
+      diff.push({ type: 'same', lineNum: j + 1, oldLineNum: i + 1, newLineNum: j + 1, text: oldLines[i]! });
       i++;
       j++;
     } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
-      diff.push({ type: 'removed', lineNum: i + 1, text: oldLines[i]! });
+      diff.push({ type: 'removed', lineNum: i + 1, oldLineNum: i + 1, newLineNum: null, text: oldLines[i]! });
       i++;
     } else {
-      diff.push({ type: 'added', lineNum: j + 1, text: newLines[j]! });
+      diff.push({ type: 'added', lineNum: j + 1, oldLineNum: null, newLineNum: j + 1, text: newLines[j]! });
       j++;
     }
   }
   while (i < m) {
-    diff.push({ type: 'removed', lineNum: i + 1, text: oldLines[i]! });
+    diff.push({ type: 'removed', lineNum: i + 1, oldLineNum: i + 1, newLineNum: null, text: oldLines[i]! });
     i++;
   }
   while (j < n) {
-    diff.push({ type: 'added', lineNum: j + 1, text: newLines[j]! });
+    diff.push({ type: 'added', lineNum: j + 1, oldLineNum: null, newLineNum: j + 1, text: newLines[j]! });
     j++;
   }
   return diff;
+}
+
+/**
+ * Agrupa blocos contíguos de remoções e adições em linhas pareadas lado a lado,
+ * mantendo o alinhamento vertical entre o arquivo original e o proposto.
+ */
+export function buildSideBySideRows(diff: DiffLine[]): SideBySideDiffRow[] {
+  const rows: SideBySideDiffRow[] = [];
+  let idx = 0;
+  while (idx < diff.length) {
+    const cur = diff[idx]!;
+    if (cur.type === 'same') {
+      rows.push({ left: cur, right: cur });
+      idx++;
+      continue;
+    }
+    const removed: DiffLine[] = [];
+    const added: DiffLine[] = [];
+    while (idx < diff.length && diff[idx]!.type !== 'same') {
+      if (diff[idx]!.type === 'removed') removed.push(diff[idx]!);
+      else added.push(diff[idx]!);
+      idx++;
+    }
+    const maxLen = Math.max(removed.length, added.length);
+    for (let k = 0; k < maxLen; k++) {
+      rows.push({
+        left: removed[k] ?? null,
+        right: added[k] ?? null,
+      });
+    }
+  }
+  return rows;
 }

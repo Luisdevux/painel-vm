@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { queryKeys } from '@/core/query/query-client';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 
 export function DockerUnavailableCard({ overview }: { overview?: DockerOverview }) {
   const qc = useQueryClient();
@@ -19,12 +19,29 @@ export function DockerUnavailableCard({ overview }: { overview?: DockerOverview 
   const [installing, setInstalling] = useState(false);
   const [installLog, setInstallLog] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
+  const mountedRef = useRef(true);
+  const logRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      wsRef.current?.close();
+      mountedRef.current = false;
+      const ws = wsRef.current;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+        wsRef.current = null;
+      }
     };
   }, []);
+
+  useEffect(() => {
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [installLog]);
 
   const handleInstallDocker = async () => {
     if (
@@ -37,7 +54,7 @@ export function DockerUnavailableCard({ overview }: { overview?: DockerOverview 
     ) {
       return;
     }
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -50,6 +67,7 @@ export function DockerUnavailableCard({ overview }: { overview?: DockerOverview 
     wsRef.current = ws;
 
     ws.onmessage = (ev) => {
+      if (!mountedRef.current) return;
       try {
         const msg = JSON.parse(String(ev.data)) as {
           type?: string;
@@ -77,12 +95,13 @@ export function DockerUnavailableCard({ overview }: { overview?: DockerOverview 
       }
     };
     ws.onerror = () => {
+      if (!mountedRef.current) return;
       setInstalling(false);
       toast.error('Conexão WebSocket interrompida durante a instalação.');
     };
     ws.onclose = () => {
       wsRef.current = null;
-      setInstalling(false);
+      if (mountedRef.current) setInstalling(false);
     };
   };
 
@@ -117,7 +136,10 @@ export function DockerUnavailableCard({ overview }: { overview?: DockerOverview 
           </p>
         </div>
         {installLog && (
-          <pre className="max-h-64 overflow-auto rounded-lg border bg-black p-3 font-mono text-[11px] text-emerald-300">
+          <pre
+            ref={logRef}
+            className="max-h-64 overflow-auto rounded-lg border bg-black p-3 font-mono text-[11px] text-emerald-300"
+          >
             {installLog}
           </pre>
         )}

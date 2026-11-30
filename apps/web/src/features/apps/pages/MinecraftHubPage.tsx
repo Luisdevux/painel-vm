@@ -47,9 +47,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { snippetsApi } from '@/features/settings/api/snippets.api';
 import { appsApi } from '../api/apps.api';
+import { MinecraftLogsPanel } from '../components/MinecraftLogsPanel';
 
 interface RconHistoryItem {
   id: string;
@@ -79,7 +80,7 @@ export function MinecraftHubPage() {
 
   const modInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
-  const logsEndRef = useRef<HTMLDivElement | null>(null);
+  const [activeTab, setActiveTab] = useState('console');
 
   // Config modal
   const [configOpen, setConfigOpen] = useState(false);
@@ -92,12 +93,9 @@ export function MinecraftHubPage() {
     backupsDir: '',
   });
 
-  // RCON & live logs
+  // RCON
   const [rconCmd, setRconCmd] = useState('');
   const [rconHistory, setRconHistory] = useState<RconHistoryItem[]>([]);
-  const [liveLogs, setLiveLogs] = useState<string[]>([]);
-  const [logsConnected, setLogsConnected] = useState(false);
-  const [autoScrollLogs, setAutoScrollLogs] = useState(true);
 
   // Mods & Backups upload progress
   const [modSearch, setModSearch] = useState('');
@@ -170,77 +168,10 @@ export function MinecraftHubPage() {
     }
   }, [jsonQuery.data, selectedJsonFile]);
 
-  // Live Pod Logs WebSocket conectado ao endpoint nativo K8s
+  // Coordenadas do pod para o painel isolado de logs (montado apenas na aba Console)
   const podNs = activeConfig?.namespace;
   const podName = statusQuery.data?.podName;
   const containerName = activeConfig?.containerName;
-
-  useEffect(() => {
-    if (!podNs || !podName) {
-      setLogsConnected(false);
-      return;
-    }
-
-    let active = true;
-    let partialLine = '';
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const q = new URLSearchParams({
-      ns: podNs,
-      pod: podName,
-      tailLines: '120',
-    });
-    if (containerName) q.set('container', containerName);
-
-    const ws = new WebSocket(`${proto}://${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
-    ws.onopen = () => {
-      if (!active) return;
-      setLogsConnected(true);
-      setLiveLogs([]);
-    };
-    ws.onmessage = (ev) => {
-      if (!active) return;
-      try {
-        const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string };
-        if (msg.type === 'log' && msg.data) {
-          const combined = partialLine + msg.data;
-          const parts = combined.split(/\r?\n/);
-          partialLine = parts.pop() ?? '';
-          const lines = parts.filter((l) => l.length > 0);
-          if (lines.length > 0) {
-            setLiveLogs((prev) => [...prev.slice(-400), ...lines]);
-          }
-        } else if (msg.type === 'error' && msg.message) {
-          setLiveLogs((prev) => [...prev, `[erro] ${msg.message}`]);
-        }
-      } catch {
-        // noop
-      }
-    };
-    ws.onclose = () => {
-      if (!active) return;
-      if (partialLine.length > 0) {
-        const tail = partialLine;
-        partialLine = '';
-        setLiveLogs((prev) => [...prev.slice(-400), tail]);
-      }
-      setLogsConnected(false);
-    };
-
-    return () => {
-      active = false;
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      ws.close();
-    };
-  }, [podNs, podName, containerName]);
-
-  useEffect(() => {
-    if (autoScrollLogs) {
-      logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [liveLogs, autoScrollLogs]);
 
   const refreshAll = () => {
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
@@ -401,7 +332,7 @@ export function MinecraftHubPage() {
 
   const handleUploadMod = async (file: File | undefined) => {
     if (!file) return;
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -420,7 +351,7 @@ export function MinecraftHubPage() {
 
   const handleUploadBackup = async (file: File | undefined) => {
     if (!file) return;
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -435,6 +366,18 @@ export function MinecraftHubPage() {
     } finally {
       setBackupUploadPct(null);
     }
+  };
+
+  const handleDownloadBackup = async (fileName: string) => {
+    if (!isSudoValid(session)) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    const a = document.createElement('a');
+    a.href = appsApi.backupDownloadUrl(fileName);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   };
 
   const filteredMods = useMemo(() => {
@@ -549,7 +492,7 @@ export function MinecraftHubPage() {
             </CardContent>
           </Card>
 
-          <Tabs defaultValue="console" className="space-y-4">
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
             <TabsList className="flex-wrap">
               <TabsTrigger value="console" className="gap-1.5">
                 <Terminal className="h-3.5 w-3.5" /> Console RCON & Logs
@@ -653,40 +596,14 @@ export function MinecraftHubPage() {
                   </CardContent>
                 </Card>
 
-                {/* LIVE LOGS */}
-                <Card className="flex flex-col">
-                  <CardHeader className="flex flex-row items-center justify-between pb-2">
-                    <div>
-                      <CardTitle className="flex items-center gap-2 text-sm">
-                        Logs ao Vivo do Pod
-                        <Badge variant={logsConnected ? 'success' : 'secondary'} className="text-[10px]">
-                          {logsConnected ? 'Stream ativo' : 'Desconectado'}
-                        </Badge>
-                      </CardTitle>
-                      <CardDescription className="font-mono text-[11px]">
-                        {st.podName ?? 'Nenhum pod ativo'}
-                      </CardDescription>
-                    </div>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-xs">
-                      <Switch checked={autoScrollLogs} onCheckedChange={setAutoScrollLogs} />
-                      <span>Auto-scroll</span>
-                    </label>
-                  </CardHeader>
-                  <CardContent className="flex-1">
-                    <div className="h-[395px] overflow-y-auto rounded-md border bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
-                      {liveLogs.length === 0 ? (
-                        <p className="text-zinc-500">Aguardando linhas de log do container...</p>
-                      ) : (
-                        liveLogs.map((line, i) => (
-                          <div key={i} className="whitespace-pre-wrap break-all">
-                            {line}
-                          </div>
-                        ))
-                      )}
-                      <div ref={logsEndRef} />
-                    </div>
-                  </CardContent>
-                </Card>
+                {/* LIVE LOGS (componente isolado — monta somente com a aba Console ativa) */}
+                {activeTab === 'console' && (
+                  <MinecraftLogsPanel
+                    podNs={podNs}
+                    podName={podName}
+                    containerName={containerName}
+                  />
+                )}
               </div>
             </TabsContent>
 
@@ -996,10 +913,15 @@ export function MinecraftHubPage() {
                               </td>
                               <td className="whitespace-nowrap px-4 py-2.5 text-right">
                                 <div className="inline-flex gap-1">
-                                  <Button size="sm" variant="ghost" className="h-7 px-2" asChild title="Baixar backup">
-                                    <a href={appsApi.backupDownloadUrl(bk.fileName)}>
-                                      <Download className="h-3.5 w-3.5" />
-                                    </a>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2"
+                                    title="Baixar backup (PIN)"
+                                    aria-label={`Baixar backup ${bk.fileName}`}
+                                    onClick={() => void handleDownloadBackup(bk.fileName)}
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
                                   </Button>
                                   <Button
                                     size="sm"

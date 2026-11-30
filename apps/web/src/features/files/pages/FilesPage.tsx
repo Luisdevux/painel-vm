@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { javascript } from '@codemirror/lang-javascript';
 import { json } from '@codemirror/lang-json';
 import { markdown } from '@codemirror/lang-markdown';
@@ -54,9 +54,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
-import { computeLcsLineDiff } from '@/core/utils/diff';
+import { buildSideBySideRows, computeLcsLineDiff } from '@/core/utils/diff';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { filesApi } from '../api/files.api';
 import { FileTailDialog } from '../components/FileTailDialog';
 import { InlineTerminalDrawer } from '../components/InlineTerminalDrawer';
@@ -177,21 +177,30 @@ export function FilesPage() {
   );
   const isDirty = Boolean(isEditorSynced && editorContent !== originalContent);
 
+  const confirmDiscardIfDirty = async (actionLabel: string): Promise<boolean> => {
+    if (!isDirty) return true;
+    return confirm({
+      title: 'Descartar alterações não salvas?',
+      description: `Existem modificações não salvas no editor atual. Deseja descartá-las e ${actionLabel}?`,
+      confirmLabel: 'Descartar',
+    });
+  };
+
   const selectFileSafely = async (nextPath: string | null) => {
     if (nextPath === selectedFile) return;
-    if (isDirty) {
-      const ok = await confirm({
-        title: 'Descartar alterações não salvas?',
-        description: 'Existem modificações não salvas no editor atual. Deseja descartá-las e trocar de arquivo?',
-        confirmLabel: 'Descartar',
-      });
-      if (!ok) return;
-    }
+    if (!(await confirmDiscardIfDirty('trocar de arquivo'))) return;
     setShowDiffDialog(false);
     setLoadedFileKey(null);
     setOriginalContent('');
     setEditorContent('');
     setSelectedFile(nextPath);
+  };
+
+  const navigateDirSafely = async (nextDir: string) => {
+    if (nextDir === currentPath) return;
+    if (!(await confirmDiscardIfDirty('trocar de diretório'))) return;
+    setShowDiffDialog(false);
+    setCurrentPath(nextDir);
   };
 
   const invalidateDir = () => {
@@ -230,13 +239,13 @@ export function FilesPage() {
     isEditorSynced && isDirty && !fileQuery.data?.truncated && !writeMutation.isPending,
   );
 
-  const triggerSave = () => {
+  const triggerSave = useCallback(() => {
     if (!selectedFile || !canSave) return;
     writeMutation.mutate({ path: selectedFile, content: editorContent, rootMode });
-  };
+  }, [selectedFile, canSave, editorContent, rootMode, writeMutation]);
 
   const handleDownload = async (targetPath: string) => {
-    if (rootMode && !session?.sudoActive) {
+    if (rootMode && !isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -352,7 +361,8 @@ export function FilesPage() {
   });
 
   const handleToggleRootMode = async (checked: boolean) => {
-    if (checked && !session?.sudoActive) {
+    if (!(await confirmDiscardIfDirty('alternar o escopo de navegação'))) return;
+    if (checked && !isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -367,7 +377,7 @@ export function FilesPage() {
   };
 
   const handleToggleTerminal = async () => {
-    if (!showTerminal && rootMode && !session?.sudoActive) {
+    if (!showTerminal && !isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -376,7 +386,7 @@ export function FilesPage() {
 
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    if (rootMode && !session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -396,14 +406,14 @@ export function FilesPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && canSave) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && selectedFile && !mediaKind) {
         e.preventDefault();
-        triggerSave();
+        if (canSave) triggerSave();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [selectedFile, mediaKind, canSave, triggerSave]);
 
   const breadcrumbs = useMemo(() => {
     const parts = currentPath.split('/').filter(Boolean);
@@ -422,6 +432,7 @@ export function FilesPage() {
     () => (showDiffDialog ? computeLcsLineDiff(originalContent, editorContent) : []),
     [showDiffDialog, originalContent, editorContent],
   );
+  const sideBySideRows = useMemo(() => buildSideBySideRows(diffLines), [diffLines]);
 
   const extensions = useMemo(
     () => (selectedFile ? getLanguageExtension(selectedFile) : []),
@@ -490,8 +501,9 @@ export function FilesPage() {
                   size="icon"
                   variant="ghost"
                   className="h-7 w-7"
-                  onClick={() => setCurrentPath(listQuery.data!.parentPath!)}
+                  onClick={() => void navigateDirSafely(listQuery.data!.parentPath!)}
                   title="Subir um nível"
+                  aria-label="Subir um nível"
                 >
                   <ArrowUp className="h-3.5 w-3.5" />
                 </Button>
@@ -501,7 +513,7 @@ export function FilesPage() {
                   {idx > 0 && <ChevronRight className="mx-0.5 h-3 w-3 text-muted-foreground" />}
                   <button
                     type="button"
-                    onClick={() => setCurrentPath(bc.path)}
+                    onClick={() => void navigateDirSafely(bc.path)}
                     className="rounded px-1.5 py-0.5 hover:bg-muted"
                   >
                     {bc.label}
@@ -758,7 +770,7 @@ export function FilesPage() {
                         type="button"
                         onClick={() => {
                           if (entry.isDirectory) {
-                            setCurrentPath(entry.path);
+                            void navigateDirSafely(entry.path);
                           } else {
                             void selectFileSafely(entry.path);
                           }
@@ -1041,38 +1053,44 @@ export function FilesPage() {
           {diffLines.filter((l) => l.type !== 'same').length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">Nenhuma diferença detectada.</p>
           ) : diffMode === 'side-by-side' ? (
-            <div className="grid max-h-[55vh] grid-cols-2 gap-2 overflow-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
-              <div className="space-y-0.5 border-r border-zinc-800 pr-2">
-                <div className="mb-1 text-[10px] font-semibold uppercase text-zinc-400">Original (Disco)</div>
-                {diffLines
-                  .filter((l) => l.type !== 'added')
-                  .map((line, i) => (
-                    <div
-                      key={i}
-                      className={line.type === 'removed' ? 'bg-rose-500/20 text-rose-300' : 'text-zinc-500'}
-                    >
-                      <span className="mr-2 inline-block w-7 select-none text-right opacity-60">
-                        {line.lineNum}
-                      </span>
-                      <span className="whitespace-pre-wrap break-all">{line.text}</span>
-                    </div>
-                  ))}
+            <div className="max-h-[55vh] overflow-auto rounded-md border bg-zinc-950 font-mono text-xs text-zinc-100">
+              <div className="sticky top-0 z-10 grid grid-cols-2 border-b border-zinc-800 bg-zinc-900/95 text-[10px] font-semibold uppercase text-zinc-400">
+                <div className="border-r border-zinc-800 px-3 py-1.5">Original (Disco)</div>
+                <div className="px-3 py-1.5">Proposto (Editor)</div>
               </div>
-              <div className="space-y-0.5 pl-1">
-                <div className="mb-1 text-[10px] font-semibold uppercase text-zinc-400">Proposto (Editor)</div>
-                {diffLines
-                  .filter((l) => l.type !== 'removed')
-                  .map((line, i) => (
+              <div className="divide-y divide-zinc-900/60">
+                {sideBySideRows.map((row, i) => (
+                  <div key={i} className="grid grid-cols-2">
                     <div
-                      key={i}
-                      className={line.type === 'added' ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-500'}
+                      className={`flex border-r border-zinc-800 px-2 py-0.5 ${
+                        row.left?.type === 'removed'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : row.left
+                            ? 'text-zinc-500'
+                            : 'bg-zinc-900/40 text-transparent'
+                      }`}
                     >
-                      <span className="mr-2 inline-block w-7 select-none text-right opacity-60">
-                        {line.lineNum}
+                      <span className="mr-2 inline-block w-7 shrink-0 select-none text-right opacity-60">
+                        {row.left?.oldLineNum ?? ''}
                       </span>
-                      <span className="whitespace-pre-wrap break-all">{line.text}</span>
+                      <span className="whitespace-pre-wrap break-all">{row.left?.text ?? ' '}</span>
                     </div>
-                  ))}
+                    <div
+                      className={`flex px-2 py-0.5 ${
+                        row.right?.type === 'added'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : row.right
+                            ? 'text-zinc-500'
+                            : 'bg-zinc-900/40 text-transparent'
+                      }`}
+                    >
+                      <span className="mr-2 inline-block w-7 shrink-0 select-none text-right opacity-60">
+                        {row.right?.newLineNum ?? ''}
+                      </span>
+                      <span className="whitespace-pre-wrap break-all">{row.right?.text ?? ' '}</span>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           ) : (

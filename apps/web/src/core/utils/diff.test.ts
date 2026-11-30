@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeLcsLineDiff } from './diff';
+import { buildSideBySideRows, computeLcsLineDiff } from './diff';
 
 describe('computeLcsLineDiff', () => {
   it('detecta linhas iguais, removidas e adicionadas corretamente', () => {
@@ -16,6 +16,13 @@ describe('computeLcsLineDiff', () => {
       'replicas: 3',
       'env: prod',
     ]);
+
+    const rows = buildSideBySideRows(diff);
+    expect(rows).toHaveLength(4);
+    expect(rows[2]?.left?.oldLineNum).toBe(3);
+    expect(rows[2]?.right?.newLineNum).toBe(3);
+    expect(rows[3]?.left).toBeNull();
+    expect(rows[3]?.right?.text).toBe('env: prod');
   });
 
   it('usa fallback linear seguro para arquivos grandes sem travar memória', () => {

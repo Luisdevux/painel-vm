@@ -32,7 +32,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { useSystemStatus } from '@/features/overview/hooks/use-overview';
 import { hostApi } from '../api/host.api';
 
@@ -47,6 +47,8 @@ export function PackagesPowerPage() {
   const [aptStreaming, setAptStreaming] = useState(false);
   const [aptLog, setAptLog] = useState<string>('');
   const wsRef = useRef<WebSocket | null>(null);
+  const aptLogRef = useRef<HTMLPreElement | null>(null);
+  const mountedRef = useRef(true);
   const [pkgSearch, setPkgSearch] = useState('');
   const [pkgQueryTerm, setPkgQueryTerm] = useState('');
   const [confirmHost, setConfirmHost] = useState('');
@@ -60,10 +62,25 @@ export function PackagesPowerPage() {
   const [dmesgOnlyErrors, setDmesgOnlyErrors] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      wsRef.current?.close();
+      mountedRef.current = false;
+      const ws = wsRef.current;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+        wsRef.current = null;
+      }
     };
   }, []);
+
+  useEffect(() => {
+    const el = aptLogRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [aptLog]);
 
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: queryKeys.host.packages,
@@ -100,7 +117,7 @@ export function PackagesPowerPage() {
     packages?: string[],
   ) => {
     if (aptStreaming) return;
-    if (!session?.sudoActive) {
+    if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
@@ -115,6 +132,7 @@ export function PackagesPowerPage() {
     wsRef.current = ws;
 
     ws.onmessage = (ev) => {
+      if (!mountedRef.current) return;
       try {
         const msg = JSON.parse(String(ev.data)) as {
           type?: string;
@@ -146,12 +164,13 @@ export function PackagesPowerPage() {
       }
     };
     ws.onerror = () => {
+      if (!mountedRef.current) return;
       setAptStreaming(false);
       toast.error('Conexão WebSocket APT interrompida.');
     };
     ws.onclose = () => {
       wsRef.current = null;
-      setAptStreaming(false);
+      if (mountedRef.current) setAptStreaming(false);
     };
   };
 
@@ -410,7 +429,10 @@ export function PackagesPowerPage() {
               </div>
 
               {aptLog && (
-                <pre className="max-h-72 overflow-auto rounded-lg border bg-black p-3 font-mono text-[11px] text-zinc-200">
+                <pre
+                  ref={aptLogRef}
+                  className="max-h-72 overflow-auto rounded-lg border bg-black p-3 font-mono text-[11px] text-zinc-200"
+                >
                   {aptLog}
                 </pre>
               )}

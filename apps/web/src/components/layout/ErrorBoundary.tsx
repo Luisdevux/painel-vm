@@ -9,15 +9,27 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
+  isChunkError: boolean;
+}
+
+function isChunkLoadFailure(error: Error): boolean {
+  const msg = `${error?.name ?? ''} ${error?.message ?? ''}`;
+  return /ChunkLoadError|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(
+    msg,
+  );
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  override state: ErrorBoundaryState = { hasError: false, message: '' };
+  override state: ErrorBoundaryState = { hasError: false, message: '', isChunkError: false };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    const isChunkError = isChunkLoadFailure(error);
     return {
       hasError: true,
-      message: error?.message || 'Erro inesperado ao renderizar este módulo.',
+      isChunkError,
+      message: isChunkError
+        ? 'Uma nova versão do painel foi implantada. Recarregue a página para carregar os módulos atualizados.'
+        : error?.message || 'Erro inesperado ao renderizar este módulo.',
     };
   }
 
@@ -26,7 +38,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   private handleRetry = () => {
-    this.setState({ hasError: false, message: '' });
+    this.setState({ hasError: false, message: '', isChunkError: false });
   };
 
   override render() {
@@ -38,13 +50,17 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               <AlertTriangle className="h-6 w-6" />
             </div>
             <div className="space-y-1">
-              <h2 className="text-base font-semibold">Falha ao carregar a tela</h2>
-              <p className="text-xs text-muted-foreground break-words">{this.state.message}</p>
+              <h2 className="text-base font-semibold">
+                {this.state.isChunkError ? 'Atualização do painel disponível' : 'Falha ao carregar a tela'}
+              </h2>
+              <p className="break-words text-xs text-muted-foreground">{this.state.message}</p>
             </div>
             <div className="flex items-center justify-center gap-2 pt-1">
-              <Button size="sm" variant="outline" onClick={this.handleRetry}>
-                Tentar novamente
-              </Button>
+              {!this.state.isChunkError && (
+                <Button size="sm" variant="outline" onClick={this.handleRetry}>
+                  Tentar novamente
+                </Button>
+              )}
               <Button size="sm" onClick={() => window.location.reload()}>
                 <RefreshCw className="h-3.5 w-3.5" /> Recarregar página
               </Button>

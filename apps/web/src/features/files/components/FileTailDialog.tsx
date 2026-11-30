@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Search, Trash2 } from 'lucide-react';
+import { useSudo } from '@/app/providers/SudoProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -10,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 
 interface FileTailDialogProps {
   filePath: string | null;
@@ -18,10 +20,13 @@ interface FileTailDialogProps {
 }
 
 export function FileTailDialog({ filePath, rootMode, onClose }: FileTailDialogProps) {
+  const { requestSudo } = useSudo();
   const [lines, setLines] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
+  const [autoScroll, setAutoScroll] = useState(true);
   const [connected, setConnected] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reconnectKey, setReconnectKey] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -47,7 +52,12 @@ export function FileTailDialog({ filePath, rootMode, onClose }: FileTailDialogPr
     ws.onmessage = (e) => {
       if (!active) return;
       try {
-        const msg = JSON.parse(String(e.data)) as { type?: string; data?: string; message?: string };
+        const msg = JSON.parse(String(e.data)) as {
+          type?: string;
+          code?: string;
+          data?: string;
+          message?: string;
+        };
         if (msg.type === 'log' && typeof msg.data === 'string') {
           const combined = partial + msg.data;
           const parts = combined.split(/\r?\n/);
@@ -58,6 +68,11 @@ export function FileTailDialog({ filePath, rootMode, onClose }: FileTailDialogPr
           }
         } else if (msg.type === 'error') {
           setErrorMsg(msg.message ?? 'Erro no tail ao vivo.');
+          if (msg.code === 'SUDO_REQUIRED') {
+            void requestSudo().then((unlocked) => {
+              if (active && unlocked) setReconnectKey((k) => k + 1);
+            });
+          }
         }
       } catch {
         // noop
@@ -78,12 +93,13 @@ export function FileTailDialog({ filePath, rootMode, onClose }: FileTailDialogPr
       ws.onclose = null;
       ws.close();
     };
-  }, [filePath, rootMode]);
+  }, [filePath, rootMode, reconnectKey, requestSudo]);
 
   useEffect(() => {
+    if (!autoScroll) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [lines]);
+  }, [lines, autoScroll]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -114,8 +130,8 @@ export function FileTailDialog({ filePath, rootMode, onClose }: FileTailDialogPr
           <DialogDescription>Stream em tempo real via WebSocket (últimas 200 linhas + novas).</DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[180px] flex-1">
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={filter}
@@ -124,7 +140,11 @@ export function FileTailDialog({ filePath, rootMode, onClose }: FileTailDialogPr
               className="h-8 pl-8 text-xs"
             />
           </div>
-          <Button size="sm" variant="outline" className="h-8" onClick={() => setLines([])}>
+          <label className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs">
+            <Switch checked={autoScroll} onCheckedChange={setAutoScroll} />
+            <span className="font-mono text-[11px]">Auto-scroll</span>
+          </label>
+          <Button size="sm" variant="outline" className="h-8" onClick={() => setLines([])} aria-label="Limpar linhas">
             <Trash2 className="h-3.5 w-3.5" />
           </Button>
           <Button size="sm" variant="outline" className="h-8" onClick={downloadLog}>
