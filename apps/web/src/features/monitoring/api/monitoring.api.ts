@@ -3,9 +3,13 @@ import type {
   AlertChannelView,
   AlertRule,
   AlertsOverviewResponse,
+  CloudflareApiConfigPublic,
+  CloudflareDnsRecord,
+  CloudflareTunnelRoute,
   CloudflareTunnelStatus,
   CreateAlertChannelBody,
   CreateAlertRuleBody,
+  CreateCloudflareDnsBody,
   CreateHealthCheckBody,
   DiskCleanupBody,
   DiskCleanupResult,
@@ -16,6 +20,8 @@ import type {
   HealthCheckTargetView,
   MetricsHistoryResponse,
   MetricsRange,
+  PublishCloudflareAppBody,
+  SaveCloudflareApiConfigBody,
   TopConsumersResponse,
   UpdateAlertChannelBody,
   UpdateAlertRuleBody,
@@ -30,6 +36,29 @@ export const monitoringApi = {
   cleanupDisk: (body: DiskCleanupBody) =>
     apiClient.post<DiskCleanupResult>('/api/monitoring/disk/cleanup', body),
   getCloudflare: () => apiClient.get<CloudflareTunnelStatus>('/api/monitoring/cloudflare'),
+  getCloudflareApiConfig: () =>
+    apiClient.get<CloudflareApiConfigPublic>('/api/monitoring/cloudflare/api/config'),
+  saveCloudflareApiConfig: (body: SaveCloudflareApiConfigBody) =>
+    apiClient.put<CloudflareApiConfigPublic>('/api/monitoring/cloudflare/api/config', body),
+  getCloudflareRoutes: () =>
+    apiClient.get<{ configured: boolean; routes: CloudflareTunnelRoute[] }>(
+      '/api/monitoring/cloudflare/api/routes',
+    ),
+  saveCloudflareRoutes: (routes: CloudflareTunnelRoute[]) =>
+    apiClient.put<CloudflareTunnelRoute[]>('/api/monitoring/cloudflare/api/routes', { routes }),
+  publishCloudflareApp: (body: PublishCloudflareAppBody) =>
+    apiClient.post<{ routes: CloudflareTunnelRoute[]; dnsCreated: boolean; dnsMessage: string }>(
+      '/api/monitoring/cloudflare/api/publish',
+      body,
+    ),
+  getCloudflareDns: () =>
+    apiClient.get<{ configured: boolean; records: CloudflareDnsRecord[] }>(
+      '/api/monitoring/cloudflare/api/dns',
+    ),
+  createCloudflareDns: (body: CreateCloudflareDnsBody) =>
+    apiClient.post<CloudflareDnsRecord>('/api/monitoring/cloudflare/api/dns', body),
+  deleteCloudflareDns: (id: string) =>
+    apiClient.delete<{ ok: boolean }>(`/api/monitoring/cloudflare/api/dns/${encodeURIComponent(id)}`),
   getHealthChecks: () => apiClient.get<HealthCheckListResponse>('/api/monitoring/health-checks'),
   getHealthCheckHistory: (id: string, range: HealthCheckHistoryRange) =>
     apiClient.get<HealthCheckHistoryResponse>(

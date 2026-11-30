@@ -481,4 +481,79 @@ describe('API Integration (Fase 1)', () => {
     expect(blockedRegistry.statusCode).toBe(403);
     expect(blockedRegistry.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
+
+  it('expõe Backups S3/R2, Bancos de Dados e Cloudflare API com proteção PIN e segredos mascarados', async () => {
+    const bkpOverview = await ctx.app.inject({ method: 'GET', url: '/api/backups/overview' });
+    expect(bkpOverview.statusCode).toBe(200);
+    expect(bkpOverview.json().s3.configured).toBe(false);
+    expect(bkpOverview.json().policies.length).toBeGreaterThanOrEqual(1);
+
+    const dbList = await ctx.app.inject({ method: 'GET', url: '/api/databases/instances' });
+    expect(dbList.statusCode).toBe(200);
+    expect(Array.isArray(dbList.json())).toBe(true);
+
+    const cfCfg = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/cloudflare/api/config' });
+    expect(cfCfg.statusCode).toBe(200);
+    expect(cfCfg.json().configured).toBe(false);
+
+    const blockedS3 = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/backups/s3',
+      payload: {
+        endpoint: 'https://r2.example.com',
+        region: 'auto',
+        bucket: 'demo-bucket',
+        accessKeyId: 'AKIAEXAMPLE123',
+        secretAccessKey: 'super-secret-key',
+      },
+    });
+    expect(blockedS3.statusCode).toBe(403);
+    expect(blockedS3.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    const savedS3 = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/backups/s3',
+      headers: { cookie: cookiePair },
+      payload: {
+        provider: 'r2',
+        endpoint: 'https://r2.example.com',
+        region: 'auto',
+        bucket: 'demo-bucket',
+        accessKeyId: 'AKIAEXAMPLE123',
+        secretAccessKey: 'super-secret-key',
+      },
+    });
+    expect(savedS3.statusCode).toBe(200);
+    expect(savedS3.json().configured).toBe(true);
+    expect(savedS3.body).not.toContain('super-secret-key');
+
+    const savedCf = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/monitoring/cloudflare/api/config',
+      headers: { cookie: cookiePair },
+      payload: {
+        apiToken: 'cf-super-secret-token-xyz',
+        accountId: '0123456789abcdef0123456789abcdef',
+        tunnelId: '11111111-2222-3333-4444-555555555555',
+        zoneId: 'abcdef0123456789abcdef0123456789',
+        zoneName: 'exemplo.com',
+      },
+    });
+    expect(savedCf.statusCode).toBe(200);
+    expect(savedCf.json().configured).toBe(true);
+    expect(savedCf.body).not.toContain('cf-super-secret-token-xyz');
+  });
 });

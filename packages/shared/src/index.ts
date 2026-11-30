@@ -11,3 +11,5 @@ export * from './schemas/apps.schema.js';
 export * from './schemas/docker.schema.js';
 export * from './schemas/alerts.schema.js';
 export * from './schemas/git.schema.js';
+export * from './schemas/backups.schema.js';
+export * from './schemas/databases.schema.js';

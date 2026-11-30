@@ -1,14 +1,161 @@
-import { useState } from 'react';
-import { Cloud, Globe, RefreshCw, TerminalSquare, TriangleAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Cloud,
+  Globe,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Save,
+  TerminalSquare,
+  Trash2,
+  TriangleAlert,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ApiClientError } from '@/core/api/api-client';
+import { queryKeys } from '@/core/query/query-client';
+import { monitoringApi } from '../api/monitoring.api';
 import { useCloudflareStatus } from '../hooks/use-monitoring';
 
 export function CloudflareTunnelPanel() {
+  const qc = useQueryClient();
   const { data, isLoading, refetch, isFetching } = useCloudflareStatus();
   const [showLogs, setShowLogs] = useState(false);
+
+  // Config API Cloudflare
+  const [cfToken, setCfToken] = useState('');
+  const [cfAccountId, setCfAccountId] = useState('');
+  const [cfTunnelId, setCfTunnelId] = useState('');
+  const [cfZoneId, setCfZoneId] = useState('');
+  const [cfZoneName, setCfZoneName] = useState('');
+  const [hydratedCf, setHydratedCf] = useState(false);
+
+  // Publicar App 1-Clique
+  const [pubHost, setPubHost] = useState('');
+  const [pubService, setPubService] = useState('http://localhost:80');
+  const [pubPath, setPubPath] = useState('');
+  const [pubCreateDns, setPubCreateDns] = useState(true);
+
+  // Novo registro DNS
+  const [dnsType, setDnsType] = useState<'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX'>('CNAME');
+  const [dnsName, setDnsName] = useState('');
+  const [dnsContent, setDnsContent] = useState('');
+  const [dnsProxied, setDnsProxied] = useState(true);
+
+  const apiConfigQuery = useQuery({
+    queryKey: queryKeys.monitoring.cloudflareApiConfig,
+    queryFn: monitoringApi.getCloudflareApiConfig,
+  });
+
+  const apiConfigured = Boolean(apiConfigQuery.data?.configured);
+
+  const routesQuery = useQuery({
+    queryKey: queryKeys.monitoring.cloudflareRoutes,
+    queryFn: monitoringApi.getCloudflareRoutes,
+    enabled: apiConfigured,
+  });
+
+  const dnsQuery = useQuery({
+    queryKey: queryKeys.monitoring.cloudflareDns,
+    queryFn: monitoringApi.getCloudflareDns,
+    enabled: apiConfigured,
+  });
+
+  useEffect(() => {
+    const cfg = apiConfigQuery.data;
+    if (cfg && !hydratedCf) {
+      setCfAccountId(cfg.accountId);
+      setCfTunnelId(cfg.tunnelId);
+      setCfZoneId(cfg.zoneId);
+      setCfZoneName(cfg.zoneName);
+      setHydratedCf(true);
+    }
+  }, [apiConfigQuery.data, hydratedCf]);
+
+  const saveConfigMutation = useMutation({
+    mutationFn: () =>
+      monitoringApi.saveCloudflareApiConfig({
+        apiToken: cfToken.trim() || undefined,
+        accountId: cfAccountId.trim(),
+        tunnelId: cfTunnelId.trim(),
+        zoneId: cfZoneId.trim(),
+        zoneName: cfZoneName.trim(),
+      }),
+    onSuccess: () => {
+      toast.success('Credenciais Cloudflare API salvas criptografadas (AES-256-GCM).');
+      setCfToken('');
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareApiConfig });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar Cloudflare API.'),
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: () =>
+      monitoringApi.publishCloudflareApp({
+        hostname: pubHost.trim(),
+        service: pubService.trim(),
+        path: pubPath.trim() || undefined,
+        createDnsCname: pubCreateDns,
+      }),
+    onSuccess: (res) => {
+      toast.success(`Rota publicada no Tunnel! ${res.dnsMessage}`);
+      setPubHost('');
+      setPubPath('');
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Falha ao publicar rota.'),
+  });
+
+  const removeRouteMutation = useMutation({
+    mutationFn: (idxToRemove: number) => {
+      const current = routesQuery.data?.routes ?? [];
+      const next = current.filter((_, i) => i !== idxToRemove);
+      return monitoringApi.saveCloudflareRoutes(next);
+    },
+    onSuccess: () => {
+      toast.success('Rota removida do Tunnel.');
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao atualizar rotas.'),
+  });
+
+  const createDnsMutation = useMutation({
+    mutationFn: () =>
+      monitoringApi.createCloudflareDns({
+        type: dnsType,
+        name: dnsName.trim(),
+        content: dnsContent.trim(),
+        proxied: dnsType === 'TXT' || dnsType === 'MX' ? false : dnsProxied,
+        ttl: 1,
+      }),
+    onSuccess: (created) => {
+      toast.success(`DNS ${created.type} ${created.name} criado.`);
+      setDnsName('');
+      setDnsContent('');
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar registro DNS.'),
+  });
+
+  const deleteDnsMutation = useMutation({
+    mutationFn: monitoringApi.deleteCloudflareDns,
+    onSuccess: () => {
+      toast.success('Registro DNS removido.');
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover registro DNS.'),
+  });
 
   return (
     <Card>
@@ -16,100 +163,367 @@ export function CloudflareTunnelPanel() {
         <div>
           <CardTitle className="flex items-center gap-2">
             <Cloud className="h-4 w-4 text-sky-400" />
-            Cloudflare Tunnel (cloudflared)
+            Cloudflare Tunnel &amp; DNS Manager
           </CardTitle>
           <CardDescription>
-            Status do túnel outbound QUIC, PoPs conectados e detecção de versão.
+            Status do daemon QUIC, gestão de Public Hostnames do Tunnel e registros DNS via Cloudflare API v4.
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
           <Badge variant={data?.healthy ? 'success' : 'destructive'}>
             {data?.healthy ? 'Online' : 'Indisponível'}
           </Badge>
-          <Button size="sm" variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              void refetch();
+              void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+              void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+            }}
+            disabled={isFetching}
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
             Atualizar
           </Button>
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-4">
-        {isLoading || !data ? (
-          <Skeleton className="h-28 w-full" />
-        ) : (
-          <>
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div className="rounded-lg border bg-muted/30 p-3">
-                <div className="text-xs text-muted-foreground">Modo de Execução</div>
-                <div className="mt-1 font-mono text-sm font-semibold">
-                  {data.mode} {data.podName ? `(${data.podName})` : ''}
+      <CardContent>
+        <Tabs defaultValue="status" className="space-y-4">
+          <TabsList className="flex-wrap">
+            <TabsTrigger value="status" className="gap-1.5">
+              <Cloud className="h-3.5 w-3.5" /> Status Daemon
+            </TabsTrigger>
+            <TabsTrigger value="routes" className="gap-1.5">
+              <Rocket className="h-3.5 w-3.5" /> Rotas Tunnel ({routesQuery.data?.routes.length ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="dns" className="gap-1.5">
+              <Globe className="h-3.5 w-3.5" /> DNS Records ({dnsQuery.data?.records.length ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="config" className="gap-1.5">
+              <KeyRound className="h-3.5 w-3.5" /> Config API
+            </TabsTrigger>
+          </TabsList>
+
+          {/* STATUS DO DAEMON */}
+          <TabsContent value="status" className="space-y-4">
+            {isLoading || !data ? (
+              <Skeleton className="h-28 w-full" />
+            ) : (
+              <>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div className="rounded-lg border bg-muted/30 p-3">
+                    <div className="text-xs text-muted-foreground">Modo de Execução</div>
+                    <div className="mt-1 font-mono text-sm font-semibold">
+                      {data.mode} {data.podName ? `(${data.podName})` : ''}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border bg-muted/30 p-3">
+                    <div className="text-xs text-muted-foreground">Conexões QUIC</div>
+                    <div className="mt-1 font-mono text-sm font-semibold tabular-nums">
+                      {data.activeConnections} ativas
+                    </div>
+                  </div>
+                  <div className="rounded-lg border bg-muted/30 p-3">
+                    <div className="text-xs text-muted-foreground">Versão</div>
+                    <div className="mt-1 font-mono text-sm font-semibold">{data.version ?? '—'}</div>
+                  </div>
+                  <div className="rounded-lg border bg-muted/30 p-3">
+                    <div className="text-xs text-muted-foreground">PoPs Cloudflare</div>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {data.edgeLocations.length > 0 ? (
+                        data.edgeLocations.map((loc) => (
+                          <Badge key={loc} variant="info" className="font-mono text-[10px]">
+                            <Globe className="h-2.5 w-2.5" />
+                            {loc.toUpperCase()}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="font-mono text-xs text-muted-foreground">—</span>
+                      )}
+                    </div>
+                  </div>
                 </div>
+
+                {data.latestVersionHint && (
+                  <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
+                    <TriangleAlert className="h-4 w-4 shrink-0" />
+                    <span>
+                      Atualização disponível do <code className="font-mono">cloudflared</code>:{' '}
+                      <strong>{data.version}</strong> → <strong>{data.latestVersionHint}</strong>.
+                    </span>
+                  </div>
+                )}
+
+                {data.error && (
+                  <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 font-mono text-xs text-rose-400">
+                    {data.error}
+                  </p>
+                )}
+
+                {data.recentLogs.length > 0 && (
+                  <div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setShowLogs((prev) => !prev)}
+                    >
+                      <TerminalSquare className="h-3.5 w-3.5" />
+                      {showLogs ? 'Ocultar logs recentes' : `Ver últimos ${data.recentLogs.length} logs`}
+                    </Button>
+                    {showLogs && (
+                      <pre className="mt-2 max-h-60 overflow-auto rounded-lg border bg-black p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+                        {data.recentLogs.join('\n')}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </TabsContent>
+
+          {/* ROTAS DO TUNNEL + PUBLICAR 1-CLIQUE */}
+          <TabsContent value="routes" className="space-y-4">
+            {!apiConfigured ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                Configure o Token da Cloudflare API na aba &quot;Config API&quot; para gerenciar Public Hostnames e
+                publicar apps em 1 clique.
+              </p>
+            ) : (
+              <>
+                <div className="space-y-2.5 rounded-lg border bg-muted/20 p-3 text-xs">
+                  <div className="font-semibold">Publicar Rota 1-Clique (Tunnel + CNAME DNS)</div>
+                  <div className="grid gap-2 sm:grid-cols-[1fr_1fr_110px]">
+                    <Input
+                      value={pubHost}
+                      onChange={(e) => setPubHost(e.target.value)}
+                      placeholder="app.seudominio.com"
+                      className="h-8 font-mono text-xs"
+                    />
+                    <Input
+                      value={pubService}
+                      onChange={(e) => setPubService(e.target.value)}
+                      placeholder="http://traefik.kube-system.svc.cluster.local:80"
+                      className="h-8 font-mono text-xs"
+                    />
+                    <Input
+                      value={pubPath}
+                      onChange={(e) => setPubPath(e.target.value)}
+                      placeholder="Path (opc.)"
+                      className="h-8 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <Switch checked={pubCreateDns} onCheckedChange={setPubCreateDns} />
+                      <span>Criar automaticamente CNAME proxied na Zona DNS</span>
+                    </label>
+                    <Button
+                      size="sm"
+                      disabled={!pubHost.trim() || !pubService.trim() || publishMutation.isPending}
+                      onClick={() => publishMutation.mutate()}
+                    >
+                      <Rocket className="h-3.5 w-3.5" /> Publicar Rota (PIN)
+                    </Button>
+                  </div>
+                </div>
+
+                {routesQuery.isLoading ? (
+                  <Skeleton className="h-32 w-full" />
+                ) : !routesQuery.data?.routes.length ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    Nenhuma rota remota configurada neste Tunnel.
+                  </p>
+                ) : (
+                  <div className="divide-y rounded-lg border font-mono text-xs">
+                    {routesQuery.data.routes.map((r, idx) => (
+                      <div key={`${r.hostname}-${r.path ?? ''}-${idx}`} className="flex items-center justify-between gap-2 px-3 py-2">
+                        <div className="min-w-0">
+                          <a
+                            href={`https://${r.hostname}${r.path ?? ''}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-primary hover:underline"
+                          >
+                            https://{r.hostname}
+                            {r.path ?? ''}
+                          </a>
+                          <div className="truncate text-[11px] text-muted-foreground">→ {r.service}</div>
+                        </div>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-500"
+                          disabled={removeRouteMutation.isPending}
+                          onClick={() => {
+                            if (window.confirm(`Remover rota "${r.hostname}" do Cloudflare Tunnel?`)) {
+                              removeRouteMutation.mutate(idx);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </TabsContent>
+
+          {/* DNS RECORDS */}
+          <TabsContent value="dns" className="space-y-4">
+            {!apiConfigured ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                Configure a Cloudflare API na aba &quot;Config API&quot; para gerenciar registros DNS.
+              </p>
+            ) : (
+              <>
+                <div className="grid gap-2 rounded-lg border bg-muted/20 p-3 text-xs sm:grid-cols-[90px_1fr_1fr_auto_auto]">
+                  <select
+                    value={dnsType}
+                    onChange={(e) => setDnsType(e.target.value as typeof dnsType)}
+                    className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
+                  >
+                    {(['CNAME', 'A', 'AAAA', 'TXT', 'MX'] as const).map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <Input
+                    value={dnsName}
+                    onChange={(e) => setDnsName(e.target.value)}
+                    placeholder="sub.seudominio.com"
+                    className="h-8 font-mono text-xs"
+                  />
+                  <Input
+                    value={dnsContent}
+                    onChange={(e) => setDnsContent(e.target.value)}
+                    placeholder="destino / IP / valor"
+                    className="h-8 font-mono text-xs"
+                  />
+                  <label className="flex items-center gap-1.5 px-1">
+                    <Switch checked={dnsProxied} onCheckedChange={setDnsProxied} />
+                    <span>Proxy</span>
+                  </label>
+                  <Button
+                    size="sm"
+                    className="h-8"
+                    disabled={!dnsName.trim() || !dnsContent.trim() || createDnsMutation.isPending}
+                    onClick={() => createDnsMutation.mutate()}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Criar
+                  </Button>
+                </div>
+
+                {dnsQuery.isLoading ? (
+                  <Skeleton className="h-40 w-full" />
+                ) : (
+                  <div className="max-h-80 divide-y overflow-auto rounded-lg border font-mono text-xs">
+                    {(dnsQuery.data?.records ?? []).map((rec) => (
+                      <div key={rec.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <Badge variant="outline" className="text-[10px]">
+                              {rec.type}
+                            </Badge>
+                            <span className="truncate font-semibold">{rec.name}</span>
+                            {rec.proxied && <Badge variant="warning">Proxied</Badge>}
+                          </div>
+                          <div className="truncate text-[11px] text-muted-foreground">{rec.content}</div>
+                        </div>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-500"
+                          disabled={deleteDnsMutation.isPending}
+                          onClick={() => {
+                            if (window.confirm(`Excluir registro DNS ${rec.type} ${rec.name}?`)) {
+                              deleteDnsMutation.mutate(rec.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </TabsContent>
+
+          {/* CONFIG API CLOUDFLARE */}
+          <TabsContent value="config" className="max-w-xl space-y-3 text-xs">
+            <p className="text-muted-foreground">
+              Crie um API Token no painel Cloudflare com permissões{' '}
+              <code>Account:Cloudflare Tunnel:Edit</code> e <code>Zone:DNS:Edit</code>. Armazenado criptografado
+              (AES-256-GCM).
+            </p>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">
+                API Token {apiConfigQuery.data?.tokenPreview ? `(atual: ${apiConfigQuery.data.tokenPreview})` : ''}
+              </label>
+              <Input
+                type="password"
+                value={cfToken}
+                onChange={(e) => setCfToken(e.target.value)}
+                placeholder="Deixe vazio para manter o token atual"
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Account ID</label>
+                <Input
+                  value={cfAccountId}
+                  onChange={(e) => setCfAccountId(e.target.value)}
+                  placeholder="32 caracteres hex"
+                  className="font-mono text-xs"
+                />
               </div>
-              <div className="rounded-lg border bg-muted/30 p-3">
-                <div className="text-xs text-muted-foreground">Conexões QUIC</div>
-                <div className="mt-1 font-mono text-sm font-semibold tabular-nums">
-                  {data.activeConnections} ativas
-                </div>
-              </div>
-              <div className="rounded-lg border bg-muted/30 p-3">
-                <div className="text-xs text-muted-foreground">Versão</div>
-                <div className="mt-1 font-mono text-sm font-semibold">
-                  {data.version ?? '—'}
-                </div>
-              </div>
-              <div className="rounded-lg border bg-muted/30 p-3">
-                <div className="text-xs text-muted-foreground">PoPs Cloudflare</div>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {data.edgeLocations.length > 0 ? (
-                    data.edgeLocations.map((loc) => (
-                      <Badge key={loc} variant="info" className="font-mono text-[10px]">
-                        <Globe className="h-2.5 w-2.5" />
-                        {loc.toUpperCase()}
-                      </Badge>
-                    ))
-                  ) : (
-                    <span className="font-mono text-xs text-muted-foreground">—</span>
-                  )}
-                </div>
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Tunnel ID (UUID)</label>
+                <Input
+                  value={cfTunnelId}
+                  onChange={(e) => setCfTunnelId(e.target.value)}
+                  placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                  className="font-mono text-xs"
+                />
               </div>
             </div>
-
-            {data.latestVersionHint && (
-              <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
-                <TriangleAlert className="h-4 w-4 shrink-0" />
-                <span>
-                  Atualização disponível do <code className="font-mono">cloudflared</code>:{' '}
-                  <strong>{data.version}</strong> → <strong>{data.latestVersionHint}</strong>.
-                </span>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Zone ID</label>
+                <Input
+                  value={cfZoneId}
+                  onChange={(e) => setCfZoneId(e.target.value)}
+                  placeholder="32 caracteres hex"
+                  className="font-mono text-xs"
+                />
               </div>
-            )}
-
-            {data.error && (
-              <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 font-mono text-xs text-rose-400">
-                {data.error}
-              </p>
-            )}
-
-            {data.recentLogs.length > 0 && (
-              <div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs"
-                  onClick={() => setShowLogs((prev) => !prev)}
-                >
-                  <TerminalSquare className="h-3.5 w-3.5" />
-                  {showLogs ? 'Ocultar logs recentes' : `Ver últimos ${data.recentLogs.length} logs`}
-                </Button>
-                {showLogs && (
-                  <pre className="mt-2 max-h-60 overflow-auto rounded-lg border bg-black p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
-                    {data.recentLogs.join('\n')}
-                  </pre>
-                )}
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Domínio Principal (opcional)</label>
+                <Input
+                  value={cfZoneName}
+                  onChange={(e) => setCfZoneName(e.target.value)}
+                  placeholder="seudominio.com"
+                  className="font-mono text-xs"
+                />
               </div>
-            )}
-          </>
-        )}
+            </div>
+            <Button
+              size="sm"
+              disabled={!cfAccountId.trim() || !cfTunnelId.trim() || !cfZoneId.trim() || saveConfigMutation.isPending}
+              onClick={() => saveConfigMutation.mutate()}
+            >
+              <Save className="h-3.5 w-3.5" /> Salvar Credenciais Cloudflare (PIN)
+            </Button>
+          </TabsContent>
+        </Tabs>
       </CardContent>
     </Card>
   );

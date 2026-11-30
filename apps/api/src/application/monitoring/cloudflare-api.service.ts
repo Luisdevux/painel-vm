@@ -1,0 +1,285 @@
+import type {
+  CloudflareApiConfigPublic,
+  CloudflareDnsRecord,
+  CloudflareTunnelRoute,
+  CreateCloudflareDnsBody,
+  PublishCloudflareAppBody,
+  SaveCloudflareApiConfigBody,
+} from '@vmcontrol/shared';
+import { AppError, ValidationError } from '../../domain/errors/app-error.js';
+import { maskSecretValue } from '../../infrastructure/security/crypto-vault.js';
+import type { EncryptedSettingsService } from '../../infrastructure/security/encrypted-settings.service.js';
+
+interface StoredCfConfig {
+  apiToken: string;
+  accountId: string;
+  tunnelId: string;
+  zoneId: string;
+  zoneName: string;
+}
+
+interface CfEnvelope<T> {
+  success: boolean;
+  errors?: Array<{ code: number; message: string }>;
+  result?: T;
+}
+
+const VAULT_CF_KEY = 'cloudflare:api';
+const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
+
+export class CloudflareApiService {
+  constructor(private readonly vault: EncryptedSettingsService) {}
+
+  private async getStored(): Promise<StoredCfConfig | null> {
+    return this.vault.getSecret<StoredCfConfig | null>(VAULT_CF_KEY, null);
+  }
+
+  private toPublic(cfg: StoredCfConfig | null): CloudflareApiConfigPublic {
+    if (!cfg) {
+      return {
+        configured: false,
+        accountId: '',
+        tunnelId: '',
+        zoneId: '',
+        zoneName: '',
+        tokenPreview: '',
+      };
+    }
+    return {
+      configured: Boolean(cfg.apiToken && cfg.accountId && cfg.tunnelId && cfg.zoneId),
+      accountId: cfg.accountId,
+      tunnelId: cfg.tunnelId,
+      zoneId: cfg.zoneId,
+      zoneName: cfg.zoneName,
+      tokenPreview: maskSecretValue(cfg.apiToken, 4, 4),
+    };
+  }
+
+  async getPublicConfig(): Promise<CloudflareApiConfigPublic> {
+    return this.toPublic(await this.getStored());
+  }
+
+  async saveConfig(body: SaveCloudflareApiConfigBody): Promise<CloudflareApiConfigPublic> {
+    const current = await this.getStored();
+    const apiToken = body.apiToken?.trim() || current?.apiToken || '';
+    if (!apiToken) {
+      throw new ValidationError('Cloudflare API Token é obrigatório na configuração inicial.');
+    }
+    const next: StoredCfConfig = {
+      apiToken,
+      accountId: body.accountId.trim(),
+      tunnelId: body.tunnelId.trim(),
+      zoneId: body.zoneId.trim(),
+      zoneName: body.zoneName.trim(),
+    };
+    await this.vault.setSecret(VAULT_CF_KEY, next);
+    return this.toPublic(next);
+  }
+
+  private async cfRequest<T>(
+    cfg: StoredCfConfig,
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    apiPath: string,
+    body?: unknown,
+  ): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const res = await fetch(`${CF_API_BASE}${apiPath}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${cfg.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+      const json = (await res.json().catch(() => ({}))) as CfEnvelope<T>;
+      if (!res.ok || !json.success) {
+        const msg =
+          json.errors?.map((e) => e.message).join('; ') || `Cloudflare API HTTP ${res.status}`;
+        throw new AppError(res.status >= 400 && res.status < 600 ? res.status : 502, 'COMMAND_FAILED', msg);
+      }
+      return json.result as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async requireConfig(): Promise<StoredCfConfig> {
+    const cfg = await this.getStored();
+    if (!cfg || !cfg.apiToken || !cfg.accountId || !cfg.tunnelId || !cfg.zoneId) {
+      throw new ValidationError(
+        'Configure primeiro o Cloudflare API Token, Account ID, Tunnel ID e Zone ID.',
+      );
+    }
+    return cfg;
+  }
+
+  async getTunnelRoutes(): Promise<{ configured: boolean; routes: CloudflareTunnelRoute[] }> {
+    const cfg = await this.getStored();
+    if (!cfg || !cfg.apiToken || !cfg.accountId || !cfg.tunnelId) {
+      return { configured: false, routes: [] };
+    }
+    const result = await this.cfRequest<{
+      config?: { ingress?: Array<{ hostname?: string; service: string; path?: string }> };
+    }>(cfg, 'GET', `/accounts/${encodeURIComponent(cfg.accountId)}/cfd_tunnel/${encodeURIComponent(cfg.tunnelId)}/configurations`);
+
+    const ingress = result?.config?.ingress ?? [];
+    const routes: CloudflareTunnelRoute[] = ingress
+      .filter((r) => Boolean(r.hostname))
+      .map((r) => ({
+        hostname: r.hostname!,
+        service: r.service,
+        ...(r.path ? { path: r.path } : {}),
+      }));
+
+    return { configured: true, routes };
+  }
+
+  async saveTunnelRoutes(routes: CloudflareTunnelRoute[]): Promise<CloudflareTunnelRoute[]> {
+    const cfg = await this.requireConfig();
+    const currentRes = await this.cfRequest<{
+      config?: { ingress?: Array<{ hostname?: string; service: string; path?: string }>; [k: string]: unknown };
+    }>(cfg, 'GET', `/accounts/${encodeURIComponent(cfg.accountId)}/cfd_tunnel/${encodeURIComponent(cfg.tunnelId)}/configurations`);
+
+    const existingConfig = currentRes?.config ?? {};
+    const existingIngress = existingConfig.ingress ?? [];
+    const catchAll = existingIngress.find((r) => !r.hostname) ?? { service: 'http_status:404' };
+
+    const nextIngress = [
+      ...routes.map((r) => ({
+        hostname: r.hostname.trim(),
+        service: r.service.trim(),
+        ...(r.path?.trim() ? { path: r.path.trim() } : {}),
+      })),
+      catchAll,
+    ];
+
+    await this.cfRequest(
+      cfg,
+      'PUT',
+      `/accounts/${encodeURIComponent(cfg.accountId)}/cfd_tunnel/${encodeURIComponent(cfg.tunnelId)}/configurations`,
+      { config: { ...existingConfig, ingress: nextIngress } },
+    );
+
+    return routes;
+  }
+
+  async listDnsRecords(): Promise<{ configured: boolean; records: CloudflareDnsRecord[] }> {
+    const cfg = await this.getStored();
+    if (!cfg || !cfg.apiToken || !cfg.zoneId) {
+      return { configured: false, records: [] };
+    }
+    const result = await this.cfRequest<
+      Array<{
+        id: string;
+        type: string;
+        name: string;
+        content: string;
+        proxied?: boolean;
+        ttl: number;
+        modified_on?: string;
+      }>
+    >(cfg, 'GET', `/zones/${encodeURIComponent(cfg.zoneId)}/dns_records?per_page=100`);
+
+    return {
+      configured: true,
+      records: (result ?? []).map((r) => ({
+        id: r.id,
+        type: r.type,
+        name: r.name,
+        content: r.content,
+        proxied: Boolean(r.proxied),
+        ttl: r.ttl,
+        modifiedOn: r.modified_on ?? null,
+      })),
+    };
+  }
+
+  async createDnsRecord(body: CreateCloudflareDnsBody): Promise<CloudflareDnsRecord> {
+    const cfg = await this.requireConfig();
+    const created = await this.cfRequest<{
+      id: string;
+      type: string;
+      name: string;
+      content: string;
+      proxied?: boolean;
+      ttl: number;
+      modified_on?: string;
+    }>(cfg, 'POST', `/zones/${encodeURIComponent(cfg.zoneId)}/dns_records`, {
+      type: body.type,
+      name: body.name,
+      content: body.content,
+      proxied: body.proxied,
+      ttl: body.ttl,
+    });
+
+    return {
+      id: created.id,
+      type: created.type,
+      name: created.name,
+      content: created.content,
+      proxied: Boolean(created.proxied),
+      ttl: created.ttl,
+      modifiedOn: created.modified_on ?? null,
+    };
+  }
+
+  async deleteDnsRecord(recordId: string): Promise<void> {
+    const cfg = await this.requireConfig();
+    await this.cfRequest(
+      cfg,
+      'DELETE',
+      `/zones/${encodeURIComponent(cfg.zoneId)}/dns_records/${encodeURIComponent(recordId)}`,
+    );
+  }
+
+  async publishAppRoute(body: PublishCloudflareAppBody): Promise<{
+    routes: CloudflareTunnelRoute[];
+    dnsCreated: boolean;
+    dnsMessage: string;
+  }> {
+    const cfg = await this.requireConfig();
+    const { routes } = await this.getTunnelRoutes();
+    const hostLower = body.hostname.trim().toLowerCase();
+
+    const filtered = routes.filter(
+      (r) => !(r.hostname.toLowerCase() === hostLower && (r.path ?? '') === (body.path?.trim() ?? '')),
+    );
+    const nextRoutes: CloudflareTunnelRoute[] = [
+      {
+        hostname: hostLower,
+        service: body.service.trim(),
+        ...(body.path?.trim() ? { path: body.path.trim() } : {}),
+      },
+      ...filtered,
+    ];
+    await this.saveTunnelRoutes(nextRoutes);
+
+    let dnsCreated = false;
+    let dnsMessage = 'Criação automática de DNS desativada.';
+    if (body.createDnsCname) {
+      const targetCname = `${cfg.tunnelId}.cfargotunnel.com`;
+      const existing = await this.listDnsRecords();
+      const alreadyExists = existing.records.some(
+        (r) => r.name.toLowerCase() === hostLower && (r.type === 'CNAME' || r.type === 'A'),
+      );
+      if (alreadyExists) {
+        dnsMessage = `Registro DNS para ${hostLower} já existia e foi mantido.`;
+      } else {
+        await this.createDnsRecord({
+          type: 'CNAME',
+          name: hostLower,
+          content: targetCname,
+          proxied: true,
+          ttl: 1,
+        });
+        dnsCreated = true;
+        dnsMessage = `CNAME proxied criado: ${hostLower} → ${targetCname}`;
+      }
+    }
+
+    return { routes: nextRoutes, dnsCreated, dnsMessage };
+  }
+}

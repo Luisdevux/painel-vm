@@ -72,6 +72,12 @@ const MinecraftHubPage = lazy(() =>
 const ProjectsHubPage = lazy(() =>
   import('@/features/apps/pages/ProjectsHubPage').then((m) => ({ default: m.ProjectsHubPage })),
 );
+const BackupsPage = lazy(() =>
+  import('@/features/backups/pages/BackupsPage').then((m) => ({ default: m.BackupsPage })),
+);
+const DatabasesPage = lazy(() =>
+  import('@/features/databases/pages/DatabasesPage').then((m) => ({ default: m.DatabasesPage })),
+);
 const AuditPage = lazy(() =>
   import('@/features/audit/pages/AuditPage').then((m) => ({ default: m.AuditPage })),
 );
@@ -115,6 +121,8 @@ export function AppRouter() {
               <Route path="/files" element={<FilesPage />} />
               <Route path="/minecraft" element={<MinecraftHubPage />} />
               <Route path="/projects" element={<ProjectsHubPage />} />
+              <Route path="/databases" element={<DatabasesPage />} />
+              <Route path="/backups" element={<BackupsPage />} />
               <Route path="/audit" element={<AuditPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,0 +1,474 @@
+import { spawn } from 'node:child_process';
+import { PassThrough, Writable } from 'node:stream';
+import type {
+  DatabaseCatalogItem,
+  DatabaseEngine,
+  DatabaseInspect,
+  DatabaseInstance,
+} from '@vmcontrol/shared';
+import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import type { K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
+import type { BackupService } from '../backups/backup.service.js';
+import type { DockerService } from '../docker/docker.service.js';
+
+const SAFE_DB_NAME_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+
+function detectEngine(image: string, name: string): DatabaseEngine | null {
+  const hay = `${image} ${name}`.toLowerCase();
+  if (/(^|[/:_-])(mongo|mongodb)([:_-]|$)/.test(hay)) return 'mongodb';
+  if (/(^|[/:_-])(postgres|postgresql|postgis|timescaledb)([:_-]|$)/.test(hay)) return 'postgres';
+  if (/(^|[/:_-])(redis|valkey|dragonfly)([:_-]|$)/.test(hay)) return 'redis';
+  return null;
+}
+
+function assertSafeDbName(name?: string): string | undefined {
+  if (!name?.trim()) return undefined;
+  const trimmed = name.trim();
+  if (!SAFE_DB_NAME_RE.test(trimmed)) {
+    throw new ValidationError('Nome do banco de dados inválido.');
+  }
+  return trimmed;
+}
+
+export class DatabaseService {
+  constructor(
+    private readonly k8sProvider: K8sClientProvider,
+    private readonly dockerService: DockerService,
+    private readonly backupService: BackupService,
+  ) {}
+
+  async listInstances(): Promise<DatabaseInstance[]> {
+    const instances: DatabaseInstance[] = [];
+
+    // 1. Descobrir em Pods Kubernetes (K3s)
+    if (this.k8sProvider.isAvailable()) {
+      try {
+        const { core } = this.k8sProvider.requireClients();
+        const pods = await core.listPodForAllNamespaces();
+        for (const pod of pods.items ?? []) {
+          const ns = pod.metadata?.namespace ?? 'default';
+          const podName = pod.metadata?.name ?? '';
+          if (!podName || ns === 'kube-system') continue;
+          const containers = pod.spec?.containers ?? [];
+          for (const c of containers) {
+            const engine = detectEngine(c.image ?? '', `${podName}-${c.name}`);
+            if (!engine) continue;
+            const statusObj = (pod.status?.containerStatuses ?? []).find((cs) => cs.name === c.name);
+            instances.push({
+              id: `k8s:${ns}:${podName}:${c.name}`,
+              source: 'k8s',
+              engine,
+              name: `${ns}/${podName}`,
+              namespace: ns,
+              podOrContainer: podName,
+              containerName: c.name,
+              image: c.image ?? 'unknown',
+              status: pod.status?.phase ?? 'Unknown',
+              ready: Boolean(statusObj?.ready),
+            });
+            break;
+          }
+        }
+      } catch {
+        // K3s indisponível — segue para Docker
+      }
+    }
+
+    // 2. Descobrir em Containers Docker
+    try {
+      const containers = await this.dockerService.listContainers(false);
+      for (const c of containers) {
+        const engine = detectEngine(c.image, c.name);
+        if (!engine) continue;
+        instances.push({
+          id: `docker:${c.shortId}`,
+          source: 'docker',
+          engine,
+          name: c.name,
+          namespace: c.composeProject,
+          podOrContainer: c.id,
+          containerName: null,
+          image: c.image,
+          status: c.state,
+          ready: c.state === 'running',
+        });
+      }
+    } catch {
+      // Docker indisponível
+    }
+
+    return instances.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private async findInstance(id: string): Promise<DatabaseInstance> {
+    const all = await this.listInstances();
+    const found = all.find((i) => i.id === id);
+    if (!found) {
+      throw new NotFoundError(`Instância de banco de dados não encontrada: ${id}`);
+    }
+    if (!found.ready) {
+      throw new ValidationError(`A instância "${found.name}" não está em execução/pronta.`);
+    }
+    return found;
+  }
+
+  private async execInInstance(
+    inst: DatabaseInstance,
+    cmd: string[],
+    opts?: { stdin?: Buffer; timeoutMs?: number; maxOutputBytes?: number },
+  ): Promise<{ stdout: Buffer; stderr: string }> {
+    const timeoutMs = opts?.timeoutMs ?? 60_000;
+    const maxBytes = opts?.maxOutputBytes ?? 128 * 1024 * 1024;
+
+    if (inst.source === 'k8s') {
+      const { exec } = this.k8sProvider.requireClients();
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      let totalOut = 0;
+
+      const stdout = new Writable({
+        write(chunk: Buffer, _enc, cb) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalOut += buf.byteLength;
+          if (totalOut <= maxBytes) outChunks.push(buf);
+          cb();
+        },
+      });
+      const stderr = new Writable({
+        write(chunk: Buffer, _enc, cb) {
+          errChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          cb();
+        },
+      });
+      const stdinStream = opts?.stdin ? new PassThrough() : null;
+
+      return new Promise<{ stdout: Buffer; stderr: string }>((resolve, reject) => {
+        let settled = false;
+        let wsConn: { close: () => void } | null = null;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            wsConn?.close();
+          } catch {
+            // noop
+          }
+          reject(new Error('Timeout ao executar comando no pod de banco de dados.'));
+        }, timeoutMs);
+
+        void exec
+          .exec(
+            inst.namespace ?? 'default',
+            inst.podOrContainer,
+            inst.containerName ?? '',
+            cmd,
+            stdout,
+            stderr,
+            stdinStream,
+            false,
+            (status) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              const errText = Buffer.concat(errChunks).toString('utf8').trim();
+              if (status.status && status.status !== 'Success') {
+                reject(new Error(errText || status.message || `Comando falhou (${status.status})`));
+                return;
+              }
+              resolve({ stdout: Buffer.concat(outChunks), stderr: errText });
+            },
+          )
+          .then((conn) => {
+            wsConn = conn;
+            if (stdinStream && opts?.stdin) {
+              stdinStream.end(opts.stdin);
+            }
+          })
+          .catch((err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+          });
+      });
+    }
+
+    // Docker exec nativo via spawn sem shell
+    return new Promise<{ stdout: Buffer; stderr: string }>((resolve, reject) => {
+      const args = ['exec', ...(opts?.stdin ? ['-i'] : []), inst.podOrContainer, ...cmd];
+      const child = spawn('docker', args, { stdio: [opts?.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      let totalOut = 0;
+      const timer = setTimeout(() => {
+        child.kill('SIGTERM');
+        reject(new Error('Timeout ao executar comando no container de banco de dados.'));
+      }, timeoutMs);
+
+      child.stdout?.on('data', (c: Buffer) => {
+        totalOut += c.byteLength;
+        if (totalOut <= maxBytes) outChunks.push(c);
+      });
+      child.stderr?.on('data', (c: Buffer) => errChunks.push(c));
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        const errText = Buffer.concat(errChunks).toString('utf8').trim();
+        if (code !== 0) {
+          reject(new Error(errText || `docker exec falhou (exit ${code})`));
+          return;
+        }
+        resolve({ stdout: Buffer.concat(outChunks), stderr: errText });
+      });
+      if (opts?.stdin && child.stdin) {
+        child.stdin.on('error', () => undefined);
+        child.stdin.end(opts.stdin);
+      }
+    });
+  }
+
+  async inspectInstance(id: string): Promise<DatabaseInspect> {
+    const inst = await this.findInstance(id);
+
+    if (inst.engine === 'mongodb') {
+      const jsEval = `
+        const dbs = db.adminCommand({ listDatabases: 1 });
+        let st = {};
+        try { st = db.adminCommand({ serverStatus: 1 }); } catch (e) {}
+        const bi = db.adminCommand({ buildInfo: 1 });
+        const list = (dbs.databases || []).map((d) => {
+          let cols = null;
+          try { cols = db.getSiblingDB(d.name).getCollectionNames().length; } catch (e) {}
+          return { name: d.name, sizeBytes: Number(d.sizeOnDisk || 0), collectionsOrTables: cols };
+        });
+        print(JSON.stringify({
+          version: bi.version || null,
+          totalSizeBytes: Number(dbs.totalSize || 0),
+          connections: st.connections ? Number(st.connections.current || 0) : null,
+          uptimeSeconds: st.uptime ? Number(st.uptime) : null,
+          databases: list
+        }));
+      `.replace(/\n/g, ' ');
+
+      const shellScript = `
+        AUTH=""
+        if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
+          AUTH="-u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin"
+        fi
+        if command -v mongosh >/dev/null 2>&1; then
+          mongosh --quiet $AUTH --eval '${jsEval.replace(/'/g, "'\\''")}'
+        else
+          mongo --quiet $AUTH --eval '${jsEval.replace(/'/g, "'\\''")}'
+        fi
+      `;
+
+      const { stdout } = await this.execInInstance(inst, ['sh', '-c', shellScript], { timeoutMs: 25_000 });
+      const text = stdout.toString('utf8').trim();
+      const lastLine = text.split(/\r?\n/).reverse().find((l) => l.trim().startsWith('{')) ?? '{}';
+      const parsed = JSON.parse(lastLine) as {
+        version?: string | null;
+        totalSizeBytes?: number | null;
+        connections?: number | null;
+        uptimeSeconds?: number | null;
+        databases?: DatabaseCatalogItem[];
+      };
+
+      return {
+        instance: inst,
+        version: parsed.version ?? null,
+        totalSizeBytes: parsed.totalSizeBytes ?? null,
+        connections: parsed.connections ?? null,
+        uptimeSeconds: parsed.uptimeSeconds ?? null,
+        databases: parsed.databases ?? [],
+        rawSummary: `MongoDB ${parsed.version ?? ''} · ${(parsed.databases ?? []).length} banco(s)`,
+      };
+    }
+
+    if (inst.engine === 'postgres') {
+      const shellScript = `
+        U="\${POSTGRES_USER:-postgres}"
+        D="\${POSTGRES_DB:-postgres}"
+        echo "VER=$(psql -U "$U" -d "$D" -At -c "SHOW server_version;")"
+        echo "CONN=$(psql -U "$U" -d "$D" -At -c "SELECT count(*) FROM pg_stat_activity;")"
+        psql -U "$U" -d "$D" -At -F '|' -c "SELECT datname, pg_database_size(datname) FROM pg_database WHERE datistemplate = false ORDER BY pg_database_size(datname) DESC;"
+      `;
+      const { stdout } = await this.execInInstance(inst, ['sh', '-c', shellScript], { timeoutMs: 25_000 });
+      const lines = stdout.toString('utf8').trim().split(/\r?\n/);
+      let version: string | null = null;
+      let connections: number | null = null;
+      const databases: DatabaseCatalogItem[] = [];
+      let totalSizeBytes = 0;
+
+      for (const line of lines) {
+        if (line.startsWith('VER=')) version = line.slice(4).trim();
+        else if (line.startsWith('CONN=')) connections = Number.parseInt(line.slice(5).trim(), 10) || 0;
+        else if (line.includes('|')) {
+          const [name, sizeStr] = line.split('|');
+          const sizeBytes = Number.parseInt(sizeStr ?? '0', 10) || 0;
+          totalSizeBytes += sizeBytes;
+          if (name) databases.push({ name, sizeBytes, collectionsOrTables: null });
+        }
+      }
+
+      return {
+        instance: inst,
+        version,
+        totalSizeBytes,
+        connections,
+        uptimeSeconds: null,
+        databases,
+        rawSummary: `PostgreSQL ${version ?? ''} · ${databases.length} banco(s)`,
+      };
+    }
+
+    // Redis
+    const redisScript = `
+      AUTH=""
+      if [ -n "$REDIS_PASSWORD" ]; then AUTH="-a $REDIS_PASSWORD --no-auth-warning"; fi
+      redis-cli $AUTH INFO server memory clients keyspace
+    `;
+    const { stdout } = await this.execInInstance(inst, ['sh', '-c', redisScript], { timeoutMs: 20_000 });
+    const raw = stdout.toString('utf8');
+    const kv = new Map<string, string>();
+    const databases: DatabaseCatalogItem[] = [];
+
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line || line.startsWith('#') || !line.includes(':')) continue;
+      const idx = line.indexOf(':');
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      kv.set(k, v);
+      if (/^db\d+$/.test(k)) {
+        const keysMatch = /keys=(\d+)/.exec(v);
+        databases.push({
+          name: k,
+          sizeBytes: null,
+          collectionsOrTables: keysMatch?.[1] ? Number.parseInt(keysMatch[1], 10) : 0,
+        });
+      }
+    }
+
+    return {
+      instance: inst,
+      version: kv.get('redis_version') ?? null,
+      totalSizeBytes: kv.get('used_memory') ? Number.parseInt(kv.get('used_memory')!, 10) : null,
+      connections: kv.get('connected_clients')
+        ? Number.parseInt(kv.get('connected_clients')!, 10)
+        : null,
+      uptimeSeconds: kv.get('uptime_in_seconds')
+        ? Number.parseInt(kv.get('uptime_in_seconds')!, 10)
+        : null,
+      databases,
+      rawSummary: `Redis ${kv.get('redis_version') ?? ''} · ${kv.get('used_memory_human') ?? ''}`,
+    };
+  }
+
+  async createDump(
+    id: string,
+    rawDatabaseName?: string,
+  ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
+    const inst = await this.findInstance(id);
+    const dbName = assertSafeDbName(rawDatabaseName);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const slug = inst.name.replace(/[^a-zA-Z0-9_-]/g, '-');
+
+    if (inst.engine === 'mongodb') {
+      const dbFlag = dbName ? `--db=${dbName}` : '';
+      const script = `
+        AUTH=""
+        if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
+          AUTH="-u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin"
+        fi
+        mongodump $AUTH ${dbFlag} --archive --gzip
+      `;
+      const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], { timeoutMs: 180_000 });
+      return {
+        buffer: stdout,
+        fileName: `${slug}${dbName ? `-${dbName}` : ''}-${stamp}.archive.gz`,
+        contentType: 'application/gzip',
+      };
+    }
+
+    if (inst.engine === 'postgres') {
+      const script = dbName
+        ? `U="\${POSTGRES_USER:-postgres}"; pg_dump -U "$U" -Fc "${dbName}"`
+        : `U="\${POSTGRES_USER:-postgres}"; pg_dumpall -U "$U" | gzip -c`;
+      const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], { timeoutMs: 180_000 });
+      return {
+        buffer: stdout,
+        fileName: `${slug}${dbName ? `-${dbName}` : '-all'}-${stamp}.${dbName ? 'dump' : 'sql.gz'}`,
+        contentType: 'application/octet-stream',
+      };
+    }
+
+    // Redis RDB snapshot
+    const script = `
+      AUTH=""
+      if [ -n "$REDIS_PASSWORD" ]; then AUTH="-a $REDIS_PASSWORD --no-auth-warning"; fi
+      redis-cli $AUTH --rdb -
+    `;
+    const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], { timeoutMs: 120_000 });
+    return {
+      buffer: stdout,
+      fileName: `${slug}-${stamp}.rdb`,
+      contentType: 'application/octet-stream',
+    };
+  }
+
+  async backupToS3(
+    id: string,
+    rawDatabaseName?: string,
+  ): Promise<{ objectKey: string; sizeBytes: number; encrypted: boolean }> {
+    const inst = await this.findInstance(id);
+    const dump = await this.createDump(id, rawDatabaseName);
+    return this.backupService.uploadBufferToS3({
+      subPrefix: `databases/${inst.engine}`,
+      fileName: dump.fileName,
+      buffer: dump.buffer,
+      encrypt: false,
+      policyName: `DB Dump (${inst.engine}: ${inst.name})`,
+      sourceType: `db-${inst.engine}`,
+    });
+  }
+
+  async restoreDump(id: string, dumpBuffer: Buffer, rawDatabaseName?: string): Promise<{ ok: boolean; message: string }> {
+    const inst = await this.findInstance(id);
+    const dbName = assertSafeDbName(rawDatabaseName);
+    if (dumpBuffer.byteLength === 0) {
+      throw new ValidationError('Arquivo de dump está vazio.');
+    }
+
+    if (inst.engine === 'mongodb') {
+      const nsInclude = dbName ? `--nsInclude="${dbName}.*"` : '';
+      const script = `
+        AUTH=""
+        if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
+          AUTH="-u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin"
+        fi
+        mongorestore $AUTH --archive --gzip --drop ${nsInclude}
+      `;
+      const { stderr } = await this.execInInstance(inst, ['sh', '-c', script], {
+        stdin: dumpBuffer,
+        timeoutMs: 240_000,
+      });
+      return { ok: true, message: stderr.slice(-300) || 'mongorestore concluído com sucesso.' };
+    }
+
+    if (inst.engine === 'postgres') {
+      const targetDb = dbName ?? 'postgres';
+      const script = `U="\${POSTGRES_USER:-postgres}"; pg_restore -U "$U" -d "${targetDb}" --clean --if-exists`;
+      await this.execInInstance(inst, ['sh', '-c', script], {
+        stdin: dumpBuffer,
+        timeoutMs: 240_000,
+      });
+      return { ok: true, message: `pg_restore concluído no banco "${targetDb}".` };
+    }
+
+    throw new ValidationError(
+      'Restauração direta via upload ainda é suportada para MongoDB (.archive.gz) e PostgreSQL (.dump).',
+    );
+  }
+}

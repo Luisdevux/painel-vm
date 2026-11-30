@@ -26,10 +26,21 @@ export const queryKeys = {
   monitoring: {
     disk: ['monitoring', 'disk'] as const,
     cloudflare: ['monitoring', 'cloudflare'] as const,
+    cloudflareApiConfig: ['monitoring', 'cloudflare', 'api-config'] as const,
+    cloudflareRoutes: ['monitoring', 'cloudflare', 'routes'] as const,
+    cloudflareDns: ['monitoring', 'cloudflare', 'dns'] as const,
     healthChecks: ['monitoring', 'health-checks'] as const,
     healthCheckHistory: (id: string, range: string) =>
       ['monitoring', 'health-checks', id, range] as const,
     alerts: ['monitoring', 'alerts'] as const,
+  },
+  backups: {
+    overview: ['backups', 'overview'] as const,
+    remote: ['backups', 'remote'] as const,
+  },
+  databases: {
+    instances: ['databases', 'instances'] as const,
+    inspect: (id: string) => ['databases', 'inspect', id] as const,
   },
   host: {
     processes: ['host', 'processes'] as const,

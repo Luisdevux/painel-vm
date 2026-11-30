@@ -9,12 +9,14 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { DatabaseService } from './application/apps/database.service.js';
 import { MinecraftService } from './application/apps/minecraft.service.js';
 import { ProjectsService } from './application/apps/projects.service.js';
 import { AuditService } from './application/audit/audit.service.js';
 import { AllowedEmailsService } from './application/auth/allowed-emails.service.js';
 import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
 import { SudoPinService } from './application/auth/sudo-pin.service.js';
+import { BackupService } from './application/backups/backup.service.js';
 import { DockerComposeService } from './application/docker/docker-compose.service.js';
 import { DockerService } from './application/docker/docker.service.js';
 import { FileManagerService } from './application/files/file-manager.service.js';
@@ -31,6 +33,7 @@ import { K8sWorkloadService } from './application/k8s/k8s-workload.service.js';
 import { K8sYamlService } from './application/k8s/k8s-yaml.service.js';
 import { MetricsCollector } from './application/metrics/metrics.collector.js';
 import { AlertsService } from './application/monitoring/alerts.service.js';
+import { CloudflareApiService } from './application/monitoring/cloudflare-api.service.js';
 import { CloudflareMonitorService } from './application/monitoring/cloudflare.service.js';
 import { DiskService } from './application/monitoring/disk.service.js';
 import { HealthCheckService } from './application/monitoring/health-check.service.js';
@@ -54,6 +57,8 @@ import { registerAlertsRoutes } from './presentation/routes/alerts.routes.js';
 import { registerAppsRoutes } from './presentation/routes/apps.routes.js';
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
+import { registerBackupsRoutes } from './presentation/routes/backups.routes.js';
+import { registerDatabasesRoutes } from './presentation/routes/databases.routes.js';
 import { registerDockerRoutes } from './presentation/routes/docker.routes.js';
 import { registerFilesRoutes } from './presentation/routes/files.routes.js';
 import { registerGitRoutes } from './presentation/routes/git.routes.js';
@@ -79,6 +84,7 @@ export interface AppContext {
   metricsCollector: MetricsCollector;
   healthCheckService: HealthCheckService;
   alertsService: AlertsService;
+  backupService: BackupService;
   ptyManager: PtyManager;
   sudoPin: SudoPinService;
 }
@@ -200,6 +206,16 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   );
   const projectsService = new ProjectsService(k8sCluster, k8sWorkloads, k8sConfigNet);
   const snippets = new SnippetsService(mongo);
+  const cloudflareApiService = new CloudflareApiService(encryptedSettings);
+  const backupService = new BackupService(
+    encryptedSettings,
+    mongo,
+    runner,
+    k8sCluster,
+    env.APLICACOES_ROOT,
+    env.repoRoot,
+  );
+  const databaseService = new DatabaseService(k8sProvider, dockerService, backupService);
   const alertsService = new AlertsService({
     mongo,
     vault: encryptedSettings,
@@ -238,11 +254,20 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerMonitoringRoutes(protectedApp, {
       disk: diskService,
       cloudflare: cloudflareMonitor,
+      cloudflareApi: cloudflareApiService,
       healthChecks: healthCheckService,
       audit,
     });
     await registerAlertsRoutes(protectedApp, {
       alerts: alertsService,
+      audit,
+    });
+    await registerBackupsRoutes(protectedApp, {
+      backups: backupService,
+      audit,
+    });
+    await registerDatabasesRoutes(protectedApp, {
+      databases: databaseService,
       audit,
     });
     await registerHostRoutes(protectedApp, {
@@ -307,5 +332,14 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
   }
 
-  return { app, mongo, metricsCollector, healthCheckService, alertsService, ptyManager, sudoPin };
+  return {
+    app,
+    mongo,
+    metricsCollector,
+    healthCheckService,
+    alertsService,
+    backupService,
+    ptyManager,
+    sudoPin,
+  };
 }

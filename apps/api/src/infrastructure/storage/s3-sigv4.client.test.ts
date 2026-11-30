@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import {
+  S3SigV4Client,
+  decryptBackupBuffer,
+  encryptBackupBuffer,
+  isEncryptedBackupBuffer,
+  parseS3ListObjectsXml,
+} from './s3-sigv4.client.js';
+
+describe('S3SigV4Client & Backup AES-256-GCM', () => {
+  it('gera assinatura AWS Signature V4 determinística em path-style e virtual-host', () => {
+    const client = new S3SigV4Client({
+      endpoint: 'https://abc123.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'my-backups',
+      accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+      secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      forcePathStyle: true,
+    });
+
+    const signed = client.buildSignedRequest({
+      method: 'GET',
+      query: { 'list-type': '2', prefix: 'vmcontrol/' },
+      now: new Date('2026-11-30T03:00:00.000Z'),
+    });
+
+    expect(signed.url).toBe(
+      'https://abc123.r2.cloudflarestorage.com/my-backups?list-type=2&prefix=vmcontrol%2F',
+    );
+    expect(signed.headers['x-amz-date']).toBe('20261130T030000Z');
+    expect(signed.headers.Authorization).toMatch(
+      /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/20261130\/auto\/s3\/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/,
+    );
+  });
+
+  it('faz parse de resposta XML ListObjectsV2 corretamente', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <Contents>
+    <Key>vmcontrol/k3s-2026-11-30.db.gz.enc</Key>
+    <LastModified>2026-11-30T03:01:02.000Z</LastModified>
+    <Size>123456</Size>
+  </Contents>
+  <Contents>
+    <Key>vmcontrol/app&amp;data.tar.gz</Key>
+    <LastModified>2026-11-29T03:01:02.000Z</LastModified>
+    <Size>999</Size>
+  </Contents>
+</ListBucketResult>`;
+
+    const items = parseS3ListObjectsXml(xml);
+    expect(items).toEqual([
+      {
+        key: 'vmcontrol/k3s-2026-11-30.db.gz.enc',
+        sizeBytes: 123456,
+        lastModified: '2026-11-30T03:01:02.000Z',
+      },
+      {
+        key: 'vmcontrol/app&data.tar.gz',
+        sizeBytes: 999,
+        lastModified: '2026-11-29T03:01:02.000Z',
+      },
+    ]);
+  });
+
+  it('criptografa e descriptografa artefatos de backup com AES-256-GCM e detecta senha errada', () => {
+    const plain = Buffer.from('conteudo-tar-gz-secreto-do-cluster-k3s', 'utf8');
+    const enc = encryptBackupBuffer(plain, 'minha-senha-super-segura');
+    expect(isEncryptedBackupBuffer(enc)).toBe(true);
+    expect(enc.includes(plain)).toBe(false);
+
+    const restored = decryptBackupBuffer(enc, 'minha-senha-super-segura');
+    expect(restored.equals(plain)).toBe(true);
+
+    expect(() => decryptBackupBuffer(enc, 'senha-errada')).toThrow();
+  });
+});

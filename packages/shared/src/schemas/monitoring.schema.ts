@@ -107,6 +107,59 @@ export const CreateHealthCheckBodySchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+// --- Cloudflare API (Tunnel Ingress + DNS CRUD) ---
+export const CloudflareApiConfigPublicSchema = z.object({
+  configured: z.boolean(),
+  accountId: z.string(),
+  tunnelId: z.string(),
+  zoneId: z.string(),
+  zoneName: z.string(),
+  tokenPreview: z.string(),
+});
+
+export const SaveCloudflareApiConfigBodySchema = z.object({
+  apiToken: z.string().max(300).optional(), // opcional ao atualizar mantendo o token atual
+  accountId: z.string().trim().min(10).max(80),
+  tunnelId: z.string().trim().min(10).max(80),
+  zoneId: z.string().trim().min(10).max(80),
+  zoneName: z.string().trim().min(3).max(150).default(''),
+});
+
+export const CloudflareTunnelRouteSchema = z.object({
+  hostname: z.string().trim().min(1).max(255),
+  service: z.string().trim().min(1).max(300),
+  path: z.string().trim().max(200).optional(),
+});
+
+export const SaveCloudflareTunnelRoutesBodySchema = z.object({
+  routes: z.array(CloudflareTunnelRouteSchema).max(100),
+});
+
+export const CloudflareDnsRecordSchema = z.object({
+  id: z.string(),
+  type: z.string(),
+  name: z.string(),
+  content: z.string(),
+  proxied: z.boolean(),
+  ttl: z.number().int(),
+  modifiedOn: z.string().nullable(),
+});
+
+export const CreateCloudflareDnsBodySchema = z.object({
+  type: z.enum(['A', 'AAAA', 'CNAME', 'TXT', 'MX']),
+  name: z.string().trim().min(1).max(255),
+  content: z.string().trim().min(1).max(500),
+  proxied: z.boolean().default(true),
+  ttl: z.number().int().min(1).max(86400).default(1),
+});
+
+export const PublishCloudflareAppBodySchema = z.object({
+  hostname: z.string().trim().min(3).max(255),
+  service: z.string().trim().min(3).max(300),
+  path: z.string().trim().max(200).optional(),
+  createDnsCname: z.boolean().default(true),
+});
+
 export type DiskMount = z.infer<typeof DiskMountSchema>;
 export type DiskDirectoryUsage = z.infer<typeof DiskDirectoryUsageSchema>;
 export type ContainerImageItem = z.infer<typeof ContainerImageItemSchema>;
@@ -121,3 +174,10 @@ export type HealthCheckHistoryRange = z.infer<typeof HealthCheckHistoryRangeSche
 export type HealthCheckHistoryResponse = z.infer<typeof HealthCheckHistoryResponseSchema>;
 export type HealthCheckListResponse = z.infer<typeof HealthCheckListResponseSchema>;
 export type CreateHealthCheckBody = z.infer<typeof CreateHealthCheckBodySchema>;
+export type CloudflareApiConfigPublic = z.infer<typeof CloudflareApiConfigPublicSchema>;
+export type SaveCloudflareApiConfigBody = z.infer<typeof SaveCloudflareApiConfigBodySchema>;
+export type CloudflareTunnelRoute = z.infer<typeof CloudflareTunnelRouteSchema>;
+export type SaveCloudflareTunnelRoutesBody = z.infer<typeof SaveCloudflareTunnelRoutesBodySchema>;
+export type CloudflareDnsRecord = z.infer<typeof CloudflareDnsRecordSchema>;
+export type CreateCloudflareDnsBody = z.infer<typeof CreateCloudflareDnsBodySchema>;
+export type PublishCloudflareAppBody = z.infer<typeof PublishCloudflareAppBodySchema>;
