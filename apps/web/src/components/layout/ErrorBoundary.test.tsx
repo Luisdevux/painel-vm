@@ -33,6 +33,7 @@ describe('Frontend Core Components & Formatters', () => {
 
   it('valida expiração de sessão sudo via isSudoValid', () => {
     const base = {
+      authenticated: true,
       email: 'admin@example.com',
       authMode: 'cloudflare' as const,
       pinConfigured: true,
