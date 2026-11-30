@@ -17,11 +17,14 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { monitoringApi } from '@/features/monitoring/api/monitoring.api';
@@ -110,6 +113,12 @@ export function StorageImagesPage() {
   const boundCount = pvcs.filter((p) => p.status === 'Bound').length;
   const namespaces = overviewQuery.data?.namespaces ?? [];
 
+  const pvcsPagination = usePagination(pvcs, { defaultPageSize: 20, resetKey: selectedNs });
+  const imagesPagination = usePagination(filteredImages, {
+    defaultPageSize: 25,
+    resetKey: `${imageSearch}|${onlyDangling}`,
+  });
+
   return (
     <div>
       <PageHeader
@@ -158,7 +167,16 @@ export function StorageImagesPage() {
 
           <Card>
             <CardContent className="p-0">
-              {pvcsQuery.isLoading ? (
+              {pvcsQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={pvcsQuery.error}
+                    title="Erro ao listar PVCs"
+                    onRetry={() => void pvcsQuery.refetch()}
+                    isRetrying={pvcsQuery.isFetching}
+                  />
+                </div>
+              ) : pvcsQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-48 w-full" />
                 </div>
@@ -167,21 +185,22 @@ export function StorageImagesPage() {
                   Nenhum PersistentVolumeClaim encontrado.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Namespace / PVC</th>
-                        <th className="px-4 py-2.5">Status</th>
-                        <th className="px-4 py-2.5">Capacidade</th>
-                        <th className="px-4 py-2.5">StorageClass</th>
-                        <th className="px-4 py-2.5">Modos</th>
-                        <th className="px-4 py-2.5">Criado em</th>
-                        <th className="px-4 py-2.5 text-right">Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono tabular-nums">
-                      {pvcs.map((pvc) => (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Namespace / PVC</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5">Capacidade</th>
+                          <th className="px-4 py-2.5">StorageClass</th>
+                          <th className="px-4 py-2.5">Modos</th>
+                          <th className="px-4 py-2.5">Criado em</th>
+                          <th className="px-4 py-2.5 text-right">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y font-mono tabular-nums">
+                        {pvcsPagination.pageItems.map((pvc) => (
                         <tr key={`${pvc.namespace}-${pvc.name}`} className="hover:bg-muted/30">
                           <td className="px-4 py-2.5">
                             <div className="text-[11px] text-muted-foreground">{pvc.namespace}</div>
@@ -251,9 +270,19 @@ export function StorageImagesPage() {
                           </td>
                         </tr>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={pvcsPagination.page}
+                      pageSize={pvcsPagination.pageSize}
+                      total={pvcsPagination.total}
+                      onPageChange={pvcsPagination.setPage}
+                      onPageSizeChange={pvcsPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -320,7 +349,16 @@ export function StorageImagesPage() {
 
           <Card>
             <CardContent className="p-0">
-              {diskQuery.isLoading ? (
+              {diskQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={diskQuery.error}
+                    title="Erro ao listar imagens containerd"
+                    onRetry={() => void diskQuery.refetch()}
+                    isRetrying={diskQuery.isFetching}
+                  />
+                </div>
+              ) : diskQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-56 w-full" />
                 </div>
@@ -329,19 +367,20 @@ export function StorageImagesPage() {
                   Nenhuma imagem containerd encontrada para o filtro atual.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Repositório</th>
-                        <th className="px-4 py-2.5">Tag</th>
-                        <th className="px-4 py-2.5">Image ID</th>
-                        <th className="px-4 py-2.5">Tamanho</th>
-                        <th className="px-4 py-2.5 text-right">Ação</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono tabular-nums">
-                      {filteredImages.map((img) => {
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Repositório</th>
+                          <th className="px-4 py-2.5">Tag</th>
+                          <th className="px-4 py-2.5">Image ID</th>
+                          <th className="px-4 py-2.5">Tamanho</th>
+                          <th className="px-4 py-2.5 text-right">Ação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y font-mono tabular-nums">
+                        {imagesPagination.pageItems.map((img) => {
                         const shortId = img.id.replace(/^sha256:/, '').slice(0, 12);
                         return (
                           <tr key={`${img.id}-${img.repo}-${img.tag}`} className="hover:bg-muted/30">
@@ -387,9 +426,19 @@ export function StorageImagesPage() {
                           </tr>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={imagesPagination.page}
+                      pageSize={imagesPagination.pageSize}
+                      total={imagesPagination.total}
+                      onPageChange={imagesPagination.setPage}
+                      onPageSizeChange={imagesPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>

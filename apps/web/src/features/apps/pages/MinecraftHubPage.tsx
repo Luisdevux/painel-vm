@@ -32,6 +32,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import {
   Dialog,
   DialogContent,
@@ -41,10 +42,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -97,8 +100,11 @@ export function MinecraftHubPage() {
   const [rconCmd, setRconCmd] = useState('');
   const [rconHistory, setRconHistory] = useState<RconHistoryItem[]>([]);
 
-  // Mods & Backups upload progress
+  // Mods & Backups filters + upload progress
   const [modSearch, setModSearch] = useState('');
+  const [modStatusFilter, setModStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [modSort, setModSort] = useState<'name' | 'size' | 'date'>('name');
+  const [backupSearch, setBackupSearch] = useState('');
   const [modUploadPct, setModUploadPct] = useState<number | null>(null);
   const [backupUploadPct, setBackupUploadPct] = useState<number | null>(null);
 
@@ -382,8 +388,32 @@ export function MinecraftHubPage() {
 
   const filteredMods = useMemo(() => {
     const q = modSearch.trim().toLowerCase();
-    return (modsQuery.data ?? []).filter((m) => !q || m.fileName.toLowerCase().includes(q));
-  }, [modsQuery.data, modSearch]);
+    const list = (modsQuery.data ?? []).filter((m) => {
+      if (modStatusFilter === 'enabled' && !m.enabled) return false;
+      if (modStatusFilter === 'disabled' && m.enabled) return false;
+      return !q || m.fileName.toLowerCase().includes(q);
+    });
+    return [...list].sort((a, b) => {
+      if (modSort === 'size') return b.sizeBytes - a.sizeBytes;
+      if (modSort === 'date') return b.modifiedAt.localeCompare(a.modifiedAt);
+      return a.fileName.localeCompare(b.fileName);
+    });
+  }, [modsQuery.data, modSearch, modStatusFilter, modSort]);
+
+  const modsPagination = usePagination(filteredMods, {
+    defaultPageSize: 25,
+    resetKey: `${modSearch}|${modStatusFilter}|${modSort}`,
+  });
+
+  const filteredBackups = useMemo(() => {
+    const q = backupSearch.trim().toLowerCase();
+    return (backupsQuery.data ?? []).filter((bk) => !q || bk.fileName.toLowerCase().includes(q));
+  }, [backupsQuery.data, backupSearch]);
+
+  const backupsPagination = usePagination(filteredBackups, {
+    defaultPageSize: 15,
+    resetKey: backupSearch,
+  });
 
   const filteredProps = useMemo(() => {
     const q = propFilter.trim().toLowerCase();
@@ -414,7 +444,14 @@ export function MinecraftHubPage() {
         }
       />
 
-      {statusQuery.isLoading ? (
+      {statusQuery.isError ? (
+        <QueryErrorCard
+          error={statusQuery.error}
+          title="Erro ao consultar status do Hub Minecraft"
+          onRetry={() => void statusQuery.refetch()}
+          isRetrying={statusQuery.isFetching}
+        />
+      ) : statusQuery.isLoading ? (
         <Skeleton className="h-44 w-full" />
       ) : !configured || !st?.config ? (
         <Card>
@@ -610,14 +647,47 @@ export function MinecraftHubPage() {
             {/* MODS */}
             <TabsContent value="mods" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="relative w-full max-w-sm">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    value={modSearch}
-                    onChange={(e) => setModSearch(e.target.value)}
-                    placeholder="Filtrar mods (.jar)..."
-                    className="pl-8 font-mono text-xs"
-                  />
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-72">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={modSearch}
+                      onChange={(e) => setModSearch(e.target.value)}
+                      placeholder="Filtrar mods (.jar)..."
+                      aria-label="Filtrar mods"
+                      className="pl-8 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ['all', 'Todos'],
+                        ['enabled', 'Ativos'],
+                        ['disabled', 'Desativados'],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <Button
+                        key={val}
+                        type="button"
+                        size="sm"
+                        variant={modStatusFilter === val ? 'default' : 'outline'}
+                        className="h-8 px-2.5 text-xs"
+                        onClick={() => setModStatusFilter(val)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                  <select
+                    aria-label="Ordenar mods"
+                    value={modSort}
+                    onChange={(e) => setModSort(e.target.value as 'name' | 'size' | 'date')}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="name">Ordenar: Nome</option>
+                    <option value="size">Ordenar: Maior tamanho</option>
+                    <option value="date">Ordenar: Mais recente</option>
+                  </select>
                 </div>
                 <div>
                   <Button size="sm" onClick={() => modInputRef.current?.click()}>
@@ -650,54 +720,76 @@ export function MinecraftHubPage() {
 
               <Card>
                 <CardContent className="p-0">
-                  {modsQuery.isLoading ? (
+                  {modsQuery.isError ? (
+                    <div className="p-4">
+                      <QueryErrorCard
+                        error={modsQuery.error}
+                        title="Erro ao listar mods"
+                        onRetry={() => void modsQuery.refetch()}
+                        isRetrying={modsQuery.isFetching}
+                      />
+                    </div>
+                  ) : modsQuery.isLoading ? (
                     <div className="p-4">
                       <Skeleton className="h-44 w-full" />
                     </div>
                   ) : filteredMods.length === 0 ? (
                     <p className="py-12 text-center text-sm text-muted-foreground">
-                      Nenhum arquivo .jar encontrado em mods/ ou mods-disabled/.
+                      Nenhum arquivo .jar encontrado para os filtros aplicados.
                     </p>
                   ) : (
-                    <div className="divide-y font-mono text-xs">
-                      {filteredMods.map((mod) => (
-                        <div key={`${mod.enabled}-${mod.fileName}`} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate font-semibold">{mod.fileName}</span>
-                              <Badge variant={mod.enabled ? 'success' : 'secondary'}>
-                                {mod.enabled ? 'Ativo' : 'Desativado'}
-                              </Badge>
+                    <>
+                      <div className="divide-y font-mono text-xs">
+                        {modsPagination.pageItems.map((mod) => (
+                          <div key={`${mod.enabled}-${mod.fileName}`} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate font-semibold">{mod.fileName}</span>
+                                <Badge variant={mod.enabled ? 'success' : 'secondary'}>
+                                  {mod.enabled ? 'Ativo' : 'Desativado'}
+                                </Badge>
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {formatBytes(mod.sizeBytes)} · {formatDateTime(mod.modifiedAt)}
+                              </div>
                             </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {formatBytes(mod.sizeBytes)} · {formatDateTime(mod.modifiedAt)}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-3">
-                            <Switch
-                              checked={mod.enabled}
-                              disabled={toggleModMutation.isPending}
-                              onCheckedChange={(checked) =>
-                                toggleModMutation.mutate({ fileName: mod.fileName, enable: checked })
-                              }
-                            />
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-rose-500"
-                              title="Excluir Mod (PIN)"
-                              onClick={async () => {
-                                if (await confirm(`Excluir mod "${mod.fileName}"?`)) {
-                                  deleteModMutation.mutate(mod.fileName);
+                            <div className="flex shrink-0 items-center gap-3">
+                              <Switch
+                                checked={mod.enabled}
+                                aria-label={`${mod.enabled ? 'Desativar' : 'Ativar'} mod ${mod.fileName}`}
+                                disabled={toggleModMutation.isPending}
+                                onCheckedChange={(checked) =>
+                                  toggleModMutation.mutate({ fileName: mod.fileName, enable: checked })
                                 }
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                              />
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-rose-500"
+                                title="Excluir Mod (PIN)"
+                                aria-label={`Excluir mod ${mod.fileName}`}
+                                onClick={async () => {
+                                  if (await confirm(`Excluir mod "${mod.fileName}"?`)) {
+                                    deleteModMutation.mutate(mod.fileName);
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                      <div className="px-4 pb-3">
+                        <DataTablePagination
+                          page={modsPagination.page}
+                          pageSize={modsPagination.pageSize}
+                          total={modsPagination.total}
+                          onPageChange={modsPagination.setPage}
+                          onPageSizeChange={modsPagination.setPageSize}
+                        />
+                      </div>
+                    </>
                   )}
                 </CardContent>
               </Card>
@@ -836,10 +928,21 @@ export function MinecraftHubPage() {
             {/* BACKUPS & RESTORE */}
             <TabsContent value="backups" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">
-                  Restore seguro: desliga o pod → cria backup de segurança automático → valida Zip Slip → extrai →
-                  religa o servidor.
-                </p>
+                <div className="flex flex-1 flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={backupSearch}
+                      onChange={(e) => setBackupSearch(e.target.value)}
+                      placeholder="Filtrar backups..."
+                      aria-label="Filtrar backups do Minecraft"
+                      className="h-8 pl-8 font-mono text-xs"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Restore seguro: desliga o pod → backup de segurança → valida Zip Slip → extrai → religa.
+                  </p>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => backupInputRef.current?.click()}>
                     <Upload className="h-3.5 w-3.5" /> Enviar .tar.gz (PIN)
@@ -879,90 +982,111 @@ export function MinecraftHubPage() {
 
               <Card>
                 <CardContent className="p-0">
-                  {backupsQuery.isLoading ? (
+                  {backupsQuery.isError ? (
+                    <div className="p-4">
+                      <QueryErrorCard
+                        error={backupsQuery.error}
+                        title="Erro ao listar backups"
+                        onRetry={() => void backupsQuery.refetch()}
+                        isRetrying={backupsQuery.isFetching}
+                      />
+                    </div>
+                  ) : backupsQuery.isLoading ? (
                     <div className="p-4">
                       <Skeleton className="h-44 w-full" />
                     </div>
-                  ) : !backupsQuery.data?.length ? (
+                  ) : !filteredBackups.length ? (
                     <p className="py-12 text-center text-sm text-muted-foreground">
                       Nenhum backup encontrado em <span className="font-mono">{st.config.backupsDir}</span>.
                     </p>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                            <th className="px-4 py-2.5">Arquivo</th>
-                            <th className="px-4 py-2.5">Tamanho</th>
-                            <th className="px-4 py-2.5">Data</th>
-                            <th className="px-4 py-2.5 text-right">Ações</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y font-mono tabular-nums">
-                          {backupsQuery.data.map((bk) => (
-                            <tr key={bk.fileName} className="hover:bg-muted/30">
-                              <td className="px-4 py-2.5">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-semibold">{bk.fileName}</span>
-                                  {bk.isSafetyBackup && <Badge variant="warning">Segurança</Badge>}
-                                </div>
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-2.5">{formatBytes(bk.sizeBytes)}</td>
-                              <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
-                                {formatDateTime(bk.createdAt)}
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                                <div className="inline-flex gap-1">
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-7 px-2"
-                                    title="Baixar backup (PIN)"
-                                    aria-label={`Baixar backup ${bk.fileName}`}
-                                    onClick={() => void handleDownloadBackup(bk.fileName)}
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 px-2 text-xs"
-                                    disabled={restoreBackupMutation.isPending}
-                                    onClick={async () => {
-                                      if (
-                                        await confirm({
-                                          title: `Restaurar mundo "${bk.fileName}"?`,
-                                          description:
-                                            'O servidor será desligado, um backup de segurança do mundo atual será salvo e o servidor será religado automaticamente.',
-                                          confirmLabel: 'Restaurar Mundo',
-                                        })
-                                      ) {
-                                        restoreBackupMutation.mutate(bk.fileName);
-                                      }
-                                    }}
-                                  >
-                                    <RotateCcw className="h-3 w-3" /> Restaurar
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-7 px-2 text-rose-500"
-                                    disabled={deleteBackupMutation.isPending}
-                                    onClick={async () => {
-                                      if (await confirm(`Excluir backup "${bk.fileName}"?`)) {
-                                        deleteBackupMutation.mutate(bk.fileName);
-                                      }
-                                    }}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                              </td>
+                    <>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                              <th className="px-4 py-2.5">Arquivo</th>
+                              <th className="px-4 py-2.5">Tamanho</th>
+                              <th className="px-4 py-2.5">Data</th>
+                              <th className="px-4 py-2.5 text-right">Ações</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="divide-y font-mono tabular-nums">
+                            {backupsPagination.pageItems.map((bk) => (
+                              <tr key={bk.fileName} className="hover:bg-muted/30">
+                                <td className="px-4 py-2.5">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold">{bk.fileName}</span>
+                                    {bk.isSafetyBackup && <Badge variant="warning">Segurança</Badge>}
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-2.5">{formatBytes(bk.sizeBytes)}</td>
+                                <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
+                                  {formatDateTime(bk.createdAt)}
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                                  <div className="inline-flex gap-1">
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2"
+                                      title="Baixar backup (PIN)"
+                                      aria-label={`Baixar backup ${bk.fileName}`}
+                                      onClick={() => void handleDownloadBackup(bk.fileName)}
+                                    >
+                                      <Download className="h-3.5 w-3.5" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-2 text-xs"
+                                      disabled={restoreBackupMutation.isPending}
+                                      onClick={async () => {
+                                        if (
+                                          await confirm({
+                                            title: `Restaurar mundo "${bk.fileName}"?`,
+                                            description:
+                                              'O servidor será desligado, um backup de segurança do mundo atual será salvo e o servidor será religado automaticamente.',
+                                            confirmLabel: 'Restaurar Mundo',
+                                          })
+                                        ) {
+                                          restoreBackupMutation.mutate(bk.fileName);
+                                        }
+                                      }}
+                                    >
+                                      <RotateCcw className="h-3 w-3" /> Restaurar
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-rose-500"
+                                      aria-label={`Excluir backup ${bk.fileName}`}
+                                      disabled={deleteBackupMutation.isPending}
+                                      onClick={async () => {
+                                        if (await confirm(`Excluir backup "${bk.fileName}"?`)) {
+                                          deleteBackupMutation.mutate(bk.fileName);
+                                        }
+                                      }}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="px-4 pb-3">
+                        <DataTablePagination
+                          page={backupsPagination.page}
+                          pageSize={backupsPagination.pageSize}
+                          total={backupsPagination.total}
+                          onPageChange={backupsPagination.setPage}
+                          onPageSizeChange={backupsPagination.setPageSize}
+                        />
+                      </div>
+                    </>
                   )}
                 </CardContent>
               </Card>

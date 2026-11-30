@@ -20,9 +20,12 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -113,6 +116,12 @@ export function ClusterPage() {
   const ov = overviewQuery.data;
   const insights = insightsQuery.data;
 
+  const nsPagination = usePagination(ov?.namespaces ?? [], { defaultPageSize: 20 });
+  const eventsPagination = usePagination(filteredEvents, {
+    defaultPageSize: 25,
+    resetKey: `${eventFilter}|${eventSearch}`,
+  });
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -159,7 +168,14 @@ export function ClusterPage() {
         }
       />
 
-      {overviewQuery.isLoading ? (
+      {overviewQuery.isError ? (
+        <QueryErrorCard
+          error={overviewQuery.error}
+          title="Erro ao consultar cluster K3s"
+          onRetry={() => void overviewQuery.refetch()}
+          isRetrying={overviewQuery.isFetching}
+        />
+      ) : overviewQuery.isLoading ? (
         <Skeleton className="h-44 w-full" />
       ) : !ov?.connected ? (
         <Card className="border-amber-500/30">
@@ -307,8 +323,8 @@ export function ClusterPage() {
                   </Button>
                 </form>
 
-                <div className="max-h-72 space-y-1.5 overflow-auto pr-1">
-                  {ov.namespaces.map((ns) => (
+                <div className="space-y-1.5">
+                  {nsPagination.pageItems.map((ns) => (
                     <div
                       key={ns.name}
                       className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
@@ -325,6 +341,7 @@ export function ClusterPage() {
                           <Button
                             size="icon"
                             variant="ghost"
+                            aria-label={`Excluir namespace ${ns.name}`}
                             className="h-7 w-7 text-muted-foreground hover:text-destructive"
                             disabled={deleteNs.isPending}
                             onClick={async () => {
@@ -348,6 +365,14 @@ export function ClusterPage() {
                     </div>
                   ))}
                 </div>
+                <DataTablePagination
+                  page={nsPagination.page}
+                  pageSize={nsPagination.pageSize}
+                  total={nsPagination.total}
+                  onPageChange={nsPagination.setPage}
+                  onPageSizeChange={nsPagination.setPageSize}
+                  hideWhenSinglePage
+                />
               </CardContent>
             </Card>
           </div>
@@ -479,28 +504,44 @@ export function ClusterPage() {
           </div>
         </CardHeader>
         <CardContent>
-          {filteredEvents.length === 0 ? (
+          {eventsQuery.isError ? (
+            <QueryErrorCard
+              error={eventsQuery.error}
+              title="Erro ao carregar eventos do cluster"
+              onRetry={() => void eventsQuery.refetch()}
+              isRetrying={eventsQuery.isFetching}
+            />
+          ) : filteredEvents.length === 0 ? (
             <p className="py-8 text-center text-xs text-muted-foreground">Nenhum evento encontrado.</p>
           ) : (
-            <div className="max-h-96 space-y-1.5 overflow-auto font-mono text-xs">
-              {filteredEvents.map((ev) => (
-                <div key={ev.uid} className="rounded-lg border p-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Badge variant={ev.type === 'Warning' ? 'warning' : 'secondary'}>{ev.reason}</Badge>
-                      <span className="text-sky-400">
-                        {ev.namespace}/{ev.involvedKind}:{ev.involvedName}
+            <>
+              <div className="space-y-1.5 font-mono text-xs">
+                {eventsPagination.pageItems.map((ev) => (
+                  <div key={ev.uid} className="rounded-lg border p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Badge variant={ev.type === 'Warning' ? 'warning' : 'secondary'}>{ev.reason}</Badge>
+                        <span className="text-sky-400">
+                          {ev.namespace}/{ev.involvedKind}:{ev.involvedName}
+                        </span>
+                        <span className="text-muted-foreground">x{ev.count}</span>
+                      </div>
+                      <span className="text-muted-foreground">
+                        {ev.lastTimestamp ? formatDateTime(ev.lastTimestamp) : '—'}
                       </span>
-                      <span className="text-muted-foreground">x{ev.count}</span>
                     </div>
-                    <span className="text-muted-foreground">
-                      {ev.lastTimestamp ? formatDateTime(ev.lastTimestamp) : '—'}
-                    </span>
+                    <p className="mt-1 text-foreground">{ev.message}</p>
                   </div>
-                  <p className="mt-1 text-foreground">{ev.message}</p>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+              <DataTablePagination
+                page={eventsPagination.page}
+                pageSize={eventsPagination.pageSize}
+                total={eventsPagination.total}
+                onPageChange={eventsPagination.setPage}
+                onPageSizeChange={eventsPagination.setPageSize}
+              />
+            </>
           )}
         </CardContent>
       </Card>

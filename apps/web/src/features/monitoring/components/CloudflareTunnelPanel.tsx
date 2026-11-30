@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Cloud,
@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Rocket,
   Save,
+  Search,
   TerminalSquare,
   Trash2,
   TriangleAlert,
@@ -17,11 +18,14 @@ import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { monitoringApi } from '../api/monitoring.api';
 import { useCloudflareStatus } from '../hooks/use-monitoring';
@@ -51,6 +55,11 @@ export function CloudflareTunnelPanel() {
   const [dnsName, setDnsName] = useState('');
   const [dnsContent, setDnsContent] = useState('');
   const [dnsProxied, setDnsProxied] = useState(true);
+
+  // Filtros de rotas e DNS
+  const [routeSearch, setRouteSearch] = useState('');
+  const [dnsSearch, setDnsSearch] = useState('');
+  const [dnsTypeFilter, setDnsTypeFilter] = useState<'ALL' | 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX'>('ALL');
 
   const apiConfigQuery = useQuery({
     queryKey: queryKeys.monitoring.cloudflareApiConfig,
@@ -157,6 +166,40 @@ export function CloudflareTunnelPanel() {
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover registro DNS.'),
+  });
+
+  const filteredRoutes = useMemo(() => {
+    const q = routeSearch.trim().toLowerCase();
+    return (routesQuery.data?.routes ?? [])
+      .map((route, originalIndex) => ({ route, originalIndex }))
+      .filter(
+        ({ route }) =>
+          !q ||
+          route.hostname.toLowerCase().includes(q) ||
+          route.service.toLowerCase().includes(q) ||
+          (route.path ?? '').toLowerCase().includes(q),
+      );
+  }, [routesQuery.data?.routes, routeSearch]);
+  const routesPagination = usePagination(filteredRoutes, {
+    defaultPageSize: 15,
+    resetKey: routeSearch,
+  });
+
+  const filteredDnsRecords = useMemo(() => {
+    const q = dnsSearch.trim().toLowerCase();
+    return (dnsQuery.data?.records ?? []).filter((rec) => {
+      if (dnsTypeFilter !== 'ALL' && rec.type !== dnsTypeFilter) return false;
+      return (
+        !q ||
+        rec.name.toLowerCase().includes(q) ||
+        rec.content.toLowerCase().includes(q) ||
+        rec.type.toLowerCase().includes(q)
+      );
+    });
+  }, [dnsQuery.data?.records, dnsSearch, dnsTypeFilter]);
+  const dnsPagination = usePagination(filteredDnsRecords, {
+    defaultPageSize: 20,
+    resetKey: `${dnsSearch}|${dnsTypeFilter}`,
   });
 
   return (
@@ -332,44 +375,72 @@ export function CloudflareTunnelPanel() {
                   </div>
                 </div>
 
-                {routesQuery.isLoading ? (
+                <div className="relative max-w-sm">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={routeSearch}
+                    onChange={(e) => setRouteSearch(e.target.value)}
+                    placeholder="Filtrar rotas por hostname ou service..."
+                    aria-label="Filtrar rotas do Tunnel"
+                    className="h-8 pl-8 font-mono text-xs"
+                  />
+                </div>
+
+                {routesQuery.isError ? (
+                  <QueryErrorCard
+                    error={routesQuery.error}
+                    title="Erro ao carregar rotas do Tunnel"
+                    onRetry={() => void routesQuery.refetch()}
+                    isRetrying={routesQuery.isFetching}
+                  />
+                ) : routesQuery.isLoading ? (
                   <Skeleton className="h-32 w-full" />
-                ) : !routesQuery.data?.routes.length ? (
+                ) : !filteredRoutes.length ? (
                   <p className="py-6 text-center text-xs text-muted-foreground">
-                    Nenhuma rota remota configurada neste Tunnel.
+                    Nenhuma rota remota configurada para o filtro atual.
                   </p>
                 ) : (
-                  <div className="divide-y rounded-lg border font-mono text-xs">
-                    {routesQuery.data.routes.map((r, idx) => (
-                      <div key={`${r.hostname}-${r.path ?? ''}-${idx}`} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <div className="min-w-0">
-                          <a
-                            href={`https://${r.hostname}${r.path ?? ''}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="font-semibold text-primary hover:underline"
+                  <>
+                    <div className="divide-y rounded-lg border font-mono text-xs">
+                      {routesPagination.pageItems.map(({ route: r, originalIndex }) => (
+                        <div key={`${r.hostname}-${r.path ?? ''}-${originalIndex}`} className="flex items-center justify-between gap-2 px-3 py-2">
+                          <div className="min-w-0">
+                            <a
+                              href={`https://${r.hostname}${r.path ?? ''}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold text-primary hover:underline"
+                            >
+                              https://{r.hostname}
+                              {r.path ?? ''}
+                            </a>
+                            <div className="truncate text-[11px] text-muted-foreground">→ {r.service}</div>
+                          </div>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Remover rota ${r.hostname}`}
+                            className="h-7 w-7 text-rose-500"
+                            disabled={removeRouteMutation.isPending}
+                            onClick={async () => {
+                              if (await confirm(`Remover rota "${r.hostname}" do Cloudflare Tunnel?`)) {
+                                removeRouteMutation.mutate(originalIndex);
+                              }
+                            }}
                           >
-                            https://{r.hostname}
-                            {r.path ?? ''}
-                          </a>
-                          <div className="truncate text-[11px] text-muted-foreground">→ {r.service}</div>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-rose-500"
-                          disabled={removeRouteMutation.isPending}
-                          onClick={async () => {
-                            if (await confirm(`Remover rota "${r.hostname}" do Cloudflare Tunnel?`)) {
-                              removeRouteMutation.mutate(idx);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                    <DataTablePagination
+                      page={routesPagination.page}
+                      pageSize={routesPagination.pageSize}
+                      total={routesPagination.total}
+                      onPageChange={routesPagination.setPage}
+                      onPageSizeChange={routesPagination.setPageSize}
+                    />
+                  </>
                 )}
               </>
             )}
@@ -421,38 +492,86 @@ export function CloudflareTunnelPanel() {
                   </Button>
                 </div>
 
-                {dnsQuery.isLoading ? (
-                  <Skeleton className="h-40 w-full" />
-                ) : (
-                  <div className="max-h-80 divide-y overflow-auto rounded-lg border font-mono text-xs">
-                    {(dnsQuery.data?.records ?? []).map((rec) => (
-                      <div key={rec.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <Badge variant="outline" className="text-[10px]">
-                              {rec.type}
-                            </Badge>
-                            <span className="truncate font-semibold">{rec.name}</span>
-                            {rec.proxied && <Badge variant="warning">Proxied</Badge>}
-                          </div>
-                          <div className="truncate text-[11px] text-muted-foreground">{rec.content}</div>
-                        </div>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-rose-500"
-                          disabled={deleteDnsMutation.isPending}
-                          onClick={async () => {
-                            if (await confirm(`Excluir registro DNS ${rec.type} ${rec.name}?`)) {
-                              deleteDnsMutation.mutate(rec.id);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1 max-w-sm">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={dnsSearch}
+                      onChange={(e) => setDnsSearch(e.target.value)}
+                      placeholder="Filtrar DNS por nome ou valor..."
+                      aria-label="Filtrar registros DNS"
+                      className="h-8 pl-8 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(['ALL', 'A', 'AAAA', 'CNAME', 'TXT', 'MX'] as const).map((t) => (
+                      <Button
+                        key={t}
+                        type="button"
+                        size="sm"
+                        variant={dnsTypeFilter === t ? 'default' : 'outline'}
+                        className="h-7 px-2 font-mono text-[11px]"
+                        onClick={() => setDnsTypeFilter(t)}
+                      >
+                        {t}
+                      </Button>
                     ))}
                   </div>
+                </div>
+
+                {dnsQuery.isError ? (
+                  <QueryErrorCard
+                    error={dnsQuery.error}
+                    title="Erro ao carregar registros DNS"
+                    onRetry={() => void dnsQuery.refetch()}
+                    isRetrying={dnsQuery.isFetching}
+                  />
+                ) : dnsQuery.isLoading ? (
+                  <Skeleton className="h-40 w-full" />
+                ) : !filteredDnsRecords.length ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    Nenhum registro DNS encontrado para os filtros aplicados.
+                  </p>
+                ) : (
+                  <>
+                    <div className="divide-y rounded-lg border font-mono text-xs">
+                      {dnsPagination.pageItems.map((rec) => (
+                        <div key={rec.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline" className="text-[10px]">
+                                {rec.type}
+                              </Badge>
+                              <span className="truncate font-semibold">{rec.name}</span>
+                              {rec.proxied && <Badge variant="warning">Proxied</Badge>}
+                            </div>
+                            <div className="truncate text-[11px] text-muted-foreground">{rec.content}</div>
+                          </div>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Excluir registro DNS ${rec.name}`}
+                            className="h-7 w-7 text-rose-500"
+                            disabled={deleteDnsMutation.isPending}
+                            onClick={async () => {
+                              if (await confirm(`Excluir registro DNS ${rec.type} ${rec.name}?`)) {
+                                deleteDnsMutation.mutate(rec.id);
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                    <DataTablePagination
+                      page={dnsPagination.page}
+                      pageSize={dnsPagination.pageSize}
+                      total={dnsPagination.total}
+                      onPageChange={dnsPagination.setPage}
+                      onPageSizeChange={dnsPagination.setPageSize}
+                    />
+                  </>
                 )}
               </>
             )}

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -14,9 +14,12 @@ import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { formatDateTime } from '@/core/utils/format';
 import { useAlertMutations, useAlertsOverview } from '../hooks/use-monitoring';
 
@@ -40,7 +43,8 @@ const CHANNEL_LABELS: Record<AlertChannelType, string> = {
 
 export function AlertsPanel() {
   const confirm = useConfirm();
-  const { data, isLoading } = useAlertsOverview();
+  const { data, isLoading, isError, error, refetch, isFetching } = useAlertsOverview();
+  const [eventStateFilter, setEventStateFilter] = useState<'all' | 'firing' | 'resolved'>('all');
   const {
     evaluate,
     createChannel,
@@ -120,6 +124,28 @@ export function AlertsPanel() {
       },
     );
   };
+
+  const filteredEvents = useMemo(() => {
+    return (data?.events ?? []).filter(
+      (ev) => eventStateFilter === 'all' || ev.state === eventStateFilter,
+    );
+  }, [data?.events, eventStateFilter]);
+
+  const eventsPagination = usePagination(filteredEvents, {
+    defaultPageSize: 15,
+    resetKey: eventStateFilter,
+  });
+
+  if (isError) {
+    return (
+      <QueryErrorCard
+        error={error}
+        title="Erro ao carregar alertas e canais"
+        onRetry={() => void refetch()}
+        isRetrying={isFetching}
+      />
+    );
+  }
 
   if (isLoading) {
     return <Skeleton className="h-96 w-full" />;
@@ -427,42 +453,73 @@ export function AlertsPanel() {
 
       {/* Histórico de Incidentes */}
       <Card>
-        <CardHeader>
-          <CardTitle>Histórico de Incidentes ({data?.events.length ?? 0})</CardTitle>
-          <CardDescription>Eventos disparados e recuperações registradas (TTL 90 dias no Atlas).</CardDescription>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Histórico de Incidentes ({filteredEvents.length})</CardTitle>
+            <CardDescription>Eventos disparados e recuperações registradas (TTL 90 dias no Atlas).</CardDescription>
+          </div>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ['all', 'Todos'],
+                ['firing', 'Disparados'],
+                ['resolved', 'Recuperados'],
+              ] as const
+            ).map(([val, label]) => (
+              <Button
+                key={val}
+                type="button"
+                size="sm"
+                variant={eventStateFilter === val ? 'default' : 'outline'}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setEventStateFilter(val)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
         </CardHeader>
         <CardContent>
-          {!data?.events.length ? (
+          {!filteredEvents.length ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
-              Nenhum incidente registrado até o momento.
+              Nenhum incidente encontrado para o filtro selecionado.
             </p>
           ) : (
-            <div className="max-h-80 space-y-2 overflow-auto pr-1 text-xs">
-              {data.events.map((ev) => (
-                <div key={ev.id} className="rounded-lg border p-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {ev.state === 'firing' ? (
-                        <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
-                      ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      )}
-                      <Badge variant={ev.state === 'firing' ? 'destructive' : 'success'} className="text-[10px]">
-                        {ev.state === 'firing' ? 'DISPARADO' : 'RECUPERADO'}
-                      </Badge>
-                      <span className="font-semibold">{ev.ruleName}</span>
+            <>
+              <div className="space-y-2 text-xs">
+                {eventsPagination.pageItems.map((ev) => (
+                  <div key={ev.id} className="rounded-lg border p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {ev.state === 'firing' ? (
+                          <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        )}
+                        <Badge variant={ev.state === 'firing' ? 'destructive' : 'success'} className="text-[10px]">
+                          {ev.state === 'firing' ? 'DISPARADO' : 'RECUPERADO'}
+                        </Badge>
+                        <span className="font-semibold">{ev.ruleName}</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-muted-foreground">{formatDateTime(ev.ts)}</span>
                     </div>
-                    <span className="font-mono text-[11px] text-muted-foreground">{formatDateTime(ev.ts)}</span>
+                    <p className="mt-1 text-muted-foreground">{ev.message}</p>
+                    {ev.notifiedChannels.length > 0 && (
+                      <div className="mt-1 font-mono text-[10px] text-sky-400">
+                        Notificado em: {ev.notifiedChannels.join(', ')}
+                      </div>
+                    )}
                   </div>
-                  <p className="mt-1 text-muted-foreground">{ev.message}</p>
-                  {ev.notifiedChannels.length > 0 && (
-                    <div className="mt-1 font-mono text-[10px] text-sky-400">
-                      Notificado em: {ev.notifiedChannels.join(', ')}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+              <DataTablePagination
+                page={eventsPagination.page}
+                pageSize={eventsPagination.pageSize}
+                total={eventsPagination.total}
+                onPageChange={eventsPagination.setPage}
+                onPageSizeChange={eventsPagination.setPageSize}
+              />
+            </>
           )}
         </CardContent>
       </Card>

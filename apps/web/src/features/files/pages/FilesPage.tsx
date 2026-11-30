@@ -41,6 +41,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import {
   Dialog,
   DialogContent,
@@ -50,9 +51,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { buildSideBySideRows, computeLcsLineDiff } from '@/core/utils/diff';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
@@ -120,6 +123,7 @@ export function FilesPage() {
   const [isDragging, setIsDragging] = useState(false);
 
   // Search state
+  const [entryFilter, setEntryFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<FileSearchResponse | null>(null);
 
@@ -146,6 +150,7 @@ export function FilesPage() {
 
   useEffect(() => {
     setCheckedPaths(new Set());
+    setEntryFilter('');
   }, [currentPath, rootMode]);
 
   const currentFileKey = selectedFile ? `${rootMode ? 'root' : 'app'}:${selectedFile}` : null;
@@ -440,7 +445,18 @@ export function FilesPage() {
   );
 
   const entries = listQuery.data?.entries ?? [];
-  const allChecked = entries.length > 0 && checkedPaths.size === entries.length;
+  const filteredEntries = useMemo(() => {
+    const q = entryFilter.trim().toLowerCase();
+    return q ? entries.filter((e) => e.name.toLowerCase().includes(q)) : entries;
+  }, [entries, entryFilter]);
+
+  const entriesPagination = usePagination(filteredEntries, {
+    defaultPageSize: 50,
+    resetKey: `${currentPath}|${rootMode}|${entryFilter}`,
+  });
+
+  const allChecked =
+    filteredEntries.length > 0 && filteredEntries.every((e) => checkedPaths.has(e.path));
 
   const toggleCheck = (filePath: string) => {
     setCheckedPaths((prev) => {
@@ -453,7 +469,7 @@ export function FilesPage() {
 
   const toggleAllChecked = () => {
     if (allChecked) setCheckedPaths(new Set());
-    else setCheckedPaths(new Set(entries.map((e) => e.path)));
+    else setCheckedPaths(new Set(filteredEntries.map((e) => e.path)));
   };
 
   return (
@@ -723,7 +739,7 @@ export function FilesPage() {
             void handleUploadFiles(e.dataTransfer.files);
           }}
         >
-          <CardHeader className="pb-2">
+          <CardHeader className="space-y-2 pb-2">
             <CardTitle className="flex items-center justify-between gap-2 text-xs font-mono text-muted-foreground">
               <label className="flex cursor-pointer items-center gap-2">
                 <input
@@ -732,10 +748,27 @@ export function FilesPage() {
                   onChange={toggleAllChecked}
                   className="h-3.5 w-3.5 accent-primary"
                 />
-                <span>{entries.length} item(ns) · Arraste para upload</span>
+                <span>
+                  {filteredEntries.length === entries.length
+                    ? `${entries.length} item(ns)`
+                    : `${filteredEntries.length} de ${entries.length} item(ns)`}{' '}
+                  · Arraste para upload
+                </span>
               </label>
               <span className="truncate">{listQuery.data?.baseDir}</span>
             </CardTitle>
+            {entries.length > 0 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  value={entryFilter}
+                  onChange={(e) => setEntryFilter(e.target.value)}
+                  placeholder="Filtrar itens nesta pasta..."
+                  aria-label="Filtrar arquivos e pastas nesta pasta"
+                  className="h-7 pl-8 font-mono text-xs"
+                />
+              </div>
+            )}
           </CardHeader>
           <CardContent className="p-0">
             {listQuery.isLoading ? (
@@ -743,14 +776,24 @@ export function FilesPage() {
                 <Skeleton className="h-72 w-full" />
               </div>
             ) : listQuery.isError ? (
-              <p className="p-6 text-center text-xs text-rose-500">
-                {listQuery.error instanceof ApiClientError ? listQuery.error.message : 'Erro ao listar diretório.'}
-              </p>
+              <div className="p-4">
+                <QueryErrorCard
+                  error={listQuery.error}
+                  title="Erro ao listar diretório"
+                  onRetry={() => void listQuery.refetch()}
+                  isRetrying={listQuery.isFetching}
+                />
+              </div>
             ) : !entries.length ? (
               <p className="py-16 text-center text-xs text-muted-foreground">Diretório vazio.</p>
+            ) : !filteredEntries.length ? (
+              <p className="py-16 text-center text-xs text-muted-foreground">
+                Nenhum item corresponde a &ldquo;{entryFilter}&rdquo;.
+              </p>
             ) : (
-              <div className="max-h-[560px] divide-y overflow-y-auto font-mono text-xs">
-                {entries.map((entry) => {
+              <>
+                <div className="max-h-[560px] divide-y overflow-y-auto font-mono text-xs">
+                  {entriesPagination.pageItems.map((entry) => {
                   const isSelected = selectedFile === entry.path;
                   const entryMedia = getMediaPreviewKind(entry.name);
                   return (
@@ -876,7 +919,18 @@ export function FilesPage() {
                     </div>
                   );
                 })}
-              </div>
+                </div>
+                <div className="px-3 pb-3">
+                  <DataTablePagination
+                    page={entriesPagination.page}
+                    pageSize={entriesPagination.pageSize}
+                    total={entriesPagination.total}
+                    onPageChange={entriesPagination.setPage}
+                    onPageSizeChange={entriesPagination.setPageSize}
+                    hideWhenSinglePage
+                  />
+                </div>
+              </>
             )}
           </CardContent>
         </Card>

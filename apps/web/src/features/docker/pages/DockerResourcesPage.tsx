@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Container,
@@ -9,6 +9,7 @@ import {
   Network,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -19,11 +20,14 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { dockerApi } from '../api/docker.api';
@@ -37,6 +41,11 @@ export function DockerResourcesPage() {
   const [netName, setNetName] = useState('');
   const [netDriver, setNetDriver] = useState<'bridge' | 'overlay' | 'macvlan' | 'ipvlan'>('bridge');
   const [netInternal, setNetInternal] = useState(false);
+
+  // Filters
+  const [imageSearch, setImageSearch] = useState('');
+  const [volSearch, setVolSearch] = useState('');
+  const [netSearch, setNetSearch] = useState('');
 
   // Registry Login
   const [regServer, setRegServer] = useState('ghcr.io');
@@ -162,6 +171,41 @@ export function DockerResourcesPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Falha na autenticação do registry.'),
   });
 
+  const filteredImages = useMemo(() => {
+    const q = imageSearch.trim().toLowerCase();
+    return (imagesQuery.data ?? []).filter(
+      (img) =>
+        !q ||
+        img.shortId.toLowerCase().includes(q) ||
+        img.repoTags.some((t) => t.toLowerCase().includes(q)),
+    );
+  }, [imagesQuery.data, imageSearch]);
+  const imagesPagination = usePagination(filteredImages, { defaultPageSize: 20, resetKey: imageSearch });
+
+  const filteredVolumes = useMemo(() => {
+    const q = volSearch.trim().toLowerCase();
+    return (volumesQuery.data ?? []).filter(
+      (v) =>
+        !q ||
+        v.name.toLowerCase().includes(q) ||
+        v.driver.toLowerCase().includes(q) ||
+        v.mountpoint.toLowerCase().includes(q),
+    );
+  }, [volumesQuery.data, volSearch]);
+  const volumesPagination = usePagination(filteredVolumes, { defaultPageSize: 20, resetKey: volSearch });
+
+  const filteredNetworks = useMemo(() => {
+    const q = netSearch.trim().toLowerCase();
+    return (networksQuery.data ?? []).filter(
+      (n) =>
+        !q ||
+        n.name.toLowerCase().includes(q) ||
+        n.driver.toLowerCase().includes(q) ||
+        (n.subnet ?? '').toLowerCase().includes(q),
+    );
+  }, [networksQuery.data, netSearch]);
+  const networksPagination = usePagination(filteredNetworks, { defaultPageSize: 20, resetKey: netSearch });
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -244,30 +288,51 @@ export function DockerResourcesPage() {
               </Button>
             </form>
 
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={imageSearch}
+                onChange={(e) => setImageSearch(e.target.value)}
+                placeholder="Filtrar imagens por tag ou ID..."
+                aria-label="Filtrar imagens Docker"
+                className="h-8 pl-8 font-mono text-xs"
+              />
+            </div>
+
             <Card>
               <CardContent className="p-0">
-                {imagesQuery.isLoading ? (
+                {imagesQuery.isError ? (
+                  <div className="p-4">
+                    <QueryErrorCard
+                      error={imagesQuery.error}
+                      title="Erro ao listar imagens Docker"
+                      onRetry={() => void imagesQuery.refetch()}
+                      isRetrying={imagesQuery.isFetching}
+                    />
+                  </div>
+                ) : imagesQuery.isLoading ? (
                   <div className="p-5">
                     <Skeleton className="h-48 w-full" />
                   </div>
-                ) : !(imagesQuery.data ?? []).length ? (
+                ) : !filteredImages.length ? (
                   <p className="py-12 text-center text-sm text-muted-foreground">
                     Nenhuma imagem Docker encontrada.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead>
-                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                          <th className="px-4 py-2.5">Repositório / Tags</th>
-                          <th className="px-4 py-2.5">ID</th>
-                          <th className="px-4 py-2.5">Tamanho</th>
-                          <th className="px-4 py-2.5">Criada em</th>
-                          <th className="px-4 py-2.5 text-right">Ação</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y font-mono tabular-nums">
-                        {(imagesQuery.data ?? []).map((img) => (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                            <th className="px-4 py-2.5">Repositório / Tags</th>
+                            <th className="px-4 py-2.5">ID</th>
+                            <th className="px-4 py-2.5">Tamanho</th>
+                            <th className="px-4 py-2.5">Criada em</th>
+                            <th className="px-4 py-2.5 text-right">Ação</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y font-mono tabular-nums">
+                          {imagesPagination.pageItems.map((img) => (
                           <tr key={img.id} className="hover:bg-muted/30">
                             <td className="px-4 py-2.5">
                               <div className="flex flex-wrap gap-1">
@@ -300,9 +365,19 @@ export function DockerResourcesPage() {
                             </td>
                           </tr>
                         ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="px-4 pb-3">
+                      <DataTablePagination
+                        page={imagesPagination.page}
+                        pageSize={imagesPagination.pageSize}
+                        total={imagesPagination.total}
+                        onPageChange={imagesPagination.setPage}
+                        onPageSizeChange={imagesPagination.setPageSize}
+                      />
+                    </div>
+                  </>
                 )}
               </CardContent>
             </Card>
@@ -345,52 +420,84 @@ export function DockerResourcesPage() {
               </Button>
             </form>
 
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={volSearch}
+                onChange={(e) => setVolSearch(e.target.value)}
+                placeholder="Filtrar volumes..."
+                aria-label="Filtrar volumes Docker"
+                className="h-8 pl-8 font-mono text-xs"
+              />
+            </div>
+
             <Card>
               <CardContent className="p-0">
-                {volumesQuery.isLoading ? (
+                {volumesQuery.isError ? (
+                  <div className="p-4">
+                    <QueryErrorCard
+                      error={volumesQuery.error}
+                      title="Erro ao listar volumes Docker"
+                      onRetry={() => void volumesQuery.refetch()}
+                      isRetrying={volumesQuery.isFetching}
+                    />
+                  </div>
+                ) : volumesQuery.isLoading ? (
                   <div className="p-5">
                     <Skeleton className="h-40 w-full" />
                   </div>
-                ) : !(volumesQuery.data ?? []).length ? (
+                ) : !filteredVolumes.length ? (
                   <p className="py-12 text-center text-sm text-muted-foreground">
                     Nenhum volume Docker encontrado.
                   </p>
                 ) : (
-                  <div className="divide-y font-mono text-xs">
-                    {(volumesQuery.data ?? []).map((v) => (
-                      <div key={v.name} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold">{v.name}</span>
-                            <Badge variant="outline" className="text-[10px]">
-                              {v.driver}
-                            </Badge>
+                  <>
+                    <div className="divide-y font-mono text-xs">
+                      {volumesPagination.pageItems.map((v) => (
+                        <div key={v.name} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold">{v.name}</span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {v.driver}
+                              </Badge>
+                            </div>
+                            <div className="truncate text-[11px] text-muted-foreground">{v.mountpoint}</div>
                           </div>
-                          <div className="truncate text-[11px] text-muted-foreground">{v.mountpoint}</div>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Excluir volume ${v.name}`}
+                            className="h-7 w-7 text-rose-500"
+                            disabled={removeVolMutation.isPending}
+                            onClick={async () => {
+                              if (
+                                await confirm({
+                                  title: `Excluir volume "${v.name}"?`,
+                                  description: 'Os dados persistidos neste volume serão apagados permanentemente.',
+                                  confirmLabel: 'Excluir Volume',
+                                  requireTypedText: v.name,
+                                })
+                              ) {
+                                removeVolMutation.mutate(v.name);
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-rose-500"
-                          disabled={removeVolMutation.isPending}
-                          onClick={async () => {
-                            if (
-                              await confirm({
-                                title: `Excluir volume "${v.name}"?`,
-                                description: 'Os dados persistidos neste volume serão apagados permanentemente.',
-                                confirmLabel: 'Excluir Volume',
-                                requireTypedText: v.name,
-                              })
-                            ) {
-                              removeVolMutation.mutate(v.name);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                    <div className="px-4 pb-3">
+                      <DataTablePagination
+                        page={volumesPagination.page}
+                        pageSize={volumesPagination.pageSize}
+                        total={volumesPagination.total}
+                        onPageChange={volumesPagination.setPage}
+                        onPageSizeChange={volumesPagination.setPageSize}
+                      />
+                    </div>
+                  </>
                 )}
               </CardContent>
             </Card>
@@ -430,55 +537,87 @@ export function DockerResourcesPage() {
               </Button>
             </form>
 
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={netSearch}
+                onChange={(e) => setNetSearch(e.target.value)}
+                placeholder="Filtrar redes por nome, driver ou subnet..."
+                aria-label="Filtrar redes Docker"
+                className="h-8 pl-8 font-mono text-xs"
+              />
+            </div>
+
             <Card>
               <CardContent className="p-0">
-                {networksQuery.isLoading ? (
+                {networksQuery.isError ? (
+                  <div className="p-4">
+                    <QueryErrorCard
+                      error={networksQuery.error}
+                      title="Erro ao listar redes Docker"
+                      onRetry={() => void networksQuery.refetch()}
+                      isRetrying={networksQuery.isFetching}
+                    />
+                  </div>
+                ) : networksQuery.isLoading ? (
                   <div className="p-5">
                     <Skeleton className="h-40 w-full" />
                   </div>
-                ) : !(networksQuery.data ?? []).length ? (
+                ) : !filteredNetworks.length ? (
                   <p className="py-12 text-center text-sm text-muted-foreground">
                     Nenhuma rede Docker encontrada.
                   </p>
                 ) : (
-                  <div className="divide-y font-mono text-xs">
-                    {(networksQuery.data ?? []).map((n) => (
-                      <div key={n.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold">{n.name}</span>
-                            <Badge variant="outline" className="text-[10px]">
-                              {n.driver}
-                            </Badge>
-                            {n.isSystem && (
-                              <Badge variant="secondary" className="gap-1 text-[10px]">
-                                <Lock className="h-2.5 w-2.5" /> Sistema
+                  <>
+                    <div className="divide-y font-mono text-xs">
+                      {networksPagination.pageItems.map((n) => (
+                        <div key={n.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold">{n.name}</span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {n.driver}
                               </Badge>
-                            )}
-                            {n.internal && <Badge variant="warning">Interna</Badge>}
+                              {n.isSystem && (
+                                <Badge variant="secondary" className="gap-1 text-[10px]">
+                                  <Lock className="h-2.5 w-2.5" /> Sistema
+                                </Badge>
+                              )}
+                              {n.internal && <Badge variant="warning">Interna</Badge>}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              Subnet: {n.subnet ?? '—'} · GW: {n.gateway ?? '—'} · Containers: {n.containersCount}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-muted-foreground">
-                            Subnet: {n.subnet ?? '—'} · GW: {n.gateway ?? '—'} · Containers: {n.containersCount}
-                          </div>
+                          {!n.isSystem && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`Remover rede ${n.name}`}
+                              className="h-7 w-7 text-rose-500"
+                              disabled={removeNetMutation.isPending}
+                              onClick={async () => {
+                                if (await confirm(`Remover rede Docker "${n.name}"?`)) {
+                                  removeNetMutation.mutate(n.id);
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                         </div>
-                        {!n.isSystem && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7 text-rose-500"
-                            disabled={removeNetMutation.isPending}
-                            onClick={async () => {
-                              if (await confirm(`Remover rede Docker "${n.name}"?`)) {
-                                removeNetMutation.mutate(n.id);
-                              }
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                    <div className="px-4 pb-3">
+                      <DataTablePagination
+                        page={networksPagination.page}
+                        pageSize={networksPagination.pageSize}
+                        total={networksPagination.total}
+                        onPageChange={networksPagination.setPage}
+                        onPageSizeChange={networksPagination.setPageSize}
+                      />
+                    </div>
+                  </>
                 )}
               </CardContent>
             </Card>

@@ -22,6 +22,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import {
   Dialog,
   DialogContent,
@@ -31,10 +32,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
 import { hostApi } from '../api/host.api';
@@ -90,7 +93,7 @@ export function ServicesPage() {
     return () => window.clearTimeout(timer);
   }, [journalUnit, debouncedJournalUnit]);
 
-  const { data: units = [], isLoading, refetch, isFetching } = useQuery({
+  const { data: units = [], isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: queryKeys.host.services,
     queryFn: hostApi.getServices,
   });
@@ -221,6 +224,11 @@ export function ServicesPage() {
     });
   }, [units, search, stateFilter]);
 
+  const unitsPagination = usePagination(filteredUnits, {
+    defaultPageSize: 25,
+    resetKey: `${search}|${stateFilter}`,
+  });
+
   const openLogsForUnit = (unitName: string) => {
     setJournalUnit(unitName);
     setDebouncedJournalUnit(unitName.trim());
@@ -305,7 +313,16 @@ export function ServicesPage() {
 
           <Card>
             <CardContent className="p-0">
-              {isLoading ? (
+              {isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={error}
+                    title="Erro ao listar serviços systemd"
+                    onRetry={() => void refetch()}
+                    isRetrying={isFetching}
+                  />
+                </div>
+              ) : isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-64 w-full" />
                 </div>
@@ -314,19 +331,20 @@ export function ServicesPage() {
                   Nenhum serviço systemd listado neste ambiente.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Serviço</th>
-                        <th className="px-4 py-2.5">Estado</th>
-                        <th className="px-4 py-2.5">Boot</th>
-                        <th className="px-4 py-2.5">Descrição</th>
-                        <th className="px-4 py-2.5 text-right">Ações (PIN)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {filteredUnits.map((u) => {
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Serviço</th>
+                          <th className="px-4 py-2.5">Estado</th>
+                          <th className="px-4 py-2.5">Boot</th>
+                          <th className="px-4 py-2.5">Descrição</th>
+                          <th className="px-4 py-2.5 text-right">Ações (PIN)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {unitsPagination.pageItems.map((u) => {
                         const isEnabled = u.enabledState === 'enabled';
                         return (
                           <tr key={u.name} className="hover:bg-muted/30">
@@ -424,9 +442,19 @@ export function ServicesPage() {
                           </tr>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={unitsPagination.page}
+                      pageSize={unitsPagination.pageSize}
+                      total={unitsPagination.total}
+                      onPageChange={unitsPagination.setPage}
+                      onPageSizeChange={unitsPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>

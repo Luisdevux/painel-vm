@@ -23,6 +23,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import {
   Dialog,
   DialogContent,
@@ -32,9 +33,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -192,6 +195,11 @@ export function DockerContainersPage() {
     );
   }, [containersQuery.data, search]);
 
+  const containersPagination = usePagination(filtered, {
+    defaultPageSize: 20,
+    resetKey: search,
+  });
+
   const ov = overviewQuery.data;
 
   return (
@@ -278,7 +286,16 @@ export function DockerContainersPage() {
 
           <Card>
             <CardContent className="p-0">
-              {containersQuery.isLoading ? (
+              {containersQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={containersQuery.error}
+                    title="Erro ao listar containers Docker"
+                    onRetry={() => void containersQuery.refetch()}
+                    isRetrying={containersQuery.isFetching}
+                  />
+                </div>
+              ) : containersQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-56 w-full" />
                 </div>
@@ -288,19 +305,20 @@ export function DockerContainersPage() {
                   <p>Nenhum container encontrado.</p>
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Container / Imagem</th>
-                        <th className="px-4 py-2.5">Estado</th>
-                        <th className="px-4 py-2.5">CPU / RAM</th>
-                        <th className="px-4 py-2.5">Portas</th>
-                        <th className="px-4 py-2.5 text-right">Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono tabular-nums">
-                      {filtered.map((c) => {
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Container / Imagem</th>
+                          <th className="px-4 py-2.5">Estado</th>
+                          <th className="px-4 py-2.5">CPU / RAM</th>
+                          <th className="px-4 py-2.5">Portas</th>
+                          <th className="px-4 py-2.5 text-right">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y font-mono tabular-nums">
+                        {containersPagination.pageItems.map((c) => {
                         const running = c.state === 'running';
                         const paused = c.state === 'paused';
                         const busy = actionMutation.isPending || removeMutation.isPending;
@@ -451,9 +469,19 @@ export function DockerContainersPage() {
                           </tr>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={containersPagination.page}
+                      pageSize={containersPagination.pageSize}
+                      total={containersPagination.total}
+                      onPageChange={containersPagination.setPage}
+                      onPageSizeChange={containersPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>

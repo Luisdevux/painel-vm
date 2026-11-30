@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Container,
@@ -25,11 +25,14 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -49,6 +52,7 @@ export function PackagesPowerPage() {
   const wsRef = useRef<WebSocket | null>(null);
   const aptLogRef = useRef<HTMLPreElement | null>(null);
   const mountedRef = useRef(true);
+  const [upgradableFilter, setUpgradableFilter] = useState('');
   const [pkgSearch, setPkgSearch] = useState('');
   const [pkgQueryTerm, setPkgQueryTerm] = useState('');
   const [confirmHost, setConfirmHost] = useState('');
@@ -82,7 +86,7 @@ export function PackagesPowerPage() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [aptLog]);
 
-  const { data, isLoading, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: queryKeys.host.packages,
     queryFn: hostApi.getPackages,
   });
@@ -238,6 +242,22 @@ export function PackagesPowerPage() {
 
   const sysInfo = sysInfoQuery.data;
 
+  const filteredUpgradable = useMemo(() => {
+    const q = upgradableFilter.trim().toLowerCase();
+    return (data?.packages ?? []).filter(
+      (p) => !q || p.name.toLowerCase().includes(q) || p.repo.toLowerCase().includes(q),
+    );
+  }, [data?.packages, upgradableFilter]);
+  const upgradablePagination = usePagination(filteredUpgradable, {
+    defaultPageSize: 20,
+    resetKey: upgradableFilter,
+  });
+
+  const searchResultsPagination = usePagination(searchQuery.data ?? [], {
+    defaultPageSize: 20,
+    resetKey: pkgQueryTerm,
+  });
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -324,36 +344,71 @@ export function PackagesPowerPage() {
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              {isLoading ? (
+              {isError ? (
+                <QueryErrorCard
+                  error={error}
+                  title="Erro ao consultar atualizações APT"
+                  onRetry={() => void refetch()}
+                  isRetrying={isFetching}
+                />
+              ) : isLoading ? (
                 <Skeleton className="h-32 w-full" />
               ) : !data?.packages.length ? (
                 <p className="py-4 text-center text-xs text-muted-foreground">
                   Nenhuma atualização pendente detectada (rode <code className="font-mono">apt update</code> para sincronizar índices).
                 </p>
               ) : (
-                <div className="max-h-60 overflow-auto rounded-lg border">
-                  <table className="w-full text-left font-mono text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 text-muted-foreground">
-                        <th className="px-3 py-2">Pacote</th>
-                        <th className="px-3 py-2">Atual</th>
-                        <th className="px-3 py-2">Disponível</th>
-                        <th className="px-3 py-2">Canal</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {data.packages.map((pkg) => (
-                        <tr key={pkg.name}>
-                          <td className="px-3 py-2 font-semibold">
-                            {pkg.name} {pkg.isSecurity && <Badge variant="warning">security</Badge>}
-                          </td>
-                          <td className="px-3 py-2 text-muted-foreground">{pkg.currentVersion}</td>
-                          <td className="px-3 py-2 text-emerald-500">{pkg.newVersion}</td>
-                          <td className="px-3 py-2 text-muted-foreground">{pkg.repo}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="space-y-2">
+                  <div className="relative max-w-sm">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={upgradableFilter}
+                      onChange={(e) => setUpgradableFilter(e.target.value)}
+                      placeholder="Filtrar pacotes atualizáveis..."
+                      aria-label="Filtrar pacotes atualizáveis"
+                      className="h-8 pl-8 font-mono text-xs"
+                    />
+                  </div>
+                  {!filteredUpgradable.length ? (
+                    <p className="py-4 text-center text-xs text-muted-foreground">
+                      Nenhum pacote pendente corresponde ao filtro.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="overflow-x-auto rounded-lg border">
+                        <table className="w-full text-left font-mono text-xs">
+                          <thead>
+                            <tr className="border-b bg-muted/40 text-muted-foreground">
+                              <th className="px-3 py-2">Pacote</th>
+                              <th className="px-3 py-2">Atual</th>
+                              <th className="px-3 py-2">Disponível</th>
+                              <th className="px-3 py-2">Canal</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y">
+                            {upgradablePagination.pageItems.map((pkg) => (
+                              <tr key={pkg.name}>
+                                <td className="px-3 py-2 font-semibold">
+                                  {pkg.name} {pkg.isSecurity && <Badge variant="warning">security</Badge>}
+                                </td>
+                                <td className="px-3 py-2 text-muted-foreground">{pkg.currentVersion}</td>
+                                <td className="px-3 py-2 text-emerald-500">{pkg.newVersion}</td>
+                                <td className="px-3 py-2 text-muted-foreground">{pkg.repo}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <DataTablePagination
+                        page={upgradablePagination.page}
+                        pageSize={upgradablePagination.pageSize}
+                        total={upgradablePagination.total}
+                        onPageChange={upgradablePagination.setPage}
+                        onPageSizeChange={upgradablePagination.setPageSize}
+                        hideWhenSinglePage
+                      />
+                    </>
+                  )}
                 </div>
               )}
 
@@ -378,51 +433,71 @@ export function PackagesPowerPage() {
                   </Button>
                 </form>
 
+                {searchQuery.isError && (
+                  <QueryErrorCard
+                    error={searchQuery.error}
+                    title="Erro na busca de pacotes APT"
+                    onRetry={() => void searchQuery.refetch()}
+                    isRetrying={searchQuery.isFetching}
+                  />
+                )}
                 {searchQuery.isLoading && <Skeleton className="h-24 w-full" />}
                 {searchQuery.data && (
-                  <div className="max-h-56 space-y-1.5 overflow-auto pr-1">
+                  <div className="space-y-2">
                     {searchQuery.data.length === 0 ? (
                       <p className="py-3 text-center text-xs text-muted-foreground">Nenhum pacote encontrado.</p>
                     ) : (
-                      searchQuery.data.map((item) => (
-                        <div
-                          key={item.name}
-                          className="flex items-center justify-between gap-2 rounded border bg-background px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 font-mono">
-                              <span className="font-semibold">{item.name}</span>
-                              {item.installed && <Badge variant="success">instalado</Badge>}
+                      <>
+                        <div className="space-y-1.5">
+                          {searchResultsPagination.pageItems.map((item) => (
+                            <div
+                              key={item.name}
+                              className="flex items-center justify-between gap-2 rounded border bg-background px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 font-mono">
+                                  <span className="font-semibold">{item.name}</span>
+                                  {item.installed && <Badge variant="success">instalado</Badge>}
+                                </div>
+                                <div className="truncate text-[11px] text-muted-foreground">{item.description}</div>
+                              </div>
+                              {item.installed ? (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-xs text-rose-500"
+                                  disabled={aptStreaming}
+                                  onClick={async () => {
+                                    if (await confirm(`Remover pacote "${item.name}"?`)) {
+                                      void runAptStream('remove', [item.name]);
+                                    }
+                                  }}
+                                >
+                                  Remover
+                                </Button>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs"
+                                  disabled={aptStreaming}
+                                  onClick={() => void runAptStream('install', [item.name])}
+                                >
+                                  <Download className="h-3 w-3" /> Instalar
+                                </Button>
+                              )}
                             </div>
-                            <div className="truncate text-[11px] text-muted-foreground">{item.description}</div>
-                          </div>
-                          {item.installed ? (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-7 px-2 text-xs text-rose-500"
-                              disabled={aptStreaming}
-                              onClick={async () => {
-                                if (await confirm(`Remover pacote "${item.name}"?`)) {
-                                  void runAptStream('remove', [item.name]);
-                                }
-                              }}
-                            >
-                              Remover
-                            </Button>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 px-2 text-xs"
-                              disabled={aptStreaming}
-                              onClick={() => void runAptStream('install', [item.name])}
-                            >
-                              <Download className="h-3 w-3" /> Instalar
-                            </Button>
-                          )}
+                          ))}
                         </div>
-                      ))
+                        <DataTablePagination
+                          page={searchResultsPagination.page}
+                          pageSize={searchResultsPagination.pageSize}
+                          total={searchResultsPagination.total}
+                          onPageChange={searchResultsPagination.setPage}
+                          onPageSizeChange={searchResultsPagination.setPageSize}
+                          hideWhenSinglePage
+                        />
+                      </>
                     )}
                   </div>
                 )}

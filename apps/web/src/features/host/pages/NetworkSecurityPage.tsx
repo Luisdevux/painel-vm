@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Ban,
@@ -7,6 +7,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Search,
   Shield,
   ShieldAlert,
   TerminalSquare,
@@ -19,20 +20,30 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { hostApi } from '../api/host.api';
 
 export function NetworkSecurityPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const { data, isLoading, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: queryKeys.host.network,
     queryFn: hostApi.getNetwork,
   });
+
+  // Search & pagination states
+  const [portSearch, setPortSearch] = useState('');
+  const [ufwSearch, setUfwSearch] = useState('');
+  const [loginSearch, setLoginSearch] = useState('');
+  const [intrusionSearch, setIntrusionSearch] = useState('');
+  const [expandedJails, setExpandedJails] = useState<Record<string, boolean>>({});
 
   // UFW form
   const [ufwAction, setUfwAction] = useState<'allow' | 'deny' | 'limit'>('allow');
@@ -170,6 +181,58 @@ export function NetworkSecurityPage() {
     diagMutation.mutate({ tool: diagTool, target: diagTarget.trim() });
   };
 
+  const filteredPorts = useMemo(() => {
+    const q = portSearch.trim().toLowerCase();
+    return (data?.ports ?? []).filter(
+      (p) =>
+        !q ||
+        String(p.localPort).includes(q) ||
+        p.localAddress.toLowerCase().includes(q) ||
+        (p.processName ?? '').toLowerCase().includes(q) ||
+        p.protocol.toLowerCase().includes(q),
+    );
+  }, [data?.ports, portSearch]);
+  const portsPagination = usePagination(filteredPorts, { defaultPageSize: 25, resetKey: portSearch });
+
+  const filteredUfwRules = useMemo(() => {
+    const q = ufwSearch.trim().toLowerCase();
+    return (data?.ufw.rules ?? []).filter(
+      (r) =>
+        !q ||
+        r.to.toLowerCase().includes(q) ||
+        r.from.toLowerCase().includes(q) ||
+        r.action.toLowerCase().includes(q) ||
+        String(r.number).includes(q),
+    );
+  }, [data?.ufw.rules, ufwSearch]);
+  const ufwPagination = usePagination(filteredUfwRules, { defaultPageSize: 25, resetKey: ufwSearch });
+
+  const filteredLogins = useMemo(() => {
+    const q = loginSearch.trim().toLowerCase();
+    return (data?.recentLogins ?? []).filter(
+      (l) =>
+        !q ||
+        l.user.toLowerCase().includes(q) ||
+        l.host.toLowerCase().includes(q) ||
+        l.tty.toLowerCase().includes(q),
+    );
+  }, [data?.recentLogins, loginSearch]);
+  const loginsPagination = usePagination(filteredLogins, { defaultPageSize: 20, resetKey: loginSearch });
+
+  const filteredIntrusions = useMemo(() => {
+    const q = intrusionSearch.trim().toLowerCase();
+    return (intrusionsQuery.data?.sshFailedAttempts ?? []).filter(
+      (item) =>
+        !q ||
+        item.ip.toLowerCase().includes(q) ||
+        item.users.some((u) => u.toLowerCase().includes(q)),
+    );
+  }, [intrusionsQuery.data?.sshFailedAttempts, intrusionSearch]);
+  const intrusionsPagination = usePagination(filteredIntrusions, {
+    defaultPageSize: 15,
+    resetKey: intrusionSearch,
+  });
+
   return (
     <div>
       <PageHeader
@@ -183,7 +246,14 @@ export function NetworkSecurityPage() {
         }
       />
 
-      {isLoading ? (
+      {isError ? (
+        <QueryErrorCard
+          error={error}
+          title="Erro ao carregar dados de rede e firewall"
+          onRetry={() => void refetch()}
+          isRetrying={isFetching}
+        />
+      ) : isLoading ? (
         <Skeleton className="h-72 w-full" />
       ) : (
         <Tabs defaultValue="ports" className="space-y-4">
@@ -213,44 +283,68 @@ export function NetworkSecurityPage() {
           <TabsContent value="ports" className="space-y-4">
             <div className="grid gap-4 lg:grid-cols-3">
               <Card className="lg:col-span-2">
-                <CardHeader>
-                  <CardTitle>Portas em Escuta ({data?.ports.length ?? 0})</CardTitle>
-                  <CardDescription>Sockets TCP/UDP ativos no host via ss -tulpn</CardDescription>
+                <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <CardTitle>Portas em Escuta ({data?.ports.length ?? 0})</CardTitle>
+                    <CardDescription>Sockets TCP/UDP ativos no host via ss -tulpn</CardDescription>
+                  </div>
+                  <div className="relative w-full sm:w-56">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={portSearch}
+                      onChange={(e) => setPortSearch(e.target.value)}
+                      placeholder="Filtrar porta ou processo..."
+                      aria-label="Filtrar portas em escuta"
+                      className="h-7 pl-8 font-mono text-xs"
+                    />
+                  </div>
                 </CardHeader>
                 <CardContent className="p-0">
-                  {!data?.ports.length ? (
+                  {!filteredPorts.length ? (
                     <p className="p-6 text-center text-xs text-muted-foreground">
-                      Nenhuma porta listada neste ambiente.
+                      Nenhuma porta listada para os filtros atuais.
                     </p>
                   ) : (
-                    <div className="max-h-96 overflow-auto">
-                      <table className="w-full text-left font-mono text-xs">
-                        <thead>
-                          <tr className="border-b bg-muted/40 text-muted-foreground">
-                            <th className="px-4 py-2">Proto</th>
-                            <th className="px-4 py-2">Endereço</th>
-                            <th className="px-4 py-2">Porta</th>
-                            <th className="px-4 py-2">Processo</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y">
-                          {data.ports.map((p, idx) => (
-                            <tr key={`${p.protocol}-${p.localAddress}-${p.localPort}-${idx}`}>
-                              <td className="px-4 py-2 uppercase">{p.protocol}</td>
-                              <td className="px-4 py-2 text-muted-foreground">{p.localAddress}</td>
-                              <td className="px-4 py-2 font-semibold">{p.localPort}</td>
-                              <td className="px-4 py-2 text-muted-foreground">
-                                {p.processName
-                                  ? p.pid !== null
-                                    ? `${p.processName} (pid ${p.pid})`
-                                    : p.processName
-                                  : '—'}
-                              </td>
+                    <>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left font-mono text-xs">
+                          <thead>
+                            <tr className="border-b bg-muted/40 text-muted-foreground">
+                              <th className="px-4 py-2">Proto</th>
+                              <th className="px-4 py-2">Endereço</th>
+                              <th className="px-4 py-2">Porta</th>
+                              <th className="px-4 py-2">Processo</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="divide-y">
+                            {portsPagination.pageItems.map((p, idx) => (
+                              <tr key={`${p.protocol}-${p.localAddress}-${p.localPort}-${idx}`}>
+                                <td className="px-4 py-2 uppercase">{p.protocol}</td>
+                                <td className="px-4 py-2 text-muted-foreground">{p.localAddress}</td>
+                                <td className="px-4 py-2 font-semibold">{p.localPort}</td>
+                                <td className="px-4 py-2 text-muted-foreground">
+                                  {p.processName
+                                    ? p.pid !== null
+                                      ? `${p.processName} (pid ${p.pid})`
+                                      : p.processName
+                                    : '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="px-4 pb-3">
+                        <DataTablePagination
+                          page={portsPagination.page}
+                          pageSize={portsPagination.pageSize}
+                          total={portsPagination.total}
+                          onPageChange={portsPagination.setPage}
+                          onPageSizeChange={portsPagination.setPageSize}
+                          hideWhenSinglePage
+                        />
+                      </div>
+                    </>
                   )}
                 </CardContent>
               </Card>
@@ -362,35 +456,64 @@ export function NetworkSecurityPage() {
                 </form>
 
                 {data?.ufw.rules.length ? (
-                  <div className="space-y-2">
-                    {data.ufw.rules.map((r) => (
-                      <div
-                        key={r.number}
-                        className="flex items-center justify-between rounded-lg border px-3 py-2 font-mono text-xs"
-                      >
-                        <div className="flex items-center gap-3">
-                          <Badge variant="outline">#{r.number}</Badge>
-                          <span className="font-semibold">{r.to}</span>
-                          <Badge variant={r.action === 'ALLOW' ? 'success' : 'destructive'}>
-                            {r.action}
-                          </Badge>
-                          <span className="text-muted-foreground">de {r.from}</span>
+                  <div className="space-y-3">
+                    <div className="relative max-w-xs">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                      <Input
+                        value={ufwSearch}
+                        onChange={(e) => setUfwSearch(e.target.value)}
+                        placeholder="Filtrar regras UFW..."
+                        aria-label="Filtrar regras UFW"
+                        className="h-8 pl-8 font-mono text-xs"
+                      />
+                    </div>
+                    {!filteredUfwRules.length ? (
+                      <p className="py-4 text-center text-xs text-muted-foreground">
+                        Nenhuma regra corresponde ao filtro.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="space-y-2">
+                          {ufwPagination.pageItems.map((r) => (
+                            <div
+                              key={r.number}
+                              className="flex items-center justify-between rounded-lg border px-3 py-2 font-mono text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-3">
+                                <Badge variant="outline">#{r.number}</Badge>
+                                <span className="font-semibold">{r.to}</span>
+                                <Badge variant={r.action === 'ALLOW' ? 'success' : 'destructive'}>
+                                  {r.action}
+                                </Badge>
+                                <span className="text-muted-foreground">de {r.from}</span>
+                              </div>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                aria-label={`Remover regra UFW #${r.number}`}
+                                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                disabled={delUfw.isPending || addUfw.isPending}
+                                onClick={async () => {
+                                  if (await confirm(`Remover regra UFW #${r.number}?`)) {
+                                    delUfw.mutate(r.number);
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          ))}
                         </div>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          disabled={delUfw.isPending || addUfw.isPending}
-                          onClick={async () => {
-                            if (await confirm(`Remover regra UFW #${r.number}?`)) {
-                              delUfw.mutate(r.number);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    ))}
+                        <DataTablePagination
+                          page={ufwPagination.page}
+                          pageSize={ufwPagination.pageSize}
+                          total={ufwPagination.total}
+                          onPageChange={ufwPagination.setPage}
+                          onPageSizeChange={ufwPagination.setPageSize}
+                          hideWhenSinglePage
+                        />
+                      </>
+                    )}
                   </div>
                 ) : (
                   <pre className="rounded-lg bg-muted/40 p-3 font-mono text-xs text-muted-foreground">
@@ -458,22 +581,42 @@ export function NetworkSecurityPage() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <CardTitle>Logins Recentes (last)</CardTitle>
+                <div className="relative w-full sm:w-48">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={loginSearch}
+                    onChange={(e) => setLoginSearch(e.target.value)}
+                    placeholder="Filtrar usuário/IP..."
+                    aria-label="Filtrar logins recentes"
+                    className="h-7 pl-8 font-mono text-xs"
+                  />
+                </div>
               </CardHeader>
               <CardContent>
-                {!data?.recentLogins.length ? (
+                {!filteredLogins.length ? (
                   <p className="py-4 text-center text-xs text-muted-foreground">Sem histórico disponível.</p>
                 ) : (
-                  <div className="max-h-80 space-y-1.5 overflow-auto font-mono text-xs">
-                    {data.recentLogins.map((l, idx) => (
-                      <div key={idx} className="rounded border bg-muted/20 px-2.5 py-1.5">
-                        <strong>{l.user}</strong> · {l.tty} ·{' '}
-                        <span className="text-sky-400">{l.host}</span> ·{' '}
-                        <span className="text-muted-foreground">{l.startedAt}</span>
-                      </div>
-                    ))}
-                  </div>
+                  <>
+                    <div className="space-y-1.5 font-mono text-xs">
+                      {loginsPagination.pageItems.map((l, idx) => (
+                        <div key={`${l.user}-${l.startedAt}-${idx}`} className="rounded border bg-muted/20 px-2.5 py-1.5">
+                          <strong>{l.user}</strong> · {l.tty} ·{' '}
+                          <span className="text-sky-400">{l.host}</span> ·{' '}
+                          <span className="text-muted-foreground">{l.startedAt}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <DataTablePagination
+                      page={loginsPagination.page}
+                      pageSize={loginsPagination.pageSize}
+                      total={loginsPagination.total}
+                      onPageChange={loginsPagination.setPage}
+                      onPageSizeChange={loginsPagination.setPageSize}
+                      hideWhenSinglePage
+                    />
+                  </>
                 )}
               </CardContent>
             </Card>
@@ -481,7 +624,7 @@ export function NetworkSecurityPage() {
 
           <TabsContent value="intrusions" className="space-y-4">
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <CardTitle className="flex items-center gap-2 text-sm">
                     <ShieldAlert className="h-4 w-4 text-amber-500" />
@@ -491,54 +634,82 @@ export function NetworkSecurityPage() {
                     IPs com falhas de autenticação SSH recentes. Bloqueie qualquer IP direto no UFW com 1 clique.
                   </CardDescription>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => void intrusionsQuery.refetch()}>
-                  <RefreshCw className="h-3.5 w-3.5" /> Atualizar
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-52">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={intrusionSearch}
+                      onChange={(e) => setIntrusionSearch(e.target.value)}
+                      placeholder="Filtrar IP ou usuário..."
+                      aria-label="Filtrar intrusões SSH"
+                      className="h-8 pl-8 font-mono text-xs"
+                    />
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => void intrusionsQuery.refetch()}>
+                    <RefreshCw className={`h-3.5 w-3.5 ${intrusionsQuery.isFetching ? 'animate-spin' : ''}`} /> Atualizar
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent>
-                {intrusionsQuery.isLoading ? (
+                {intrusionsQuery.isError ? (
+                  <QueryErrorCard
+                    error={intrusionsQuery.error}
+                    title="Erro ao analisar auth.log e Fail2Ban"
+                    onRetry={() => void intrusionsQuery.refetch()}
+                    isRetrying={intrusionsQuery.isFetching}
+                  />
+                ) : intrusionsQuery.isLoading ? (
                   <Skeleton className="h-40 w-full" />
-                ) : !intrusionsQuery.data?.sshFailedAttempts.length ? (
+                ) : !filteredIntrusions.length ? (
                   <p className="py-6 text-center text-xs text-muted-foreground">
-                    Nenhuma tentativa suspeita recente encontrada em /var/log/auth.log.
+                    Nenhuma tentativa suspeita encontrada para os filtros atuais.
                   </p>
                 ) : (
-                  <div className="max-h-96 space-y-1.5 overflow-auto font-mono text-xs">
-                    {intrusionsQuery.data.sshFailedAttempts.map((item) => (
-                      <div
-                        key={item.ip}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold">{item.ip}</span>
-                            <Badge variant={item.attempts >= 10 ? 'destructive' : 'warning'}>
-                              {item.attempts} tentativa(s)
-                            </Badge>
-                            {item.banned && <Badge variant="secondary">Banido no UFW</Badge>}
+                  <>
+                    <div className="space-y-1.5 font-mono text-xs">
+                      {intrusionsPagination.pageItems.map((item) => (
+                        <div
+                          key={item.ip}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold">{item.ip}</span>
+                              <Badge variant={item.attempts >= 10 ? 'destructive' : 'warning'}>
+                                {item.attempts} tentativa(s)
+                              </Badge>
+                              {item.banned && <Badge variant="secondary">Banido no UFW</Badge>}
+                            </div>
+                            <div className="truncate text-[11px] text-muted-foreground">
+                              Usuários: {item.users.join(', ')} · Última: {item.lastSeen}
+                            </div>
                           </div>
-                          <div className="truncate text-[11px] text-muted-foreground">
-                            Usuários: {item.users.join(', ')} · Última: {item.lastSeen}
-                          </div>
+                          {!item.banned && (
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              className="h-7 px-2 text-xs"
+                              disabled={banIpMutation.isPending}
+                              onClick={async () => {
+                                if (await confirm(`Bloquear todo tráfego do IP ${item.ip} no UFW?`)) {
+                                  banIpMutation.mutate(item.ip);
+                                }
+                              }}
+                            >
+                              <Ban className="h-3 w-3" /> Banir IP (PIN)
+                            </Button>
+                          )}
                         </div>
-                        {!item.banned && (
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            className="h-7 px-2 text-xs"
-                            disabled={banIpMutation.isPending}
-                            onClick={async () => {
-                              if (await confirm(`Bloquear todo tráfego do IP ${item.ip} no UFW?`)) {
-                                banIpMutation.mutate(item.ip);
-                              }
-                            }}
-                          >
-                            <Ban className="h-3 w-3" /> Banir IP (PIN)
-                          </Button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                    <DataTablePagination
+                      page={intrusionsPagination.page}
+                      pageSize={intrusionsPagination.pageSize}
+                      total={intrusionsPagination.total}
+                      onPageChange={intrusionsPagination.setPage}
+                      onPageSizeChange={intrusionsPagination.setPageSize}
+                    />
+                  </>
                 )}
               </CardContent>
             </Card>
@@ -562,30 +733,61 @@ export function NetworkSecurityPage() {
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {intrusionsQuery.data.fail2banJails.map((jail) => (
-                      <div key={jail.name} className="space-y-2 rounded-lg border p-3 font-mono text-xs">
-                        <div className="flex items-center justify-between">
-                          <strong>{jail.name}</strong>
-                          <span className="text-muted-foreground">
-                            Banidos agora: {jail.currentlyBanned} · Total: {jail.totalBanned}
-                          </span>
+                    {intrusionsQuery.data.fail2banJails.map((jail) => {
+                      const isExpanded = Boolean(expandedJails[jail.name]);
+                      const visibleIps = isExpanded ? jail.bannedIps : jail.bannedIps.slice(0, 30);
+                      const hiddenCount = jail.bannedIps.length - visibleIps.length;
+                      return (
+                        <div key={jail.name} className="space-y-2 rounded-lg border p-3 font-mono text-xs">
+                          <div className="flex items-center justify-between">
+                            <strong>{jail.name}</strong>
+                            <span className="text-muted-foreground">
+                              Banidos agora: {jail.currentlyBanned} · Total: {jail.totalBanned}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {visibleIps.map((ip) => (
+                              <Button
+                                key={ip}
+                                size="sm"
+                                variant="outline"
+                                className="h-6 px-2 text-[11px]"
+                                disabled={unbanF2bMutation.isPending}
+                                onClick={() => unbanF2bMutation.mutate({ jail: jail.name, ip })}
+                              >
+                                {ip} ×
+                              </Button>
+                            ))}
+                            {hiddenCount > 0 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() =>
+                                  setExpandedJails((prev) => ({ ...prev, [jail.name]: true }))
+                                }
+                              >
+                                +{hiddenCount} IPs
+                              </Button>
+                            )}
+                            {isExpanded && jail.bannedIps.length > 30 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() =>
+                                  setExpandedJails((prev) => ({ ...prev, [jail.name]: false }))
+                                }
+                              >
+                                Recolher
+                              </Button>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {jail.bannedIps.map((ip) => (
-                            <Button
-                              key={ip}
-                              size="sm"
-                              variant="outline"
-                              className="h-6 px-2 text-[11px]"
-                              disabled={unbanF2bMutation.isPending}
-                              onClick={() => unbanF2bMutation.mutate({ jail: jail.name, ip })}
-                            >
-                              {ip} ×
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>

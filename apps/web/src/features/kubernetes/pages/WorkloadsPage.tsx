@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Box,
@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Rocket,
   RotateCw,
+  Search,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import {
   Dialog,
   DialogContent,
@@ -36,9 +38,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -61,6 +65,9 @@ export function WorkloadsPage() {
   const { requestSudo } = useSudo();
   const confirm = useConfirm();
   const [selectedNs, setSelectedNs] = useState('all');
+  const [workloadSearch, setWorkloadSearch] = useState('');
+  const [podSearch, setPodSearch] = useState('');
+  const [jobSearch, setJobSearch] = useState('');
 
   const [logsPod, setLogsPod] = useState<K8sPod | null>(null);
   const [logsWorkload, setLogsWorkload] = useState<WorkloadLogsTarget | null>(null);
@@ -217,6 +224,53 @@ export function WorkloadsPage() {
 
   const namespaces = overviewQuery.data?.namespaces ?? [];
 
+  const filteredWorkloads = useMemo(() => {
+    const q = workloadSearch.trim().toLowerCase();
+    return (workloadsQuery.data ?? []).filter(
+      (w) =>
+        !q ||
+        w.name.toLowerCase().includes(q) ||
+        w.namespace.toLowerCase().includes(q) ||
+        w.kind.toLowerCase().includes(q) ||
+        w.containers.some((c) => c.image.toLowerCase().includes(q)),
+    );
+  }, [workloadsQuery.data, workloadSearch]);
+  const workloadsPagination = usePagination(filteredWorkloads, {
+    defaultPageSize: 20,
+    resetKey: `${selectedNs}|${workloadSearch}`,
+  });
+
+  const filteredPods = useMemo(() => {
+    const q = podSearch.trim().toLowerCase();
+    return (podsQuery.data ?? []).filter(
+      (p) =>
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.namespace.toLowerCase().includes(q) ||
+        p.phase.toLowerCase().includes(q),
+    );
+  }, [podsQuery.data, podSearch]);
+  const podsPagination = usePagination(filteredPods, {
+    defaultPageSize: 20,
+    resetKey: `${selectedNs}|${podSearch}`,
+  });
+
+  const filteredJobs = useMemo(() => {
+    const q = jobSearch.trim().toLowerCase();
+    return (jobsQuery.data ?? []).filter(
+      (j) =>
+        !q ||
+        j.name.toLowerCase().includes(q) ||
+        j.namespace.toLowerCase().includes(q) ||
+        j.status.toLowerCase().includes(q) ||
+        (j.ownerCronJob ?? '').toLowerCase().includes(q),
+    );
+  }, [jobsQuery.data, jobSearch]);
+  const jobsPagination = usePagination(filteredJobs, {
+    defaultPageSize: 20,
+    resetKey: `${selectedNs}|${jobSearch}`,
+  });
+
   return (
     <div>
       <PageHeader
@@ -259,18 +313,36 @@ export function WorkloadsPage() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="workloads">
-          {workloadsQuery.isLoading ? (
+        <TabsContent value="workloads" className="space-y-3">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={workloadSearch}
+              onChange={(e) => setWorkloadSearch(e.target.value)}
+              placeholder="Filtrar workloads por nome, tipo ou imagem..."
+              aria-label="Filtrar workloads"
+              className="h-8 pl-8 font-mono text-xs"
+            />
+          </div>
+          {workloadsQuery.isError ? (
+            <QueryErrorCard
+              error={workloadsQuery.error}
+              title="Erro ao carregar workloads"
+              onRetry={() => void workloadsQuery.refetch()}
+              isRetrying={workloadsQuery.isFetching}
+            />
+          ) : workloadsQuery.isLoading ? (
             <Skeleton className="h-64 w-full" />
-          ) : !workloadsQuery.data?.length ? (
+          ) : !filteredWorkloads.length ? (
             <Card>
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
                 Nenhum workload encontrado para o filtro selecionado.
               </CardContent>
             </Card>
           ) : (
-            <div className="space-y-2.5">
-              {workloadsQuery.data.map((w) => {
+            <>
+              <div className="space-y-2.5">
+                {workloadsPagination.pageItems.map((w) => {
                 const scalable = w.kind === 'deployment' || w.kind === 'statefulset';
                 const firstContainer = w.containers[0];
                 return (
@@ -468,171 +540,241 @@ export function WorkloadsPage() {
                     </CardContent>
                   </Card>
                 );
-              })}
-            </div>
+                })}
+              </div>
+              <DataTablePagination
+                page={workloadsPagination.page}
+                pageSize={workloadsPagination.pageSize}
+                total={workloadsPagination.total}
+                onPageChange={workloadsPagination.setPage}
+                onPageSizeChange={workloadsPagination.setPageSize}
+              />
+            </>
           )}
         </TabsContent>
 
-        <TabsContent value="pods">
+        <TabsContent value="pods" className="space-y-3">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={podSearch}
+              onChange={(e) => setPodSearch(e.target.value)}
+              placeholder="Filtrar pods por nome, namespace ou status..."
+              aria-label="Filtrar pods"
+              className="h-8 pl-8 font-mono text-xs"
+            />
+          </div>
           <Card>
             <CardContent className="p-0">
-              {podsQuery.isLoading ? (
+              {podsQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={podsQuery.error}
+                    title="Erro ao carregar pods"
+                    onRetry={() => void podsQuery.refetch()}
+                    isRetrying={podsQuery.isFetching}
+                  />
+                </div>
+              ) : podsQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-64 w-full" />
                 </div>
-              ) : !podsQuery.data?.length ? (
+              ) : !filteredPods.length ? (
                 <p className="py-12 text-center text-sm text-muted-foreground">Nenhum pod encontrado.</p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Namespace / Pod</th>
-                        <th className="px-4 py-2.5">Status</th>
-                        <th className="px-4 py-2.5">CPU / RAM</th>
-                        <th className="px-4 py-2.5">Restarts</th>
-                        <th className="px-4 py-2.5 text-right">Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono tabular-nums">
-                      {podsQuery.data.map((p) => (
-                        <tr key={`${p.namespace}-${p.name}`} className="hover:bg-muted/30">
-                          <td className="px-4 py-2.5">
-                            <div className="text-[11px] text-muted-foreground">{p.namespace}</div>
-                            <div className="font-semibold">{p.name}</div>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <Badge variant={p.ready ? 'success' : p.phase === 'Pending' ? 'warning' : 'destructive'}>
-                              {p.phase}
-                            </Badge>
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
-                            {p.cpuUsage ?? '—'} · {p.memUsage ?? '—'}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <Badge variant={p.restarts > 0 ? 'warning' : 'secondary'}>{p.restarts}</Badge>
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                            <div className="inline-flex gap-1">
-                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setDescribePod(p)} title="Describe">
-                                <Info className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setLogsPod(p)} title="Logs ao vivo">
-                                <FileText className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => void handleOpenExec(p)} title="Terminal Exec (PIN)">
-                                <Terminal className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2 text-rose-500"
-                                title="Excluir/Reiniciar Pod (PIN)"
-                                disabled={deletePodMutation.isPending}
-                                onClick={async () => {
-                                  if (
-                                    await confirm({
-                                      title: `Excluir pod "${p.name}"?`,
-                                      description: `Namespace: ${p.namespace}`,
-                                      confirmLabel: 'Excluir Pod',
-                                    })
-                                  ) {
-                                    deletePodMutation.mutate(p);
-                                  }
-                                }}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          </td>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Namespace / Pod</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5">CPU / RAM</th>
+                          <th className="px-4 py-2.5">Restarts</th>
+                          <th className="px-4 py-2.5 text-right">Ações</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y font-mono tabular-nums">
+                        {podsPagination.pageItems.map((p) => (
+                          <tr key={`${p.namespace}-${p.name}`} className="hover:bg-muted/30">
+                            <td className="px-4 py-2.5">
+                              <div className="text-[11px] text-muted-foreground">{p.namespace}</div>
+                              <div className="font-semibold">{p.name}</div>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge variant={p.ready ? 'success' : p.phase === 'Pending' ? 'warning' : 'destructive'}>
+                                {p.phase}
+                              </Badge>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">
+                              {p.cpuUsage ?? '—'} · {p.memUsage ?? '—'}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge variant={p.restarts > 0 ? 'warning' : 'secondary'}>{p.restarts}</Badge>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                              <div className="inline-flex gap-1">
+                                <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setDescribePod(p)} title="Describe" aria-label={`Describe do pod ${p.name}`}>
+                                  <Info className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setLogsPod(p)} title="Logs ao vivo" aria-label={`Logs do pod ${p.name}`}>
+                                  <FileText className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => void handleOpenExec(p)} title="Terminal Exec (PIN)" aria-label={`Terminal exec no pod ${p.name}`}>
+                                  <Terminal className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-rose-500"
+                                  title="Excluir/Reiniciar Pod (PIN)"
+                                  aria-label={`Excluir pod ${p.name}`}
+                                  disabled={deletePodMutation.isPending}
+                                  onClick={async () => {
+                                    if (
+                                      await confirm({
+                                        title: `Excluir pod "${p.name}"?`,
+                                        description: `Namespace: ${p.namespace}`,
+                                        confirmLabel: 'Excluir Pod',
+                                      })
+                                    ) {
+                                      deletePodMutation.mutate(p);
+                                    }
+                                  }}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={podsPagination.page}
+                      pageSize={podsPagination.pageSize}
+                      total={podsPagination.total}
+                      onPageChange={podsPagination.setPage}
+                      onPageSizeChange={podsPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>
         </TabsContent>
 
-        <TabsContent value="jobs">
+        <TabsContent value="jobs" className="space-y-3">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={jobSearch}
+              onChange={(e) => setJobSearch(e.target.value)}
+              placeholder="Filtrar jobs por nome, status ou CronJob..."
+              aria-label="Filtrar jobs"
+              className="h-8 pl-8 font-mono text-xs"
+            />
+          </div>
           <Card>
             <CardContent className="p-0">
-              {jobsQuery.isLoading ? (
+              {jobsQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={jobsQuery.error}
+                    title="Erro ao carregar jobs"
+                    onRetry={() => void jobsQuery.refetch()}
+                    isRetrying={jobsQuery.isFetching}
+                  />
+                </div>
+              ) : jobsQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-48 w-full" />
                 </div>
-              ) : !jobsQuery.data?.length ? (
+              ) : !filteredJobs.length ? (
                 <p className="py-12 text-center text-sm text-muted-foreground">Nenhum Job encontrado.</p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Namespace / Job</th>
-                        <th className="px-4 py-2.5">Status</th>
-                        <th className="px-4 py-2.5">Progresso</th>
-                        <th className="px-4 py-2.5">Origem / Início</th>
-                        <th className="px-4 py-2.5 text-right">Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono tabular-nums">
-                      {jobsQuery.data.map((j) => (
-                        <tr key={`${j.namespace}-${j.name}`} className="hover:bg-muted/30">
-                          <td className="px-4 py-2.5">
-                            <div className="text-[11px] text-muted-foreground">{j.namespace}</div>
-                            <div className="font-semibold">{j.name}</div>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <Badge
-                              variant={
-                                j.status === 'Succeeded'
-                                  ? 'success'
-                                  : j.status === 'Failed'
-                                    ? 'destructive'
-                                    : 'warning'
-                              }
-                            >
-                              {j.status}
-                            </Badge>
-                          </td>
-                          <td className="px-4 py-2.5 text-muted-foreground">
-                            {j.succeeded}/{j.completions ?? 1} ok · {j.active} ativo · {j.failed} falha
-                          </td>
-                          <td className="px-4 py-2.5 text-muted-foreground">
-                            <div>{j.ownerCronJob ? `CronJob: ${j.ownerCronJob}` : 'Manual / Standalone'}</div>
-                            <div className="text-[11px]">
-                              {j.startTime ? formatDateTime(j.startTime) : '—'}
-                              {j.completionTime ? ` → ${formatDateTime(j.completionTime)}` : ''}
-                            </div>
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-rose-500"
-                              title="Excluir Job (PIN)"
-                              disabled={deleteJobMutation.isPending}
-                              onClick={async () => {
-                                if (
-                                  await confirm({
-                                    title: `Excluir Job "${j.name}"?`,
-                                    description: `Namespace: ${j.namespace}`,
-                                    confirmLabel: 'Excluir Job',
-                                  })
-                                ) {
-                                  deleteJobMutation.mutate(j);
-                                }
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </td>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Namespace / Job</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5">Progresso</th>
+                          <th className="px-4 py-2.5">Origem / Início</th>
+                          <th className="px-4 py-2.5 text-right">Ações</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y font-mono tabular-nums">
+                        {jobsPagination.pageItems.map((j) => (
+                          <tr key={`${j.namespace}-${j.name}`} className="hover:bg-muted/30">
+                            <td className="px-4 py-2.5">
+                              <div className="text-[11px] text-muted-foreground">{j.namespace}</div>
+                              <div className="font-semibold">{j.name}</div>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge
+                                variant={
+                                  j.status === 'Succeeded'
+                                    ? 'success'
+                                    : j.status === 'Failed'
+                                      ? 'destructive'
+                                      : 'warning'
+                                }
+                              >
+                                {j.status}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-2.5 text-muted-foreground">
+                              {j.succeeded}/{j.completions ?? 1} ok · {j.active} ativo · {j.failed} falha
+                            </td>
+                            <td className="px-4 py-2.5 text-muted-foreground">
+                              <div>{j.ownerCronJob ? `CronJob: ${j.ownerCronJob}` : 'Manual / Standalone'}</div>
+                              <div className="text-[11px]">
+                                {j.startTime ? formatDateTime(j.startTime) : '—'}
+                                {j.completionTime ? ` → ${formatDateTime(j.completionTime)}` : ''}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-rose-500"
+                                title="Excluir Job (PIN)"
+                                aria-label={`Excluir Job ${j.name}`}
+                                disabled={deleteJobMutation.isPending}
+                                onClick={async () => {
+                                  if (
+                                    await confirm({
+                                      title: `Excluir Job "${j.name}"?`,
+                                      description: `Namespace: ${j.namespace}`,
+                                      confirmLabel: 'Excluir Job',
+                                    })
+                                  ) {
+                                    deleteJobMutation.mutate(j);
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={jobsPagination.page}
+                      pageSize={jobsPagination.pageSize}
+                      total={jobsPagination.total}
+                      onPageChange={jobsPagination.setPage}
+                      onPageSizeChange={jobsPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>

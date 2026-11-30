@@ -95,7 +95,7 @@ export const queryKeys = {
     minecraftBackups: ['apps', 'minecraft', 'backups'] as const,
   },
   audit: {
-    list: (limit: number) => ['audit', 'list', limit] as const,
+    list: (params: Record<string, unknown> | number) => ['audit', 'list', params] as const,
   },
   snippets: {
     list: ['snippets', 'list'] as const,

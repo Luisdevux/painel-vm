@@ -13,6 +13,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   Trash2,
   Upload,
@@ -25,6 +26,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import {
   Dialog,
   DialogContent,
@@ -34,10 +36,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { k8sApi } from '../api/k8s.api';
@@ -105,6 +109,10 @@ export function ConfigsNetworkPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [selectedNs, setSelectedNs] = useState<string>('all');
+  const [cmSearch, setCmSearch] = useState('');
+  const [secretSearch, setSecretSearch] = useState('');
+  const [ingressSearch, setIngressSearch] = useState('');
+  const [serviceSearch, setServiceSearch] = useState('');
 
   // ConfigMap editor state
   const [editingCm, setEditingCm] = useState<K8sConfigMap | null>(null);
@@ -397,6 +405,70 @@ export function ConfigsNetworkPage() {
     }
   };
 
+  const filteredConfigMaps = useMemo(() => {
+    const q = cmSearch.trim().toLowerCase();
+    return (configMapsQuery.data ?? []).filter(
+      (cm) =>
+        !q ||
+        cm.name.toLowerCase().includes(q) ||
+        Object.keys(cm.data).some((k) => k.toLowerCase().includes(q)),
+    );
+  }, [configMapsQuery.data, cmSearch]);
+  const cmPagination = usePagination(filteredConfigMaps, {
+    defaultPageSize: 20,
+    resetKey: `${activeSingleNs}|${cmSearch}`,
+  });
+
+  const filteredSecrets = useMemo(() => {
+    const q = secretSearch.trim().toLowerCase();
+    return (secretsQuery.data ?? []).filter(
+      (s) =>
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        s.type.toLowerCase().includes(q) ||
+        s.keys.some((k) => k.key.toLowerCase().includes(q)),
+    );
+  }, [secretsQuery.data, secretSearch]);
+  const secretsPagination = usePagination(filteredSecrets, {
+    defaultPageSize: 20,
+    resetKey: `${activeSingleNs}|${secretSearch}`,
+  });
+
+  const filteredIngresses = useMemo(() => {
+    const q = ingressSearch.trim().toLowerCase();
+    return (ingressesQuery.data ?? []).filter(
+      (ing) =>
+        !q ||
+        ing.name.toLowerCase().includes(q) ||
+        ing.namespace.toLowerCase().includes(q) ||
+        ing.paths.some(
+          (p) =>
+            p.host.toLowerCase().includes(q) ||
+            p.serviceName.toLowerCase().includes(q),
+        ),
+    );
+  }, [ingressesQuery.data, ingressSearch]);
+  const ingressesPagination = usePagination(filteredIngresses, {
+    defaultPageSize: 20,
+    resetKey: `${selectedNs}|${ingressSearch}`,
+  });
+
+  const filteredServices = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    return (servicesQuery.data ?? []).filter(
+      (svc) =>
+        !q ||
+        svc.name.toLowerCase().includes(q) ||
+        svc.namespace.toLowerCase().includes(q) ||
+        svc.type.toLowerCase().includes(q) ||
+        (svc.clusterIp ?? '').toLowerCase().includes(q),
+    );
+  }, [servicesQuery.data, serviceSearch]);
+  const servicesPagination = usePagination(filteredServices, {
+    defaultPageSize: 20,
+    resetKey: `${selectedNs}|${serviceSearch}`,
+  });
+
   return (
     <div>
       <PageHeader
@@ -442,9 +514,21 @@ export function ConfigsNetworkPage() {
         {/* CONFIGMAPS */}
         <TabsContent value="configmaps" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>
-              Namespace ativo: <strong className="font-mono text-foreground">{activeSingleNs}</strong>
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  value={cmSearch}
+                  onChange={(e) => setCmSearch(e.target.value)}
+                  placeholder="Filtrar ConfigMap ou chave..."
+                  aria-label="Filtrar ConfigMaps"
+                  className="h-8 pl-8 font-mono text-xs"
+                />
+              </div>
+              <span>
+                Namespace ativo: <strong className="font-mono text-foreground">{activeSingleNs}</strong>
+              </span>
+            </div>
             <Button
               size="sm"
               onClick={() => {
@@ -457,17 +541,25 @@ export function ConfigsNetworkPage() {
             </Button>
           </div>
 
-          {configMapsQuery.isLoading ? (
+          {configMapsQuery.isError ? (
+            <QueryErrorCard
+              error={configMapsQuery.error}
+              title="Erro ao listar ConfigMaps"
+              onRetry={() => void configMapsQuery.refetch()}
+              isRetrying={configMapsQuery.isFetching}
+            />
+          ) : configMapsQuery.isLoading ? (
             <Skeleton className="h-56 w-full" />
-          ) : !configMapsQuery.data?.length ? (
+          ) : !filteredConfigMaps.length ? (
             <Card>
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
                 Nenhum ConfigMap encontrado em <span className="font-mono">{activeSingleNs}</span>.
               </CardContent>
             </Card>
           ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {configMapsQuery.data.map((cm) => {
+            <>
+              <div className="grid gap-3 md:grid-cols-2">
+                {cmPagination.pageItems.map((cm) => {
                 const keys = Object.keys(cm.data);
                 return (
                   <Card key={`${cm.namespace}-${cm.name}`}>
@@ -528,8 +620,16 @@ export function ConfigsNetworkPage() {
                     </CardContent>
                   </Card>
                 );
-              })}
-            </div>
+                })}
+              </div>
+              <DataTablePagination
+                page={cmPagination.page}
+                pageSize={cmPagination.pageSize}
+                total={cmPagination.total}
+                onPageChange={cmPagination.setPage}
+                onPageSizeChange={cmPagination.setPageSize}
+              />
+            </>
           )}
         </TabsContent>
 
@@ -546,39 +646,59 @@ export function ConfigsNetworkPage() {
             <span className="font-mono">ns: {activeSingleNs}</span>
           </div>
 
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setPullSecOpen(true);
-              }}
-            >
-              <KeyRound className="h-3.5 w-3.5" /> Registry Secret (imagePullSecret)
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                setCreateKvKind('secret');
-                setCreateKvName('');
-                setCreateKvText('');
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" /> Novo Secret (PIN)
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={secretSearch}
+                onChange={(e) => setSecretSearch(e.target.value)}
+                placeholder="Filtrar Secret, tipo ou chave..."
+                aria-label="Filtrar Secrets"
+                className="h-8 pl-8 font-mono text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setPullSecOpen(true);
+                }}
+              >
+                <KeyRound className="h-3.5 w-3.5" /> Registry Secret (imagePullSecret)
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setCreateKvKind('secret');
+                  setCreateKvName('');
+                  setCreateKvText('');
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" /> Novo Secret (PIN)
+              </Button>
+            </div>
           </div>
 
-          {secretsQuery.isLoading ? (
+          {secretsQuery.isError ? (
+            <QueryErrorCard
+              error={secretsQuery.error}
+              title="Erro ao listar Secrets"
+              onRetry={() => void secretsQuery.refetch()}
+              isRetrying={secretsQuery.isFetching}
+            />
+          ) : secretsQuery.isLoading ? (
             <Skeleton className="h-56 w-full" />
-          ) : !secretsQuery.data?.length ? (
+          ) : !filteredSecrets.length ? (
             <Card>
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
                 Nenhum Secret encontrado em <span className="font-mono">{activeSingleNs}</span>.
               </CardContent>
             </Card>
           ) : (
-            <div className="space-y-2.5">
-              {secretsQuery.data.map((secret) => (
+            <>
+              <div className="space-y-2.5">
+                {secretsPagination.pageItems.map((secret) => (
                 <Card key={`${secret.namespace}-${secret.name}`}>
                   <CardContent className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
                     <div className="min-w-0 space-y-1.5">
@@ -633,13 +753,31 @@ export function ConfigsNetworkPage() {
                   </CardContent>
                 </Card>
               ))}
-            </div>
+              </div>
+              <DataTablePagination
+                page={secretsPagination.page}
+                pageSize={secretsPagination.pageSize}
+                total={secretsPagination.total}
+                onPageChange={secretsPagination.setPage}
+                onPageSizeChange={secretsPagination.setPageSize}
+              />
+            </>
           )}
         </TabsContent>
 
         {/* INGRESSES */}
         <TabsContent value="ingresses" className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={ingressSearch}
+                onChange={(e) => setIngressSearch(e.target.value)}
+                placeholder="Filtrar Ingress, host ou service..."
+                aria-label="Filtrar Ingresses"
+                className="h-8 pl-8 font-mono text-xs"
+              />
+            </div>
             <Button
               size="sm"
               onClick={() => {
@@ -653,25 +791,35 @@ export function ConfigsNetworkPage() {
 
           <Card>
             <CardContent className="p-0">
-              {ingressesQuery.isLoading ? (
+              {ingressesQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={ingressesQuery.error}
+                    title="Erro ao listar Ingresses"
+                    onRetry={() => void ingressesQuery.refetch()}
+                    isRetrying={ingressesQuery.isFetching}
+                  />
+                </div>
+              ) : ingressesQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-48 w-full" />
                 </div>
-              ) : !ingressesQuery.data?.length ? (
+              ) : !filteredIngresses.length ? (
                 <p className="py-12 text-center text-sm text-muted-foreground">Nenhum Ingress encontrado.</p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Namespace / Nome</th>
-                        <th className="px-4 py-2.5">Classe</th>
-                        <th className="px-4 py-2.5">Rotas & Backends</th>
-                        <th className="px-4 py-2.5 text-right">Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono">
-                      {ingressesQuery.data.map((ing) => (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Namespace / Nome</th>
+                          <th className="px-4 py-2.5">Classe</th>
+                          <th className="px-4 py-2.5">Rotas & Backends</th>
+                          <th className="px-4 py-2.5 text-right">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y font-mono">
+                        {ingressesPagination.pageItems.map((ing) => (
                         <tr key={`${ing.namespace}-${ing.name}`} className="hover:bg-muted/30">
                           <td className="px-4 py-3 align-top">
                             <div className="text-[11px] text-muted-foreground">{ing.namespace}</div>
@@ -737,39 +885,69 @@ export function ConfigsNetworkPage() {
                           </td>
                         </tr>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={ingressesPagination.page}
+                      pageSize={ingressesPagination.pageSize}
+                      total={ingressesPagination.total}
+                      onPageChange={ingressesPagination.setPage}
+                      onPageSizeChange={ingressesPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>
         </TabsContent>
 
         {/* SERVICES */}
-        <TabsContent value="services">
+        <TabsContent value="services" className="space-y-3">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={serviceSearch}
+              onChange={(e) => setServiceSearch(e.target.value)}
+              placeholder="Filtrar Service por nome, tipo ou IP..."
+              aria-label="Filtrar Services"
+              className="h-8 pl-8 font-mono text-xs"
+            />
+          </div>
           <Card>
             <CardContent className="p-0">
-              {servicesQuery.isLoading ? (
+              {servicesQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={servicesQuery.error}
+                    title="Erro ao listar Services"
+                    onRetry={() => void servicesQuery.refetch()}
+                    isRetrying={servicesQuery.isFetching}
+                  />
+                </div>
+              ) : servicesQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-48 w-full" />
                 </div>
-              ) : !servicesQuery.data?.length ? (
+              ) : !filteredServices.length ? (
                 <p className="py-12 text-center text-sm text-muted-foreground">Nenhum Service encontrado.</p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
-                        <th className="px-4 py-2.5">Namespace / Service</th>
-                        <th className="px-4 py-2.5">Tipo</th>
-                        <th className="px-4 py-2.5">Cluster IP</th>
-                        <th className="px-4 py-2.5">Portas</th>
-                        <th className="px-4 py-2.5">Selector</th>
-                        <th className="px-4 py-2.5 text-right">YAML</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y font-mono tabular-nums">
-                      {servicesQuery.data.map((svc) => (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                          <th className="px-4 py-2.5">Namespace / Service</th>
+                          <th className="px-4 py-2.5">Tipo</th>
+                          <th className="px-4 py-2.5">Cluster IP</th>
+                          <th className="px-4 py-2.5">Portas</th>
+                          <th className="px-4 py-2.5">Selector</th>
+                          <th className="px-4 py-2.5 text-right">YAML</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y font-mono tabular-nums">
+                        {servicesPagination.pageItems.map((svc) => (
                         <tr key={`${svc.namespace}-${svc.name}`} className="hover:bg-muted/30">
                           <td className="px-4 py-2.5">
                             <div className="text-[11px] text-muted-foreground">{svc.namespace}</div>
@@ -827,9 +1005,19 @@ export function ConfigsNetworkPage() {
                           </td>
                         </tr>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={servicesPagination.page}
+                      pageSize={servicesPagination.pageSize}
+                      total={servicesPagination.total}
+                      onPageChange={servicesPagination.setPage}
+                      onPageSizeChange={servicesPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>

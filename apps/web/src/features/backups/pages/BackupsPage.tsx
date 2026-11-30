@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import {
   Dialog,
   DialogContent,
@@ -33,10 +35,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -61,6 +65,7 @@ export function BackupsPage() {
   const { requestSudo } = useSudo();
   const confirm = useConfirm();
   const [activeTab, setActiveTab] = useState('policies');
+  const [snapshotSearch, setSnapshotSearch] = useState('');
 
   // S3 Config form
   const [provider, setProvider] = useState<BackupS3Provider>('r2');
@@ -230,6 +235,16 @@ export function BackupsPage() {
 
   const ov = overviewQuery.data;
 
+  const runsPagination = usePagination(ov?.runs ?? [], { defaultPageSize: 15 });
+  const filteredRemote = useMemo(() => {
+    const q = snapshotSearch.trim().toLowerCase();
+    return (remoteQuery.data ?? []).filter((obj) => !q || obj.key.toLowerCase().includes(q));
+  }, [remoteQuery.data, snapshotSearch]);
+  const remotePagination = usePagination(filteredRemote, {
+    defaultPageSize: 20,
+    resetKey: snapshotSearch,
+  });
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -366,33 +381,53 @@ export function BackupsPage() {
               <CardTitle className="text-sm">Histórico de Execuções ({ov?.runs.length ?? 0})</CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              {!ov?.runs.length ? (
+              {overviewQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={overviewQuery.error}
+                    title="Erro ao carregar backups"
+                    onRetry={() => void overviewQuery.refetch()}
+                    isRetrying={overviewQuery.isFetching}
+                  />
+                </div>
+              ) : !ov?.runs.length ? (
                 <p className="py-8 text-center text-xs text-muted-foreground">
                   Nenhuma execução registrada ainda.
                 </p>
               ) : (
-                <div className="divide-y font-mono text-xs">
-                  {ov.runs.map((r) => (
-                    <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          {r.status === 'success' ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                          ) : (
-                            <XCircle className="h-3.5 w-3.5 text-rose-500" />
-                          )}
-                          <strong>{r.policyName}</strong>
-                          <span className="text-muted-foreground">{formatBytes(r.sizeBytes)}</span>
-                          {r.encrypted && <Badge variant="outline">AES-256</Badge>}
+                <>
+                  <div className="divide-y font-mono text-xs">
+                    {runsPagination.pageItems.map((r) => (
+                      <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            {r.status === 'success' ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                            )}
+                            <strong>{r.policyName}</strong>
+                            <span className="text-muted-foreground">{formatBytes(r.sizeBytes)}</span>
+                            {r.encrypted && <Badge variant="outline">AES-256</Badge>}
+                          </div>
+                          <div className="truncate text-[11px] text-muted-foreground">
+                            {r.objectKey ?? r.message}
+                          </div>
                         </div>
-                        <div className="truncate text-[11px] text-muted-foreground">
-                          {r.objectKey ?? r.message}
-                        </div>
+                        <span className="text-[11px] text-muted-foreground">{formatDateTime(r.startedAt)}</span>
                       </div>
-                      <span className="text-[11px] text-muted-foreground">{formatDateTime(r.startedAt)}</span>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={runsPagination.page}
+                      pageSize={runsPagination.pageSize}
+                      total={runsPagination.total}
+                      onPageChange={runsPagination.setPage}
+                      onPageSizeChange={runsPagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -401,88 +436,123 @@ export function BackupsPage() {
         {/* SNAPSHOTS REMOTOS */}
         <TabsContent value="remote">
           <Card>
-            <CardHeader>
-              <CardTitle className="text-sm">Snapshots no Bucket S3/R2</CardTitle>
-              <CardDescription className="text-xs">
-                Baixe (com descriptografia automática se AES-256) ou restaure arquivos <code>.tar.gz</code> com
-                proteção anti-Zip-Slip.
-              </CardDescription>
+            <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-sm">Snapshots no Bucket S3/R2</CardTitle>
+                <CardDescription className="text-xs">
+                  Baixe (com descriptografia automática se AES-256) ou restaure arquivos <code>.tar.gz</code> com
+                  proteção anti-Zip-Slip.
+                </CardDescription>
+              </div>
+              {ov?.s3.configured && (
+                <div className="relative w-full sm:w-64">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={snapshotSearch}
+                    onChange={(e) => setSnapshotSearch(e.target.value)}
+                    placeholder="Filtrar snapshots por chave..."
+                    aria-label="Filtrar snapshots S3/R2"
+                    className="h-8 pl-8 font-mono text-xs"
+                  />
+                </div>
+              )}
             </CardHeader>
             <CardContent className="p-0">
               {!ov?.s3.configured ? (
                 <p className="py-10 text-center text-xs text-muted-foreground">
                   Configure primeiro o bucket S3/R2 na aba &quot;Configuração S3 &amp; Criptografia&quot;.
                 </p>
+              ) : remoteQuery.isError ? (
+                <div className="p-4">
+                  <QueryErrorCard
+                    error={remoteQuery.error}
+                    title="Erro ao listar snapshots S3/R2"
+                    onRetry={() => void remoteQuery.refetch()}
+                    isRetrying={remoteQuery.isFetching}
+                  />
+                </div>
               ) : remoteQuery.isLoading ? (
                 <div className="p-5">
                   <Skeleton className="h-44 w-full" />
                 </div>
-              ) : !remoteQuery.data?.length ? (
+              ) : !filteredRemote.length ? (
                 <p className="py-10 text-center text-xs text-muted-foreground">
                   Nenhum snapshot encontrado no prefixo <code>{ov.s3.prefix}</code>.
                 </p>
               ) : (
-                <div className="divide-y font-mono text-xs">
-                  {remoteQuery.data.map((obj) => {
-                    const restorable = /\.tar\.gz(\.enc)?$|\.tgz(\.enc)?$/i.test(obj.key);
-                    return (
-                      <div key={obj.key} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate font-semibold">{obj.key}</span>
-                            {obj.encrypted && <Badge variant="outline">AES-256</Badge>}
+                <>
+                  <div className="divide-y font-mono text-xs">
+                    {remotePagination.pageItems.map((obj) => {
+                      const restorable = /\.tar\.gz(\.enc)?$|\.tgz(\.enc)?$/i.test(obj.key);
+                      return (
+                        <div key={obj.key} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-semibold">{obj.key}</span>
+                              {obj.encrypted && <Badge variant="outline">AES-256</Badge>}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {formatBytes(obj.sizeBytes)} ·{' '}
+                              {obj.lastModified ? formatDateTime(obj.lastModified) : '—'}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-muted-foreground">
-                            {formatBytes(obj.sizeBytes)} ·{' '}
-                            {obj.lastModified ? formatDateTime(obj.lastModified) : '—'}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs"
-                            onClick={() => void handleDownloadRemote(obj.key)}
-                          >
-                            <Download className="h-3 w-3" /> Baixar
-                          </Button>
-                          {restorable && (
+                          <div className="flex items-center gap-1">
                             <Button
                               size="sm"
                               variant="outline"
                               className="h-7 px-2 text-xs"
-                              onClick={() => {
-                                setRestoreTarget(obj);
-                                setRestoreDir('restaurados/backup');
+                              onClick={() => void handleDownloadRemote(obj.key)}
+                            >
+                              <Download className="h-3 w-3" /> Baixar
+                            </Button>
+                            {restorable && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-xs"
+                                onClick={() => {
+                                  setRestoreTarget(obj);
+                                  setRestoreDir('restaurados/backup');
+                                }}
+                              >
+                                <RotateCcw className="h-3 w-3" /> Restaurar
+                              </Button>
+                            )}
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`Excluir snapshot ${obj.key}`}
+                              className="h-7 w-7 text-rose-500"
+                              disabled={deleteRemoteMutation.isPending}
+                              onClick={async () => {
+                                if (
+                                  await confirm({
+                                    title: 'Excluir snapshot do bucket S3/R2?',
+                                    description: obj.key,
+                                    confirmLabel: 'Excluir Snapshot',
+                                  })
+                                ) {
+                                  deleteRemoteMutation.mutate(obj.key);
+                                }
                               }}
                             >
-                              <RotateCcw className="h-3 w-3" /> Restaurar
+                              <Trash2 className="h-3.5 w-3.5" />
                             </Button>
-                          )}
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7 text-rose-500"
-                            disabled={deleteRemoteMutation.isPending}
-                            onClick={async () => {
-                              if (
-                                await confirm({
-                                  title: 'Excluir snapshot do bucket S3/R2?',
-                                  description: obj.key,
-                                  confirmLabel: 'Excluir Snapshot',
-                                })
-                              ) {
-                                deleteRemoteMutation.mutate(obj.key);
-                              }
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                  <div className="px-4 pb-3">
+                    <DataTablePagination
+                      page={remotePagination.page}
+                      pageSize={remotePagination.pageSize}
+                      total={remotePagination.total}
+                      onPageChange={remotePagination.setPage}
+                      onPageSizeChange={remotePagination.setPageSize}
+                    />
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>
