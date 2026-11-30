@@ -22,6 +22,7 @@ import {
   FolderPlus,
   GitCompareArrows,
   Image as ImageIcon,
+  MoreHorizontal,
   Pencil,
   RefreshCw,
   Save,
@@ -50,6 +51,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -104,6 +112,7 @@ export function FilesPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [rootMode, setRootMode] = useState(false);
+  const [mobilePane, setMobilePane] = useState<'files' | 'editor'>('files');
   const [currentPath, setCurrentPath] = useState('/');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [loadedFileKey, setLoadedFileKey] = useState<string | null>(null);
@@ -192,13 +201,17 @@ export function FilesPage() {
   };
 
   const selectFileSafely = async (nextPath: string | null) => {
-    if (nextPath === selectedFile) return;
+    if (nextPath === selectedFile) {
+      if (nextPath) setMobilePane('editor');
+      return;
+    }
     if (!(await confirmDiscardIfDirty('trocar de arquivo'))) return;
     setShowDiffDialog(false);
     setLoadedFileKey(null);
     setOriginalContent('');
     setEditorContent('');
     setSelectedFile(nextPath);
+    if (nextPath) setMobilePane('editor');
   };
 
   const navigateDirSafely = async (nextDir: string) => {
@@ -720,10 +733,32 @@ export function FilesPage() {
         </CardContent>
       </Card>
 
+      {/* Mobile Switcher Arquivos | Editor */}
+      <div className="flex rounded-lg border bg-muted p-1 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePane('files')}
+          className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+            mobilePane === 'files' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'
+          }`}
+        >
+          Arquivos ({filteredEntries.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('editor')}
+          className={`flex-1 truncate rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+            mobilePane === 'editor' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'
+          }`}
+        >
+          Editor {isDirty ? '●' : ''}
+        </button>
+      </div>
+
       {/* Split Pane: Lista de Arquivos + Editor / Media Preview */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
         <Card
-          className={isDragging ? 'ring-2 ring-primary' : ''}
+          className={`${mobilePane === 'editor' ? 'hidden lg:block' : ''} ${isDragging ? 'ring-2 ring-primary' : ''}`}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
@@ -843,78 +878,74 @@ export function FilesPage() {
                         </div>
                       </button>
 
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-80 group-hover:opacity-100">
-                        {!entry.isDirectory && !entryMedia && !isArchiveName(entry.name) && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7 text-emerald-500"
-                            title="Tail ao vivo (tail -F)"
-                            onClick={() => setTailFilePath(entry.path)}
-                          >
-                            <Activity className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                        {!entry.isDirectory && isArchiveName(entry.name) && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7"
-                            title="Extrair arquivo (PIN)"
-                            onClick={() => extractMutation.mutate(entry)}
-                          >
-                            <Archive className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
+                      <div className="flex shrink-0 items-center gap-0.5">
                         <Button
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7"
                           title="Download streaming"
+                          aria-label={`Baixar ${entry.name}`}
                           onClick={() => void handleDownload(entry.path)}
                         >
                           <Download className="h-3.5 w-3.5" />
                         </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          title="Permissões chmod (PIN)"
-                          onClick={() => {
-                            setChmodTarget(entry);
-                            setChmodValue(entry.modeOctal);
-                          }}
-                        >
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          title="Renomear"
-                          onClick={() => {
-                            setRenameTarget(entry);
-                            setRenameValue(entry.name);
-                          }}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-rose-500"
-                          title="Excluir (PIN)"
-                          onClick={async () => {
-                            const ok = await confirm({
-                              title: `Excluir "${entry.name}"?`,
-                              description: `Caminho: ${entry.path}\nEsta operação não pode ser desfeita.`,
-                              confirmLabel: 'Excluir (PIN)',
-                            });
-                            if (ok) deleteMutation.mutate(entry);
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              aria-label={`Mais ações para ${entry.name}`}
+                              title="Mais ações"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            {!entry.isDirectory && !entryMedia && !isArchiveName(entry.name) && (
+                              <DropdownMenuItem onSelect={() => setTailFilePath(entry.path)}>
+                                <Activity className="h-3.5 w-3.5 text-emerald-500" /> Tail ao vivo (tail -F)
+                              </DropdownMenuItem>
+                            )}
+                            {!entry.isDirectory && isArchiveName(entry.name) && (
+                              <DropdownMenuItem onSelect={() => extractMutation.mutate(entry)}>
+                                <Archive className="h-3.5 w-3.5" /> Extrair arquivo (PIN)
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem
+                              onSelect={() => {
+                                setChmodTarget(entry);
+                                setChmodValue(entry.modeOctal);
+                              }}
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5" /> Permissões chmod (PIN)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() => {
+                                setRenameTarget(entry);
+                                setRenameValue(entry.name);
+                              }}
+                            >
+                              <Pencil className="h-3.5 w-3.5" /> Renomear (PIN)
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className="text-rose-500 focus:text-rose-500"
+                              onSelect={() => {
+                                void (async () => {
+                                  const ok = await confirm({
+                                    title: `Excluir "${entry.name}"?`,
+                                    description: `Caminho: ${entry.path}\nEsta operação não pode ser desfeita.`,
+                                    confirmLabel: 'Excluir (PIN)',
+                                  });
+                                  if (ok) deleteMutation.mutate(entry);
+                                })();
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Excluir (PIN)
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </div>
                   );
@@ -936,7 +967,7 @@ export function FilesPage() {
         </Card>
 
         {/* Editor CodeMirror 6 / Preview de Mídia */}
-        <Card className="flex flex-col overflow-hidden">
+        <Card className={`${mobilePane === 'files' ? 'hidden lg:flex' : 'flex'} flex-col overflow-hidden`}>
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               {mediaKind ? (

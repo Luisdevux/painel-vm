@@ -8,6 +8,7 @@ import {
   History,
   Info,
   Minus,
+  MoreHorizontal,
   Pause,
   Pencil,
   Play,
@@ -19,7 +20,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { K8sJob, K8sPod, K8sWorkload } from '@vmcontrol/shared';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
@@ -37,6 +38,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -61,6 +69,7 @@ const YAML_KIND_MAP: Record<K8sWorkload['kind'], string> = {
 
 export function WorkloadsPage() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
   const confirm = useConfirm();
@@ -430,23 +439,6 @@ export function WorkloadsPage() {
                           </Button>
                         )}
 
-                        {firstContainer && w.kind !== 'cronjob' && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs"
-                            onClick={() =>
-                              setImageTarget({
-                                workload: w,
-                                containerName: firstContainer.name,
-                                image: firstContainer.image,
-                              })
-                            }
-                          >
-                            <Pencil className="h-3 w-3" /> Imagem
-                          </Button>
-                        )}
-
                         {w.kind !== 'cronjob' && (
                           <Button
                             size="sm"
@@ -496,46 +488,69 @@ export function WorkloadsPage() {
                           </>
                         )}
 
-                        {w.kind === 'deployment' && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs"
-                            onClick={() => setRollbackTarget(w)}
-                          >
-                            <History className="h-3 w-3" /> Rollback
-                          </Button>
-                        )}
-
-                        <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" asChild>
-                          <Link
-                            to={`/k8s/yaml?kind=${YAML_KIND_MAP[w.kind]}&namespace=${encodeURIComponent(w.namespace)}&name=${encodeURIComponent(w.name)}`}
-                          >
-                            <FileCode2 className="h-3 w-3" /> YAML
-                          </Link>
-                        </Button>
-
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-rose-500"
-                          title="Excluir workload (PIN)"
-                          disabled={deleteWorkloadMutation.isPending}
-                          onClick={async () => {
-                            if (
-                              await confirm({
-                                title: `Excluir ${w.kind} "${w.name}"?`,
-                                description: `Namespace: ${w.namespace}\nEsta ação removerá permanentemente o workload.`,
-                                confirmLabel: 'Excluir Workload',
-                                requireTypedText: w.name,
-                              })
-                            ) {
-                              deleteWorkloadMutation.mutate(w);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="icon"
+                              variant="outline"
+                              className="h-7 w-7"
+                              aria-label={`Mais ações para ${w.name}`}
+                              title="Mais ações"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            {firstContainer && w.kind !== 'cronjob' && (
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  setImageTarget({
+                                    workload: w,
+                                    containerName: firstContainer.name,
+                                    image: firstContainer.image,
+                                  })
+                                }
+                              >
+                                <Pencil className="h-3.5 w-3.5" /> Trocar Imagem (PIN)
+                              </DropdownMenuItem>
+                            )}
+                            {w.kind === 'deployment' && (
+                              <DropdownMenuItem onSelect={() => setRollbackTarget(w)}>
+                                <History className="h-3.5 w-3.5" /> Histórico & Rollback
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                navigate(
+                                  `/k8s/yaml?kind=${YAML_KIND_MAP[w.kind]}&namespace=${encodeURIComponent(w.namespace)}&name=${encodeURIComponent(w.name)}`,
+                                )
+                              }
+                            >
+                              <FileCode2 className="h-3.5 w-3.5" /> Editar YAML
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className="text-rose-500 focus:text-rose-500"
+                              disabled={deleteWorkloadMutation.isPending}
+                              onSelect={() => {
+                                void (async () => {
+                                  if (
+                                    await confirm({
+                                      title: `Excluir ${w.kind} "${w.name}"?`,
+                                      description: `Namespace: ${w.namespace}\nEsta ação removerá permanentemente o workload.`,
+                                      confirmLabel: 'Excluir Workload',
+                                      requireTypedText: w.name,
+                                    })
+                                  ) {
+                                    deleteWorkloadMutation.mutate(w);
+                                  }
+                                })();
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Excluir Workload (PIN)
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </CardContent>
                   </Card>

@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
@@ -40,6 +41,7 @@ export function DatabasesPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [s3BusyKey, setS3BusyKey] = useState<string | null>(null);
   const [restoreInstance, setRestoreInstance] = useState<DatabaseInstance | null>(null);
   const [restoreDbName, setRestoreDbName] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
@@ -57,12 +59,16 @@ export function DatabasesPage() {
   });
 
   const s3DumpMutation = useMutation({
-    mutationFn: ({ id, db }: { id: string; db?: string }) => databasesApi.backupToS3(id, db),
+    mutationFn: ({ id, db }: { id: string; db?: string }) => {
+      setS3BusyKey(`${id}:${db ?? '*'}`);
+      return databasesApi.backupToS3(id, db);
+    },
     onSuccess: (res) => {
       toast.success(`Dump enviado ao S3/R2: ${res.objectKey} (${formatBytes(res.sizeBytes)})`);
       void qc.invalidateQueries({ queryKey: queryKeys.backups.overview });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao enviar dump para S3.'),
+    onSettled: () => setS3BusyKey(null),
   });
 
   const restoreMutation = useMutation({
@@ -104,7 +110,14 @@ export function DatabasesPage() {
         }
       />
 
-      {instancesQuery.isLoading ? (
+      {instancesQuery.isError ? (
+        <QueryErrorCard
+          error={instancesQuery.error}
+          title="Erro ao descobrir bancos de dados"
+          onRetry={() => void instancesQuery.refetch()}
+          isRetrying={instancesQuery.isFetching}
+        />
+      ) : instancesQuery.isLoading ? (
         <Skeleton className="h-44 w-full" />
       ) : !instancesQuery.data?.length ? (
         <Card>
@@ -162,10 +175,11 @@ export function DatabasesPage() {
                       size="sm"
                       variant="outline"
                       className="h-7 px-2 text-xs"
-                      disabled={!inst.ready || s3DumpMutation.isPending}
+                      disabled={!inst.ready || s3BusyKey === `${inst.id}:*`}
                       onClick={() => s3DumpMutation.mutate({ id: inst.id })}
                     >
-                      <CloudUpload className="h-3 w-3" /> Enviar S3
+                      <CloudUpload className="h-3 w-3" />{' '}
+                      {s3BusyKey === `${inst.id}:*` ? 'Enviando...' : 'Enviar S3'}
                     </Button>
                     {inst.engine !== 'redis' && (
                       <Button
@@ -207,11 +221,12 @@ export function DatabasesPage() {
               ) : inspectQuery.isLoading ? (
                 <Skeleton className="h-52 w-full" />
               ) : inspectQuery.isError ? (
-                <p className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3 font-mono text-xs text-rose-500">
-                  {inspectQuery.error instanceof ApiClientError
-                    ? inspectQuery.error.message
-                    : 'Falha ao inspecionar instância.'}
-                </p>
+                <QueryErrorCard
+                  error={inspectQuery.error}
+                  title="Falha ao inspecionar instância"
+                  onRetry={() => void inspectQuery.refetch()}
+                  isRetrying={inspectQuery.isFetching}
+                />
               ) : inspectQuery.data ? (
                 <div className="space-y-4">
                   <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -245,49 +260,58 @@ export function DatabasesPage() {
                     <div className="font-mono text-xs font-semibold text-muted-foreground">
                       Bancos / Keyspaces ({inspectQuery.data.databases.length})
                     </div>
-                    <div className="divide-y rounded-lg border font-mono text-xs">
-                      {inspectQuery.data.databases.map((db) => (
-                        <div key={db.name} className="flex items-center justify-between gap-2 px-3 py-2">
-                          <div>
-                            <strong>{db.name}</strong>
-                            <span className="ml-2 text-[11px] text-muted-foreground">
-                              {db.sizeBytes !== null ? formatBytes(db.sizeBytes) : ''}
-                              {db.collectionsOrTables !== null
-                                ? ` · ${db.collectionsOrTables} ${
-                                    inspectQuery.data.instance.engine === 'redis' ? 'chaves' : 'coleções'
-                                  }`
-                                : ''}
-                            </span>
-                          </div>
-                          {inspectQuery.data.instance.engine !== 'redis' && (
-                            <div className="flex items-center gap-1">
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 px-2 text-[11px]"
-                                onClick={() => void handleDownloadDump(inspectQuery.data.instance, db.name)}
-                              >
-                                <Download className="h-3 w-3" /> Dump
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 px-2 text-[11px]"
-                                disabled={s3DumpMutation.isPending}
-                                onClick={() =>
-                                  s3DumpMutation.mutate({
-                                    id: inspectQuery.data.instance.id,
-                                    db: db.name,
-                                  })
-                                }
-                              >
-                                <CloudUpload className="h-3 w-3" /> S3
-                              </Button>
+                    {inspectQuery.data.databases.length === 0 ? (
+                      <p className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
+                        Nenhum banco ou keyspace encontrado nesta instância.
+                      </p>
+                    ) : (
+                      <div className="divide-y rounded-lg border font-mono text-xs">
+                        {inspectQuery.data.databases.map((db) => {
+                          const dbBusy = s3BusyKey === `${inspectQuery.data.instance.id}:${db.name}`;
+                          return (
+                            <div key={db.name} className="flex items-center justify-between gap-2 px-3 py-2">
+                              <div>
+                                <strong>{db.name}</strong>
+                                <span className="ml-2 text-[11px] text-muted-foreground">
+                                  {db.sizeBytes !== null ? formatBytes(db.sizeBytes) : ''}
+                                  {db.collectionsOrTables !== null
+                                    ? ` · ${db.collectionsOrTables} ${
+                                        inspectQuery.data.instance.engine === 'redis' ? 'chaves' : 'coleções'
+                                      }`
+                                    : ''}
+                                </span>
+                              </div>
+                              {inspectQuery.data.instance.engine !== 'redis' && (
+                                <div className="flex items-center gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[11px]"
+                                    onClick={() => void handleDownloadDump(inspectQuery.data.instance, db.name)}
+                                  >
+                                    <Download className="h-3 w-3" /> Dump
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[11px]"
+                                    disabled={dbBusy}
+                                    onClick={() =>
+                                      s3DumpMutation.mutate({
+                                        id: inspectQuery.data.instance.id,
+                                        db: db.name,
+                                      })
+                                    }
+                                  >
+                                    <CloudUpload className="h-3 w-3" /> {dbBusy ? '...' : 'S3'}
+                                  </Button>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : null}

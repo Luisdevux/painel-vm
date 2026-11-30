@@ -18,6 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
@@ -28,6 +29,7 @@ export function GitDeployPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
+  const [busyRepo, setBusyRepo] = useState<string | null>(null);
   const [cloneUrl, setCloneUrl] = useState('');
   const [cloneFolder, setCloneFolder] = useState('');
   const [cloneBranch, setCloneBranch] = useState('');
@@ -82,7 +84,10 @@ export function GitDeployPage() {
   });
 
   const fetchRepoMutation = useMutation({
-    mutationFn: (name: string) => hostApi.fetchGitRepo(name),
+    mutationFn: (name: string) => {
+      setBusyRepo(name);
+      return hostApi.fetchGitRepo(name);
+    },
     onSuccess: (res, name) => {
       setLastGitOutput(res.output);
       toast.success(`git fetch concluído em ${name}.`);
@@ -90,10 +95,14 @@ export function GitDeployPage() {
       void qc.invalidateQueries({ queryKey: queryKeys.host.gitRepoDetails(name) });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no git fetch.'),
+    onSettled: () => setBusyRepo(null),
   });
 
   const pullRepoMutation = useMutation({
-    mutationFn: (name: string) => hostApi.pullGitRepo(name),
+    mutationFn: (name: string) => {
+      setBusyRepo(name);
+      return hostApi.pullGitRepo(name);
+    },
     onSuccess: (res, name) => {
       setLastGitOutput(res.output);
       toast.success(`git pull concluído em ${name}.`);
@@ -101,6 +110,7 @@ export function GitDeployPage() {
       void qc.invalidateQueries({ queryKey: queryKeys.host.gitRepoDetails(name) });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no git pull.'),
+    onSettled: () => setBusyRepo(null),
   });
 
   const checkoutMutation = useMutation({
@@ -235,7 +245,7 @@ export function GitDeployPage() {
           {su?.lastLog && (
             <div className="space-y-1">
               <div className="text-xs font-medium text-muted-foreground">
-                Log do último deploy (/tmp/vmcontrol-self-update.log):
+                Log do último deploy (.vmcontrol/update/self-update.log):
               </div>
               <pre className="max-h-52 overflow-auto rounded-lg border bg-black p-3 font-mono text-[11px] text-emerald-300">
                 {su.lastLog}
@@ -341,85 +351,95 @@ export function GitDeployPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">
-            {reposQuery.isLoading ? (
+            {reposQuery.isError ? (
+              <QueryErrorCard
+                error={reposQuery.error}
+                title="Erro ao listar repositórios Git"
+                onRetry={() => void reposQuery.refetch()}
+                isRetrying={reposQuery.isFetching}
+              />
+            ) : reposQuery.isLoading ? (
               <Skeleton className="h-48 w-full" />
             ) : !reposQuery.data?.length ? (
               <p className="py-8 text-center text-xs text-muted-foreground">
                 Nenhum repositório Git encontrado.
               </p>
             ) : (
-              reposQuery.data.map((repo) => (
-                <div
-                  key={repo.name}
-                  className={`space-y-2 rounded-lg border p-3 transition-colors ${
-                    selectedRepo === repo.name ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedRepo(repo.name)}
-                      className="flex items-center gap-2 font-mono text-sm font-semibold hover:text-primary"
-                    >
-                      <span>{repo.relativePath}</span>
-                      {repo.isSelfPanel && <Badge variant="info">Painel</Badge>}
-                    </button>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {repo.branch}
-                      </Badge>
-                      {repo.behind > 0 && (
-                        <Badge variant="warning" className="font-mono text-[10px]">
-                          ↓{repo.behind}
+              reposQuery.data.map((repo) => {
+                const isRepoBusy = busyRepo === repo.name;
+                return (
+                  <div
+                    key={repo.name}
+                    className={`space-y-2 rounded-lg border p-3 transition-colors ${
+                      selectedRepo === repo.name ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRepo(repo.name)}
+                        className="flex items-center gap-2 font-mono text-sm font-semibold hover:text-primary"
+                      >
+                        <span>{repo.relativePath}</span>
+                        {repo.isSelfPanel && <Badge variant="info">Painel</Badge>}
+                      </button>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {repo.branch}
                         </Badge>
-                      )}
-                      {repo.ahead > 0 && (
-                        <Badge variant="info" className="font-mono text-[10px]">
-                          ↑{repo.ahead}
-                        </Badge>
-                      )}
-                      {repo.dirtyCount > 0 && (
-                        <Badge variant="secondary" className="font-mono text-[10px]">
-                          {repo.dirtyCount} mod.
-                        </Badge>
-                      )}
+                        {repo.behind > 0 && (
+                          <Badge variant="warning" className="font-mono text-[10px]">
+                            ↓{repo.behind}
+                          </Badge>
+                        )}
+                        {repo.ahead > 0 && (
+                          <Badge variant="info" className="font-mono text-[10px]">
+                            ↑{repo.ahead}
+                          </Badge>
+                        )}
+                        {repo.dirtyCount > 0 && (
+                          <Badge variant="secondary" className="font-mono text-[10px]">
+                            {repo.dirtyCount} mod.
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    {repo.lastCommit && (
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        {repo.lastCommit.shortHash} · {repo.lastCommit.subject}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        disabled={isRepoBusy}
+                        onClick={() => fetchRepoMutation.mutate(repo.name)}
+                      >
+                        <RefreshCw className={`h-3 w-3 ${isRepoBusy && fetchRepoMutation.isPending ? 'animate-spin' : ''}`} /> Fetch
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        disabled={isRepoBusy}
+                        onClick={() => pullRepoMutation.mutate(repo.name)}
+                      >
+                        <ArrowDownToLine className="h-3 w-3" /> Pull (PIN)
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setSelectedRepo(repo.name)}
+                      >
+                        Detalhes / Diff
+                      </Button>
                     </div>
                   </div>
-                  {repo.lastCommit && (
-                    <div className="truncate font-mono text-[11px] text-muted-foreground">
-                      {repo.lastCommit.shortHash} · {repo.lastCommit.subject}
-                    </div>
-                  )}
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2 text-xs"
-                      disabled={fetchRepoMutation.isPending}
-                      onClick={() => fetchRepoMutation.mutate(repo.name)}
-                    >
-                      <RefreshCw className="h-3 w-3" /> Fetch
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2 text-xs"
-                      disabled={pullRepoMutation.isPending}
-                      onClick={() => pullRepoMutation.mutate(repo.name)}
-                    >
-                      <ArrowDownToLine className="h-3 w-3" /> Pull (PIN)
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      onClick={() => setSelectedRepo(repo.name)}
-                    >
-                      Detalhes / Diff
-                    </Button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </CardContent>
         </Card>
@@ -480,8 +500,25 @@ export function GitDeployPage() {
                 {repoDetailsQuery.data.diff && (
                   <div className="space-y-1">
                     <div className="text-xs font-semibold text-muted-foreground">Diff Local (git diff)</div>
-                    <pre className="max-h-52 overflow-auto rounded-lg border bg-black p-2.5 font-mono text-[11px] text-zinc-200">
-                      {repoDetailsQuery.data.diff}
+                    <pre className="max-h-56 overflow-auto rounded-lg border bg-zinc-950 p-2.5 font-mono text-[11px] leading-relaxed">
+                      {repoDetailsQuery.data.diff.split('\n').map((line, i) => (
+                        <div
+                          key={i}
+                          className={
+                            line.startsWith('+++') || line.startsWith('---')
+                              ? 'text-zinc-400'
+                              : line.startsWith('+')
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : line.startsWith('-')
+                                  ? 'bg-rose-500/15 text-rose-300'
+                                  : line.startsWith('@@')
+                                    ? 'text-sky-400'
+                                    : 'text-zinc-200'
+                          }
+                        >
+                          {line || ' '}
+                        </div>
+                      ))}
                     </pre>
                   </div>
                 )}

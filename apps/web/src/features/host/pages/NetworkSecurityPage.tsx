@@ -411,48 +411,86 @@ export function NetworkSecurityPage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
+                <div className="rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
+                  <strong>Dica Oracle Cloud:</strong> liberar uma porta aqui abre o firewall do Ubuntu (UFW). Para
+                  tráfego externo direto (sem Cloudflare Tunnel), libere também a porta na{' '}
+                  <strong>Ingress Rule da Security List / NSG</strong> da VCN na Oracle Cloud.
+                </div>
+
                 <form
                   onSubmit={handleUfwSubmit}
-                  className="grid gap-2 sm:grid-cols-[105px_120px_95px_160px_1fr_auto]"
+                  className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-[110px_130px_100px_165px_1fr_auto]"
                 >
-                  <select
-                    value={ufwAction}
-                    onChange={(e) => setUfwAction(e.target.value as typeof ufwAction)}
-                    className="h-9 rounded-md border border-input bg-background px-2 text-xs"
-                  >
-                    <option value="allow">ALLOW</option>
-                    <option value="deny">DENY</option>
-                    <option value="limit">LIMIT</option>
-                  </select>
-                  <Input
-                    placeholder="Porta (25565)"
-                    value={ufwPort}
-                    onChange={(e) => setUfwPort(e.target.value)}
-                    className="font-mono text-xs"
-                  />
-                  <select
-                    value={ufwProto}
-                    onChange={(e) => setUfwProto(e.target.value as typeof ufwProto)}
-                    className="h-9 rounded-md border border-input bg-background px-2 text-xs"
-                  >
-                    <option value="tcp">TCP</option>
-                    <option value="udp">UDP</option>
-                    <option value="any">TCP/UDP</option>
-                  </select>
-                  <Input
-                    placeholder="Origem IP/CIDR (opc.)"
-                    value={ufwFromIp}
-                    onChange={(e) => setUfwFromIp(e.target.value)}
-                    className="font-mono text-xs"
-                  />
-                  <Input
-                    placeholder="Comentário opcional"
-                    value={ufwComment}
-                    onChange={(e) => setUfwComment(e.target.value)}
-                  />
-                  <Button type="submit" size="sm" className="h-9" disabled={addUfw.isPending}>
-                    <Plus className="h-4 w-4" /> Regra
-                  </Button>
+                  <div className="space-y-1">
+                    <label htmlFor="ufw-action" className="text-[11px] font-medium text-muted-foreground">
+                      Ação
+                    </label>
+                    <select
+                      id="ufw-action"
+                      value={ufwAction}
+                      onChange={(e) => setUfwAction(e.target.value as typeof ufwAction)}
+                      className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      <option value="allow">ALLOW</option>
+                      <option value="deny">DENY</option>
+                      <option value="limit">LIMIT</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="ufw-port" className="text-[11px] font-medium text-muted-foreground">
+                      Porta / Range
+                    </label>
+                    <Input
+                      id="ufw-port"
+                      placeholder="Ex: 25565"
+                      value={ufwPort}
+                      onChange={(e) => setUfwPort(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="ufw-proto" className="text-[11px] font-medium text-muted-foreground">
+                      Protocolo
+                    </label>
+                    <select
+                      id="ufw-proto"
+                      value={ufwProto}
+                      onChange={(e) => setUfwProto(e.target.value as typeof ufwProto)}
+                      className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      <option value="tcp">TCP</option>
+                      <option value="udp">UDP</option>
+                      <option value="any">TCP/UDP</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="ufw-from" className="text-[11px] font-medium text-muted-foreground">
+                      Origem IP/CIDR (opc.)
+                    </label>
+                    <Input
+                      id="ufw-from"
+                      placeholder="Qualquer IP"
+                      value={ufwFromIp}
+                      onChange={(e) => setUfwFromIp(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="ufw-comment" className="text-[11px] font-medium text-muted-foreground">
+                      Comentário (opc.)
+                    </label>
+                    <Input
+                      id="ufw-comment"
+                      placeholder="Ex: Servidor Minecraft"
+                      value={ufwComment}
+                      onChange={(e) => setUfwComment(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <Button type="submit" size="sm" className="h-9 w-full" disabled={addUfw.isPending || !ufwPort.trim()}>
+                      <Plus className="h-4 w-4" /> Regra
+                    </Button>
+                  </div>
                 </form>
 
                 {data?.ufw.rules.length ? (

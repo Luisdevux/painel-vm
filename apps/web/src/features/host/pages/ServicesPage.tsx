@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { oneDark } from '@codemirror/theme-one-dark';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import CodeMirror from '@uiw/react-codemirror';
 import {
   FileCode2,
   FileText,
@@ -18,6 +20,7 @@ import {
 import { toast } from 'sonner';
 import type { JournalEntry, SystemdAction } from '@vmcontrol/shared';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
+import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -61,6 +64,7 @@ WantedBy=multi-user.target
 export function ServicesPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const { theme } = useTheme();
   const [activeTab, setActiveTab] = useState('services');
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState<'all' | 'active' | 'failed' | 'inactive'>('all');
@@ -375,6 +379,7 @@ export function ServicesPage() {
                                   variant="ghost"
                                   className="h-7 px-2"
                                   title="Ver logs no journalctl"
+                                  aria-label={`Ver logs de ${u.name}`}
                                   onClick={() => openLogsForUnit(u.name)}
                                 >
                                   <FileText className="h-3.5 w-3.5" />
@@ -384,6 +389,7 @@ export function ServicesPage() {
                                   variant="ghost"
                                   className="h-7 px-2"
                                   title="Ver / Editar unit file"
+                                  aria-label={`Abrir unit file de ${u.name}`}
                                   disabled={loadUnitFileMutation.isPending}
                                   onClick={() => loadUnitFileMutation.mutate(u.name)}
                                 >
@@ -394,13 +400,21 @@ export function ServicesPage() {
                                   variant="ghost"
                                   className={`h-7 px-2 ${isEnabled ? 'text-sky-400' : 'text-muted-foreground'}`}
                                   title={isEnabled ? 'Desabilitar no boot (disable)' : 'Habilitar no boot (enable)'}
+                                  aria-label={isEnabled ? `Desabilitar ${u.name} no boot` : `Habilitar ${u.name} no boot`}
                                   disabled={actionMutation.isPending}
-                                  onClick={() =>
+                                  onClick={async () => {
+                                    const nextAction: SystemdAction = isEnabled ? 'disable' : 'enable';
+                                    if (
+                                      nextAction === 'disable' &&
+                                      !(await confirm(`Desabilitar inicialização automática de "${u.name}" no boot?`))
+                                    ) {
+                                      return;
+                                    }
                                     actionMutation.mutate({
                                       unit: u.name,
-                                      action: isEnabled ? 'disable' : 'enable',
-                                    })
-                                  }
+                                      action: nextAction,
+                                    });
+                                  }}
                                 >
                                   <Power className="h-3.5 w-3.5" />
                                 </Button>
@@ -410,6 +424,7 @@ export function ServicesPage() {
                                     variant="ghost"
                                     className="h-7 px-2 text-emerald-500"
                                     title="Iniciar"
+                                    aria-label={`Iniciar ${u.name}`}
                                     disabled={actionMutation.isPending}
                                     onClick={() => actionMutation.mutate({ unit: u.name, action: 'start' })}
                                   >
@@ -421,8 +436,13 @@ export function ServicesPage() {
                                     variant="ghost"
                                     className="h-7 px-2 text-rose-500"
                                     title="Parar"
+                                    aria-label={`Parar ${u.name}`}
                                     disabled={actionMutation.isPending}
-                                    onClick={() => actionMutation.mutate({ unit: u.name, action: 'stop' })}
+                                    onClick={async () => {
+                                      if (await confirm(`Parar o serviço systemd "${u.name}"?`)) {
+                                        actionMutation.mutate({ unit: u.name, action: 'stop' });
+                                      }
+                                    }}
                                   >
                                     <Square className="h-3.5 w-3.5" />
                                   </Button>
@@ -432,8 +452,13 @@ export function ServicesPage() {
                                   variant="ghost"
                                   className="h-7 px-2"
                                   title="Reiniciar"
+                                  aria-label={`Reiniciar ${u.name}`}
                                   disabled={actionMutation.isPending}
-                                  onClick={() => actionMutation.mutate({ unit: u.name, action: 'restart' })}
+                                  onClick={async () => {
+                                    if (await confirm(`Reiniciar o serviço systemd "${u.name}"?`)) {
+                                      actionMutation.mutate({ unit: u.name, action: 'restart' });
+                                    }
+                                  }}
                                 >
                                   <RotateCw className="h-3.5 w-3.5" />
                                 </Button>
@@ -569,13 +594,16 @@ export function ServicesPage() {
               placeholder="nome-do-servico.service"
               className="font-mono text-xs"
             />
-            <textarea
-              value={unitFileContent}
-              onChange={(e) => setUnitFileContent(e.target.value)}
-              disabled={!unitFileEditable}
-              rows={14}
-              className="w-full rounded-md border border-input bg-background p-3 font-mono text-xs"
-            />
+            <div className="overflow-hidden rounded-md border border-input">
+              <CodeMirror
+                value={unitFileContent}
+                height="320px"
+                theme={theme === 'dark' ? oneDark : 'light'}
+                editable={unitFileEditable}
+                onChange={setUnitFileContent}
+                className="text-xs"
+              />
+            </div>
             {unitFileEditable && (
               <label className="flex cursor-pointer items-center gap-2 text-xs">
                 <Switch checked={unitEnableNow} onCheckedChange={setUnitEnableNow} />
