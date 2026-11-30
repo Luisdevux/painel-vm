@@ -10,10 +10,28 @@ import type {
   SelfUpdateTriggerResponse,
 } from '@vmcontrol/shared';
 import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
-const UPDATE_LOG_PATH = '/tmp/vmcontrol-self-update.log';
 const SAFE_GIT_URL_RE = /^(https:\/\/|git@)[a-zA-Z0-9._:@/-]+$/;
+
+export function sanitizeGitRemoteUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) {
+        parsed.username = '';
+        parsed.password = '';
+        return parsed.toString();
+      }
+    } catch {
+      return trimmed.replace(/\/\/[^@/]+@/, '//***@');
+    }
+  }
+  return trimmed;
+}
 
 function parseGitLogLines(stdout: string): GitCommit[] {
   return stdout
@@ -122,7 +140,7 @@ export class GitReposService {
       name: entry.name,
       relativePath: entry.relativePath,
       branch: branchRaw.trim() || 'HEAD',
-      remoteUrl: remoteRaw.trim() || null,
+      remoteUrl: sanitizeGitRemoteUrl(remoteRaw) || null,
       ahead,
       behind,
       dirtyCount: modifiedFiles.length,
@@ -210,6 +228,9 @@ export class GitReposService {
     if (!SAFE_GIT_URL_RE.test(url) || url.includes('..') || url.startsWith('-')) {
       throw new ValidationError('URL de repositório Git inválida (use HTTPS ou git@...).');
     }
+    if (url.startsWith('https://')) {
+      assertSafeHealthCheckUrl(url, { blockPrivateNetworks: true });
+    }
     const dest = path.resolve(this.rootReal, body.folderName);
     if (!dest.startsWith(this.rootReal + path.sep)) {
       throw new ForbiddenError('Destino fora do diretório de aplicações.');
@@ -230,6 +251,34 @@ export class GitReposService {
       output: [stdout, stderr].filter(Boolean).join('\n').trim() || `Repositório clonado em ${body.folderName}.`,
       durationMs: Math.round(performance.now() - started),
     };
+  }
+
+  private getUpdateDir(): string {
+    const dir = path.join(this.selfRepoReal, '.vmcontrol', 'update');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  private getUpdateLogPath(): string {
+    return path.join(this.getUpdateDir(), 'self-update.log');
+  }
+
+  private getServiceUidGid(): { uid: string; gid: string } {
+    const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'ubuntu';
+    const gid = typeof process.getgid === 'function' ? String(process.getgid()) : 'ubuntu';
+    return { uid, gid };
+  }
+
+  private async isUpdateRunning(): Promise<boolean> {
+    if (process.platform !== 'linux') return false;
+    const { stdout } = await this.runner
+      .run(
+        'systemctl',
+        ['list-units', '--type=service', '--state=running', '--no-legend', 'vmcontrol-self-update*'],
+        { timeoutMs: 4000, allowNonZeroExit: true },
+      )
+      .catch(() => ({ stdout: '' }));
+    return stdout.includes('vmcontrol-self-update');
   }
 
   // --- AUTO-DEPLOY / SELF-UPDATE DO PRÓPRIO PAINEL ---
@@ -276,22 +325,13 @@ export class GitReposService {
     ]).catch(() => '');
     const recentCommits = parseGitLogLines(recentRaw);
 
-    let updateRunning = false;
-    if (process.platform === 'linux') {
-      const { stdout } = await this.runner
-        .run(
-          'systemctl',
-          ['list-units', '--type=service', '--state=running', '--no-legend', 'vmcontrol-self-update*'],
-          { timeoutMs: 4000, allowNonZeroExit: true },
-        )
-        .catch(() => ({ stdout: '' }));
-      updateRunning = stdout.includes('vmcontrol-self-update');
-    }
+    const updateRunning = await this.isUpdateRunning();
 
     let lastLog = '';
     try {
-      if (fs.existsSync(UPDATE_LOG_PATH)) {
-        lastLog = fs.readFileSync(UPDATE_LOG_PATH, 'utf8').slice(-30_000);
+      const logPath = path.join(this.selfRepoReal, '.vmcontrol', 'update', 'self-update.log');
+      if (fs.existsSync(logPath)) {
+        lastLog = fs.readFileSync(logPath, 'utf8').slice(-30_000);
       }
     } catch {
       // noop
@@ -322,20 +362,27 @@ export class GitReposService {
       };
     }
 
+    if (await this.isUpdateRunning()) {
+      throw new ValidationError('Já existe uma atualização ou rollback do painel em andamento.');
+    }
+
     const scriptPath = path.join(this.selfRepoReal, 'deploy', 'install-or-update.sh');
     if (!fs.existsSync(scriptPath)) {
       throw new NotFoundError('Script deploy/install-or-update.sh não encontrado.');
     }
 
+    const updateLogPath = this.getUpdateLogPath();
+    const { uid, gid } = this.getServiceUidGid();
+
     await this.runner.run(
       'systemd-run',
       [
         `--unit=${unitName}`,
-        '--uid=ubuntu',
-        '--gid=ubuntu',
+        `--uid=${uid}`,
+        `--gid=${gid}`,
         `--working-directory=${this.selfRepoReal}`,
-        `--property=StandardOutput=truncate:${UPDATE_LOG_PATH}`,
-        `--property=StandardError=truncate:${UPDATE_LOG_PATH}`,
+        `--property=StandardOutput=truncate:${updateLogPath}`,
+        '--property=StandardError=inherit',
         '--description=VM Control Self-Update',
         '/usr/bin/bash',
         scriptPath,
@@ -367,18 +414,28 @@ export class GitReposService {
       };
     }
 
+    if (await this.isUpdateRunning()) {
+      throw new ValidationError('Já existe uma atualização ou rollback do painel em andamento.');
+    }
+
+    const updateDir = this.getUpdateDir();
+    const updateLogPath = this.getUpdateLogPath();
+    const { uid, gid } = this.getServiceUidGid();
+
     await this.runGit(this.selfRepoReal, ['reset', '--hard', targetCommit], 20_000);
-    // Reconstrói e reinicia usando script desacoplado sem puxar novos commits
-    const rebuildScript = path.join('/tmp', `${unitName}.sh`);
+    // Armazena script dentro de .vmcontrol/update (visível fora do PrivateTmp do systemd) e se auto-limpa ao concluir
+    const rebuildScript = path.join(updateDir, `${unitName}.sh`);
     fs.writeFileSync(
       rebuildScript,
       [
         '#!/usr/bin/env bash',
         'set -euo pipefail',
+        'trap \'rm -f "$0"\' EXIT',
         `cd "${this.selfRepoReal}"`,
         'export NVM_DIR="$HOME/.nvm"',
         '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"',
-        'echo "↩️ [rollback] Recompilando commit $(git rev-parse --short HEAD)..."',
+        'echo "↩️ [rollback] Reinstalando dependências e recompilando commit $(git rev-parse --short HEAD)..."',
+        'npm ci --no-audit --no-fund',
         'npm run build',
         'sudo systemctl restart vmcontrol.service',
         'echo "✅ [rollback] Concluído!"',
@@ -390,11 +447,11 @@ export class GitReposService {
       'systemd-run',
       [
         `--unit=${unitName}`,
-        '--uid=ubuntu',
-        '--gid=ubuntu',
+        `--uid=${uid}`,
+        `--gid=${gid}`,
         `--working-directory=${this.selfRepoReal}`,
-        `--property=StandardOutput=truncate:${UPDATE_LOG_PATH}`,
-        `--property=StandardError=truncate:${UPDATE_LOG_PATH}`,
+        `--property=StandardOutput=truncate:${updateLogPath}`,
+        '--property=StandardError=inherit',
         '--description=VM Control Rollback',
         '/usr/bin/bash',
         rebuildScript,

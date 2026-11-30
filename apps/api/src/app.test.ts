@@ -112,9 +112,14 @@ describe('API Integration (Fase 1)', () => {
     expect(metricsRes.statusCode).toBe(200);
     expect(metricsRes.json().cpu.cores).toBeGreaterThan(0);
 
-    const auditRes = await ctx.app.inject({ method: 'GET', url: '/api/audit?limit=10' });
+    const auditRes = await ctx.app.inject({ method: 'GET', url: '/api/audit?page=1&pageSize=10' });
     expect(auditRes.statusCode).toBe(200);
-    expect(auditRes.json().source).toBe('memory');
+    expect(auditRes.json()).toMatchObject({
+      source: 'memory',
+      page: 1,
+      pageSize: 10,
+    });
+    expect(typeof auditRes.json().total).toBe('number');
   });
 
   it('exige modo elevado (PIN) para limpeza de disco e libera após unlock', async () => {
@@ -217,10 +222,77 @@ describe('API Integration (Fase 1)', () => {
     expect(blockedApply.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
 
-  it('protege explorador de arquivos (traversal, rootMode PIN, delete PIN) e hubs dinâmicos', async () => {
+  it('protege explorador de arquivos (write/delete/rootMode PIN, traversal) e hubs dinâmicos', async () => {
+    const writeNoPin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/write',
+      payload: { path: '/hello.txt', rootMode: false, content: 'vmcontrol v2 ok' },
+    });
+    expect(writeNoPin.statusCode).toBe(403);
+    expect(writeNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const diffNoPin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/k8s/yaml/diff',
+      payload: { yaml: 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: test\n' },
+    });
+    expect(diffNoPin.statusCode).toBe(403);
+    expect(diffNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const unitFileNoPin = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/host/services/vmcontrol.service/file',
+    });
+    expect(unitFileNoPin.statusCode).toBe(403);
+    expect(unitFileNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const snippetNoPin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/snippets',
+      payload: { name: 'test', command: 'ls -la', category: 'host' },
+    });
+    expect(snippetNoPin.statusCode).toBe(403);
+    expect(snippetNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const alertsEvalNoPin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/alerts/evaluate',
+    });
+    expect(alertsEvalNoPin.statusCode).toBe(403);
+    expect(alertsEvalNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const hcRunNoPin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/health-checks/run',
+    });
+    expect(hcRunNoPin.statusCode).toBe(403);
+    expect(hcRunNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const mcDlNoPin = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/apps/minecraft/backups/world_2026-01-01.tar.gz/download',
+    });
+    expect(mcDlNoPin.statusCode).toBe(403);
+    expect(mcDlNoPin.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    // Desbloqueia PIN para validar escrita e download
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
     const writeRes = await ctx.app.inject({
       method: 'POST',
       url: '/api/files/write',
+      headers: { cookie: cookiePair },
       payload: { path: '/hello.txt', rootMode: false, content: 'vmcontrol v2 ok' },
     });
     expect(writeRes.statusCode).toBe(200);
@@ -544,6 +616,23 @@ describe('API Integration (Fase 1)', () => {
     expect(savedS3.json().configured).toBe(true);
     expect(savedS3.body).not.toContain('super-secret-key');
 
+    // Atualização parcial preservando accessKeyId e secretAccessKey existentes
+    const updatedS3 = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/backups/s3',
+      headers: { cookie: cookiePair },
+      payload: {
+        provider: 'r2',
+        endpoint: 'https://r2.example.com',
+        region: 'auto',
+        bucket: 'demo-bucket',
+        prefix: 'novoprefixo',
+      },
+    });
+    expect(updatedS3.statusCode).toBe(200);
+    expect(updatedS3.json().prefix).toBe('novoprefixo');
+    expect(updatedS3.json().configured).toBe(true);
+
     const savedCf = await ctx.app.inject({
       method: 'PUT',
       url: '/api/monitoring/cloudflare/api/config',
@@ -561,21 +650,45 @@ describe('API Integration (Fase 1)', () => {
     expect(savedCf.body).not.toContain('cf-super-secret-token-xyz');
   });
 
-  it('suporta operações em lote da Mini-IDE (copy, zip, delete protegido por PIN)', async () => {
+  it('suporta operações em lote da Mini-IDE (copy, zip, delete) todas protegidas por PIN', async () => {
+    const blockedCopy = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/batch',
+      payload: { action: 'copy', paths: ['/batch-a.txt'], destinationDir: '/dest-lote', rootMode: false },
+    });
+    expect(blockedCopy.statusCode).toBe(403);
+    expect(blockedCopy.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
     await ctx.app.inject({
       method: 'POST',
       url: '/api/files/write',
+      headers: { cookie: cookiePair },
       payload: { path: '/batch-a.txt', rootMode: false, content: 'alpha' },
     });
     await ctx.app.inject({
       method: 'POST',
       url: '/api/files/mkdir',
+      headers: { cookie: cookiePair },
       payload: { path: '/dest-lote', rootMode: false },
     });
 
     const copied = await ctx.app.inject({
       method: 'POST',
       url: '/api/files/batch',
+      headers: { cookie: cookiePair },
       payload: { action: 'copy', paths: ['/batch-a.txt'], destinationDir: '/dest-lote', rootMode: false },
     });
     expect(copied.statusCode).toBe(200);

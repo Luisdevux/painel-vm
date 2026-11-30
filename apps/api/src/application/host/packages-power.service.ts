@@ -99,7 +99,7 @@ export class PackagesPowerService {
 
   async searchPackages(query: string): Promise<AptSearchItem[]> {
     const q = query.trim();
-    if (q.length < 2 || q.length > 64 || !/^[a-zA-Z0-9._+-]+$/.test(q)) {
+    if (q.length < 2 || q.length > 64 || q.startsWith('-') || !/^[a-zA-Z0-9._+-]+$/.test(q)) {
       throw new ValidationError('Termo de busca APT inválido (mín. 2 caracteres alfanuméricos).');
     }
     if (process.platform !== 'linux') {
@@ -108,7 +108,7 @@ export class PackagesPowerService {
       ];
     }
 
-    const { stdout } = await this.runner.run('apt-cache', ['search', '--names-only', q], {
+    const { stdout } = await this.runner.run('apt-cache', ['search', '--names-only', '--', q], {
       timeoutMs: 10_000,
       allowNonZeroExit: true,
     });

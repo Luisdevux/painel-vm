@@ -24,4 +24,24 @@ describe('UrlPolicy (anti-SSRF)', () => {
       ValidationError,
     );
   });
+
+  it('bloqueia loopback, link-local IPv6, AWS IPv6 IMDS e redes privadas quando solicitado', () => {
+    expect(() => assertSafeHealthCheckUrl('http://localhost:3005/api/health')).toThrow(ValidationError);
+    expect(() => assertSafeHealthCheckUrl('http://sub.localhost/')).toThrow(ValidationError);
+    expect(() => assertSafeHealthCheckUrl('http://127.0.0.1:8080/')).toThrow(ValidationError);
+    expect(() => assertSafeHealthCheckUrl('http://0.0.0.0/')).toThrow(ValidationError);
+    expect(() => assertSafeHealthCheckUrl('http://[::1]:3005/')).toThrow(ValidationError);
+    expect(() => assertSafeHealthCheckUrl('http://[fe80::1]/')).toThrow(ValidationError);
+    expect(() => assertSafeHealthCheckUrl('http://[fd00:ec2::254]/latest/')).toThrow(ValidationError);
+
+    expect(() =>
+      assertSafeHealthCheckUrl('https://10.0.0.96/repo.git', { blockPrivateNetworks: true }),
+    ).toThrow(ValidationError);
+    expect(() =>
+      assertSafeHealthCheckUrl('https://192.168.1.10/repo.git', { blockPrivateNetworks: true }),
+    ).toThrow(ValidationError);
+    expect(() =>
+      assertSafeHealthCheckUrl('https://172.16.0.5/repo.git', { blockPrivateNetworks: true }),
+    ).toThrow(ValidationError);
+  });
 });

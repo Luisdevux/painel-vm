@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { CommandSnippetSchema, CreateSnippetBodySchema } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import type { SnippetsService } from '../../application/snippets/snippets.service.js';
+import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export async function registerSnippetsRoutes(
   app: FastifyInstance,
@@ -23,6 +24,7 @@ export async function registerSnippetsRoutes(
   typed.post(
     '/api/snippets',
     {
+      preHandler: [requireSudoMiddleware],
       schema: {
         body: CreateSnippetBodySchema,
         response: { 201: CommandSnippetSchema },
@@ -35,6 +37,7 @@ export async function registerSnippetsRoutes(
         action: 'snippets.create',
         resource: 'snippets',
         target: created.name,
+        elevated: true,
         status: 'success',
         ip: request.ip,
       });
@@ -45,6 +48,7 @@ export async function registerSnippetsRoutes(
   typed.delete(
     '/api/snippets/:id',
     {
+      preHandler: [requireSudoMiddleware],
       schema: {
         params: z.object({ id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'ID inválido') }),
       },
@@ -56,6 +60,7 @@ export async function registerSnippetsRoutes(
         action: 'snippets.delete',
         resource: 'snippets',
         target: request.params.id,
+        elevated: true,
         status: 'success',
         ip: request.ip,
       });

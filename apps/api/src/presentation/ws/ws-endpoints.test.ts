@@ -96,14 +96,17 @@ describe('WebSocket Endpoints Integration (Fase 5)', () => {
     expect(msg).toMatchObject({ type: 'error', code: 'SUDO_REQUIRED' });
   });
 
-  it('bloqueia /api/host/terminal com asRoot=true sem PIN e rejeita path traversal em cwd', async () => {
+  it('bloqueia /api/host/terminal sem PIN (tanto ubuntu quanto root)', async () => {
+    const ubuntuMsg = await receiveFirstJsonMessage(`${wsBaseUrl}/api/host/terminal`);
+    expect(ubuntuMsg).toMatchObject({ type: 'error', code: 'SUDO_REQUIRED' });
+
     const rootMsg = await receiveFirstJsonMessage(`${wsBaseUrl}/api/host/terminal?asRoot=true`);
     expect(rootMsg).toMatchObject({ type: 'error', code: 'SUDO_REQUIRED' });
 
     const travMsg = await receiveFirstJsonMessage(
       `${wsBaseUrl}/api/host/terminal?cwd=${encodeURIComponent('../../etc')}`,
     );
-    expect(travMsg.type).toBe('error');
+    expect(travMsg).toMatchObject({ type: 'error', code: 'SUDO_REQUIRED' });
   });
 
   it('valida parâmetros inválidos em /api/k8s/logs/stream', async () => {

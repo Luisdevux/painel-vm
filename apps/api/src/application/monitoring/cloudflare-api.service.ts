@@ -140,19 +140,45 @@ export class CloudflareApiService {
   async saveTunnelRoutes(routes: CloudflareTunnelRoute[]): Promise<CloudflareTunnelRoute[]> {
     const cfg = await this.requireConfig();
     const currentRes = await this.cfRequest<{
-      config?: { ingress?: Array<{ hostname?: string; service: string; path?: string }>; [k: string]: unknown };
+      config?: {
+        ingress?: Array<{ hostname?: string; service: string; path?: string; [k: string]: unknown }>;
+        [k: string]: unknown;
+      };
     }>(cfg, 'GET', `/accounts/${encodeURIComponent(cfg.accountId)}/cfd_tunnel/${encodeURIComponent(cfg.tunnelId)}/configurations`);
 
     const existingConfig = currentRes?.config ?? {};
     const existingIngress = existingConfig.ingress ?? [];
     const catchAll = existingIngress.find((r) => !r.hostname) ?? { service: 'http_status:404' };
 
+    // Preserva originRequest e demais propriedades avançadas de regras já existentes no Cloudflare
+    const existingByKey = new Map<string, Record<string, unknown>>();
+    for (const rule of existingIngress) {
+      if (!rule.hostname) continue;
+      const key = `${rule.hostname.trim().toLowerCase()}|${(rule.path ?? '').trim()}`;
+      if (!existingByKey.has(key)) {
+        existingByKey.set(key, rule);
+      }
+    }
+
     const nextIngress = [
-      ...routes.map((r) => ({
-        hostname: r.hostname.trim(),
-        service: r.service.trim(),
-        ...(r.path?.trim() ? { path: r.path.trim() } : {}),
-      })),
+      ...routes.map((r) => {
+        const hostname = r.hostname.trim();
+        const service = r.service.trim();
+        const trimmedPath = r.path?.trim();
+        const key = `${hostname.toLowerCase()}|${trimmedPath ?? ''}`;
+        const prev = existingByKey.get(key) ?? {};
+        const merged: Record<string, unknown> = {
+          ...prev,
+          hostname,
+          service,
+        };
+        if (trimmedPath) {
+          merged.path = trimmedPath;
+        } else {
+          delete merged.path;
+        }
+        return merged;
+      }),
       catchAll,
     ];
 
@@ -171,21 +197,32 @@ export class CloudflareApiService {
     if (!cfg || !cfg.apiToken || !cfg.zoneId) {
       return { configured: false, records: [] };
     }
-    const result = await this.cfRequest<
-      Array<{
-        id: string;
-        type: string;
-        name: string;
-        content: string;
-        proxied?: boolean;
-        ttl: number;
-        modified_on?: string;
-      }>
-    >(cfg, 'GET', `/zones/${encodeURIComponent(cfg.zoneId)}/dns_records?per_page=100`);
+    type RawCfDnsRecord = {
+      id: string;
+      type: string;
+      name: string;
+      content: string;
+      proxied?: boolean;
+      ttl: number;
+      modified_on?: string;
+    };
+    const allRecords: RawCfDnsRecord[] = [];
+    const perPage = 100;
+    const maxPages = 10;
+    for (let page = 1; page <= maxPages; page++) {
+      const pageItems = await this.cfRequest<RawCfDnsRecord[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/dns_records?per_page=${perPage}&page=${page}`,
+      );
+      if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+      allRecords.push(...pageItems);
+      if (pageItems.length < perPage) break;
+    }
 
     return {
       configured: true,
-      records: (result ?? []).map((r) => ({
+      records: allRecords.map((r) => ({
         id: r.id,
         type: r.type,
         name: r.name,

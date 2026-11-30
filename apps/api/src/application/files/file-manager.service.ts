@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -12,7 +13,13 @@ import type {
   FileSearchMatch,
   FileSearchResponse,
 } from '@vmcontrol/shared';
-import { AppError, NotFoundError, PathDeniedError, ValidationError } from '../../domain/errors/app-error.js';
+import {
+  AppError,
+  NotFoundError,
+  PathDeniedError,
+  SudoRequiredError,
+  ValidationError,
+} from '../../domain/errors/app-error.js';
 import {
   assertSafeVerboseArchiveListing,
   sanitizeUploadFileName,
@@ -23,8 +30,11 @@ import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 const MAX_TEXT_READ_BYTES = 2 * 1024 * 1024; // 2 MiB preview/edit limit
 const MAX_SEARCH_FILE_BYTES = 1 * 1024 * 1024;
 const MAX_SEARCH_MATCHES = 200;
+const MAX_SEARCH_FILES = 3000;
+const MAX_SEARCH_DURATION_MS = 10_000;
 const MAX_SEARCH_DEPTH = 8;
 const SKIP_SEARCH_DIRS = new Set(['node_modules', '.git', 'dist', '.cache', '__pycache__']);
+const SKIP_ROOT_ABS_DIRS = new Set(['/proc', '/sys', '/dev', '/run', '/snap']);
 
 function toClientPath(resolvedAbs: string, baseDir: string, rootMode: boolean): string {
   if (rootMode) {
@@ -47,6 +57,7 @@ export class FileManagerService {
   constructor(
     private readonly baseDir: string,
     private readonly runner: CommandRunner,
+    private readonly protectedPanelDir?: string,
   ) {}
 
   getBaseDir(): string {
@@ -60,7 +71,7 @@ export class FileManagerService {
     allowMissingLeaf = false,
     followLeafSymlink = true,
   ): string {
-    return PathPolicy.resolveSafePath({
+    const resolved = PathPolicy.resolveSafePath({
       baseDir: this.baseDir,
       requestedPath,
       rootMode,
@@ -68,6 +79,15 @@ export class FileManagerService {
       allowMissingLeaf,
       followLeafSymlink,
     });
+    // OWASP A01: impede leitura/escrita de arquivos internos do próprio painel (.env, .local-security.json) sem PIN Sudo
+    if (
+      !sudoActive &&
+      this.protectedPanelDir &&
+      PathPolicy.isInsideDirectory(resolved, this.protectedPanelDir)
+    ) {
+      throw new SudoRequiredError('Acesso aos arquivos internos do painel exige desbloqueio via PIN.');
+    }
+    return resolved;
   }
 
   async listDirectory(
@@ -209,7 +229,7 @@ export class FileManagerService {
       .catch(() => null);
 
     // Escrita atômica via arquivo temporário no mesmo diretório preservando permissões originais
-    const tmpPath = path.join(parentDir, `.vmcontrol-tmp-${process.pid}-${Date.now()}`);
+    const tmpPath = path.join(parentDir, `.vmcontrol-tmp-${crypto.randomUUID()}`);
     try {
       await fsp.writeFile(tmpPath, content, 'utf8');
       if (existingMode !== null) {
@@ -340,7 +360,7 @@ export class FileManagerService {
       );
 
       // Grava em arquivo temporário e só substitui o destino após validar conclusão sem truncamento
-      tmpPath = path.join(resolvedDir, `.vmcontrol-upload-${process.pid}-${Date.now()}`);
+      tmpPath = path.join(resolvedDir, `.vmcontrol-upload-${crypto.randomUUID()}`);
       const writeStream = fs.createWriteStream(tmpPath, { flags: 'w' });
       await pipeline(stream, writeStream);
 
@@ -490,9 +510,16 @@ export class FileManagerService {
     const needle = cleanQuery.toLowerCase();
     const matches: FileSearchMatch[] = [];
     let truncated = false;
+    let scannedFiles = 0;
+    const deadlineMs = Date.now() + MAX_SEARCH_DURATION_MS;
 
     const walk = async (dir: string, depth: number) => {
       if (depth > MAX_SEARCH_DEPTH || truncated) return;
+      if (Date.now() > deadlineMs) {
+        truncated = true;
+        return;
+      }
+      if (rootMode && SKIP_ROOT_ABS_DIRS.has(dir.replace(/\\/g, '/'))) return;
       let dirents: fs.Dirent[];
       try {
         dirents = await fsp.readdir(dir, { withFileTypes: true });
@@ -502,16 +529,34 @@ export class FileManagerService {
 
       for (const d of dirents) {
         if (truncated) return;
+        if (Date.now() > deadlineMs) {
+          truncated = true;
+          return;
+        }
         if (d.isSymbolicLink()) continue; // Não segue symlinks na busca recursiva
         const full = path.join(dir, d.name);
 
+        if (
+          !sudoActive &&
+          this.protectedPanelDir &&
+          PathPolicy.isInsideDirectory(full, this.protectedPanelDir)
+        ) {
+          continue;
+        }
+
         if (d.isDirectory()) {
           if (SKIP_SEARCH_DIRS.has(d.name)) continue;
+          if (rootMode && SKIP_ROOT_ABS_DIRS.has(full.replace(/\\/g, '/'))) continue;
           await walk(full, depth + 1);
           continue;
         }
 
         if (!d.isFile()) continue;
+        scannedFiles += 1;
+        if (scannedFiles > MAX_SEARCH_FILES) {
+          truncated = true;
+          return;
+        }
         try {
           const st = await fsp.stat(full);
           if (st.size === 0 || st.size > MAX_SEARCH_FILE_BYTES) continue;
@@ -636,6 +681,7 @@ export class FileManagerService {
         );
         if (src === dest) continue;
         if (body.action === 'move') {
+          PathPolicy.assertSafeDeleteTarget(src, body.rootMode ? undefined : this.baseDir);
           await fsp.rename(src, dest);
         } else {
           await fsp.cp(src, dest, { recursive: true, force: false, errorOnExist: true });
@@ -655,12 +701,27 @@ export class FileManagerService {
     sudoActive: boolean,
   ): Promise<{ fileName: string; stream: Readable }> {
     const resolvedList: Array<{ abs: string; name: string; isDir: boolean }> = [];
+    const usedNames = new Set<string>();
+    const uniqueName = (rawName: string): string => {
+      if (!usedNames.has(rawName)) {
+        usedNames.add(rawName);
+        return rawName;
+      }
+      const ext = path.extname(rawName);
+      const stem = ext ? rawName.slice(0, -ext.length) : rawName;
+      let n = 2;
+      while (usedNames.has(`${stem} (${n})${ext}`)) n += 1;
+      const finalName = `${stem} (${n})${ext}`;
+      usedNames.add(finalName);
+      return finalName;
+    };
+
     for (const p of paths) {
       const abs = this.resolvePath(p, rootMode, sudoActive, false);
       if (!fs.existsSync(abs)) continue;
       const st = await fsp.lstat(abs);
       if (st.isSymbolicLink()) continue;
-      resolvedList.push({ abs, name: path.basename(abs), isDir: st.isDirectory() });
+      resolvedList.push({ abs, name: uniqueName(path.basename(abs)), isDir: st.isDirectory() });
     }
     if (resolvedList.length === 0) {
       throw new NotFoundError('Nenhum arquivo válido encontrado para compactação.');
@@ -676,8 +737,12 @@ export class FileManagerService {
         archive.file(item.abs, { name: item.name });
       }
     }
-    archive.on('error', () => undefined);
-    void archive.finalize().catch(() => undefined);
+    archive.on('error', () => {
+      if (!archive.destroyed) archive.destroy();
+    });
+    void archive.finalize().catch(() => {
+      if (!archive.destroyed) archive.destroy();
+    });
 
     return {
       fileName: `selecao-${resolvedList.length}-itens.zip`,

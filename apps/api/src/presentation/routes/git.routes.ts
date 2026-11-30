@@ -12,7 +12,7 @@ import {
   SelfUpdateTriggerResponseSchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
-import type { GitReposService } from '../../application/host/git-repos.service.js';
+import { sanitizeGitRemoteUrl, type GitReposService } from '../../application/host/git-repos.service.js';
 import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface GitRoutesDeps {
@@ -181,7 +181,7 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
         elevated: true,
         status: 'success',
         ip: request.ip,
-        metadata: { url: request.body.url },
+        metadata: { url: sanitizeGitRemoteUrl(request.body.url) },
       });
       return reply.status(201).send(res);
     },

@@ -256,6 +256,7 @@ export async function registerMonitoringRoutes(
   typed.post(
     '/api/monitoring/health-checks',
     {
+      preHandler: [requireSudoMiddleware],
       schema: {
         body: CreateHealthCheckBodySchema,
         response: { 201: HealthCheckTargetViewSchema },
@@ -268,6 +269,7 @@ export async function registerMonitoringRoutes(
         action: 'monitoring.healthcheck.create',
         resource: 'healthcheck',
         target: created.url,
+        elevated: true,
         status: 'success',
         ip: request.ip,
       });
@@ -278,6 +280,7 @@ export async function registerMonitoringRoutes(
   typed.delete(
     '/api/monitoring/health-checks/:id',
     {
+      preHandler: [requireSudoMiddleware],
       schema: {
         params: z.object({ id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'ID inválido') }),
       },
@@ -289,6 +292,7 @@ export async function registerMonitoringRoutes(
         action: 'monitoring.healthcheck.delete',
         resource: 'healthcheck',
         target: request.params.id,
+        elevated: true,
         status: 'success',
         ip: request.ip,
       });
@@ -296,8 +300,22 @@ export async function registerMonitoringRoutes(
     },
   );
 
-  typed.post('/api/monitoring/health-checks/run', async () => {
-    await deps.healthChecks.runAllChecks();
-    return deps.healthChecks.listWithStatus();
-  });
+  typed.post(
+    '/api/monitoring/health-checks/run',
+    {
+      preHandler: [requireSudoMiddleware],
+    },
+    async (request) => {
+      await deps.healthChecks.runAllChecks();
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.healthcheck.run',
+        resource: 'healthcheck',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return deps.healthChecks.listWithStatus();
+    },
+  );
 }

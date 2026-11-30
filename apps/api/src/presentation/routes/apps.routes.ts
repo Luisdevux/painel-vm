@@ -205,16 +205,29 @@ export async function registerAppsRoutes(
     },
   );
 
-  app.get('/api/apps/minecraft/backups/:fileName/download', async (request, reply) => {
-    const { fileName } = request.params as { fileName: string };
-    const dl = await deps.minecraft.prepareBackupDownload(fileName);
-    reply
-      .header('Content-Type', 'application/gzip')
-      .header('Content-Disposition', buildContentDisposition(dl.fileName))
-      .header('Content-Length', String(dl.sizeBytes))
-      .header('X-Content-Type-Options', 'nosniff');
-    return reply.send(dl.stream);
-  });
+  app.get(
+    '/api/apps/minecraft/backups/:fileName/download',
+    { preHandler: requireSudoMiddleware },
+    async (request, reply) => {
+      const { fileName } = request.params as { fileName: string };
+      const dl = await deps.minecraft.prepareBackupDownload(fileName);
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'minecraft.backup.download',
+        resource: 'minecraft-backup',
+        target: fileName,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      reply
+        .header('Content-Type', 'application/gzip')
+        .header('Content-Disposition', buildContentDisposition(dl.fileName))
+        .header('Content-Length', String(dl.sizeBytes))
+        .header('X-Content-Type-Options', 'nosniff');
+      return reply.send(dl.stream);
+    },
+  );
 
   app.post(
     '/api/apps/minecraft/backups/upload',

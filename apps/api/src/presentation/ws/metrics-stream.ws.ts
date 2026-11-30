@@ -24,20 +24,45 @@ export async function registerMetricsStreamWs(
     }
 
     let closed = false;
+    let alive = true;
     const unsubscribe = collector.subscribe((snapshot) => {
       if (closed) return;
       sendJson({ type: 'snapshot', data: snapshot });
     });
 
-    socket.on('close', () => {
+    const cleanup = () => {
+      if (closed) return;
       closed = true;
+      clearInterval(heartbeat);
       unsubscribe();
-    });
+    };
 
-    socket.on('error', () => {
-      closed = true;
-      unsubscribe();
+    // Heartbeat ping/pong para encerrar conexões TCP semi-abertas e liberar slots/liveTimer
+    const heartbeat = setInterval(() => {
+      if (closed) return;
+      if (!alive) {
+        cleanup();
+        try {
+          socket.terminate();
+        } catch {
+          socket.close(1001, 'Heartbeat timeout');
+        }
+        return;
+      }
+      alive = false;
+      try {
+        socket.ping();
+      } catch {
+        cleanup();
+      }
+    }, 25_000);
+    heartbeat.unref?.();
+
+    socket.on('pong', () => {
+      alive = true;
     });
+    socket.on('close', cleanup);
+    socket.on('error', cleanup);
 
     try {
       const latest = await collector.getLatest();

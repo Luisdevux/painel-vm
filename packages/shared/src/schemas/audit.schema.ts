@@ -17,13 +17,20 @@ export const AuditEntrySchema = z.object({
 
 export const AuditQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
-  resource: z.string().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).optional(),
+  resource: z.string().trim().max(80).optional(),
   status: AuditStatusSchema.optional(),
+  elevated: z.enum(['true', 'false']).optional(),
+  search: z.string().trim().max(120).optional(),
 });
 
 export const AuditListResponseSchema = z.object({
   source: z.enum(['mongodb', 'memory']),
   items: z.array(AuditEntrySchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1),
 });
 
 export type AuditStatus = z.infer<typeof AuditStatusSchema>;

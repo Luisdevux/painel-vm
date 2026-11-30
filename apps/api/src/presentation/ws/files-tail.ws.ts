@@ -1,16 +1,33 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import type { FastifyInstance } from 'fastify';
 import { PathPolicy } from '../../domain/policies/path-policy.js';
 
+const MAX_TAIL_STREAMS = 8;
+let activeTailStreams = 0;
+
+function readTailChunkSync(filePath: string, maxBytes = 256 * 1024): string {
+  const st = fs.statSync(filePath);
+  const start = Math.max(0, st.size - maxBytes);
+  const len = st.size - start;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(len);
+    if (len > 0) fs.readSync(fd, buf, 0, len, start);
+    return buf.toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
- * Tail ao vivo de arquivos de log via WebSocket (`tail -n 200 -f`, zero shell).
+ * Tail ao vivo de arquivos de log via WebSocket (`tail -n 200 -F`, zero shell).
  * Valida estritamente o caminho via PathPolicy (rootMode exige PIN Sudo ativo).
  */
 export async function registerFilesTailWs(
   app: FastifyInstance,
-  deps: { aplicacoesRoot: string },
+  deps: { aplicacoesRoot: string; repoRoot?: string },
 ): Promise<void> {
   app.get('/api/files/tail', { websocket: true }, (socket, request) => {
     const sendJson = (payload: Record<string, unknown>) => {
@@ -22,6 +39,12 @@ export async function registerFilesTailWs(
     const actor = request.actor;
     if (!actor) {
       socket.close(1008, 'Unauthorized');
+      return;
+    }
+
+    if (activeTailStreams >= MAX_TAIL_STREAMS) {
+      sendJson({ type: 'error', message: 'Limite de streams de tail simultâneos atingido.' });
+      socket.close(1008, 'TOO_MANY_STREAMS');
       return;
     }
 
@@ -47,8 +70,34 @@ export async function registerFilesTailWs(
         rootMode,
         sudoActive: actor.sudoActive,
       });
-      if (!fs.existsSync(resolvedPath) || fs.statSync(resolvedPath).isDirectory()) {
-        throw new Error('Arquivo alvo não existe ou é um diretório.');
+      // Impede tail em arquivos sensíveis do próprio painel sem PIN Sudo
+      if (deps.repoRoot && !actor.sudoActive && PathPolicy.isInsideDirectory(resolvedPath, deps.repoRoot)) {
+        sendJson({
+          type: 'error',
+          code: 'SUDO_REQUIRED',
+          message: 'Acesso aos arquivos do próprio painel exige desbloqueio via PIN.',
+        });
+        socket.close(1008, 'SUDO_REQUIRED');
+        return;
+      }
+      // Em rootMode, arquivos root-only (ex.: /var/log/auth.log) podem dar EACCES ao statSync como ubuntu;
+      // só rejeita imediatamente se for diretório visível ou inexistente no modo normal.
+      if (!rootMode) {
+        if (!fs.existsSync(resolvedPath) || fs.statSync(resolvedPath).isDirectory()) {
+          throw new Error('Arquivo alvo não existe ou é um diretório.');
+        }
+      } else {
+        try {
+          if (fs.statSync(resolvedPath).isDirectory()) {
+            throw new Error('Não é possível fazer tail de um diretório.');
+          }
+        } catch (stErr) {
+          const code = (stErr as NodeJS.ErrnoException).code;
+          if (code && code !== 'EACCES' && code !== 'EPERM') {
+            throw new Error('Arquivo alvo não existe ou está inacessível.');
+          }
+          if (!code) throw stErr;
+        }
       }
     } catch (err) {
       sendJson({
@@ -59,26 +108,42 @@ export async function registerFilesTailWs(
       return;
     }
 
+    const useSudo = rootMode && actor.sudoActive;
     let child: ChildProcess | null = null;
+    let closed = false;
+    activeTailStreams += 1;
     const decoder = new StringDecoder('utf8');
 
     const cleanup = () => {
-      if (child && !child.killed) {
+      if (closed) return;
+      closed = true;
+      activeTailStreams = Math.max(0, activeTailStreams - 1);
+      if (child) {
+        const pid = child.pid;
         try {
-          child.kill('SIGTERM');
+          child.stdout?.destroy();
+          child.stderr?.destroy();
         } catch {
           // noop
         }
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          if (useSudo && pid) {
+            execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+          }
+        }
+        child = null;
       }
-      child = null;
     };
 
     socket.on('close', cleanup);
+    socket.on('error', cleanup);
 
     if (process.platform !== 'linux') {
-      // Fallback para dev Windows: envia últimas linhas do arquivo
+      // Fallback para dev Windows: lê apenas últimos 256 KiB do arquivo
       try {
-        const content = fs.readFileSync(resolvedPath, 'utf8');
+        const content = readTailChunkSync(resolvedPath);
         const tailText = content.split(/\r?\n/).slice(-lines).join('\n');
         sendJson({ type: 'log', data: `${tailText}\n` });
       } catch (err) {
@@ -87,7 +152,6 @@ export async function registerFilesTailWs(
       return;
     }
 
-    const useSudo = rootMode && actor.sudoActive;
     const bin = useSudo ? 'sudo' : 'tail';
     const args = useSudo
       ? ['-n', '--', 'tail', '-n', String(lines), '-F', resolvedPath]

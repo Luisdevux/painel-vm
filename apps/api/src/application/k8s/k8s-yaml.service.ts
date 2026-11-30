@@ -93,6 +93,19 @@ function prepareSpecForClientNode(spec: ValidatedManifest): ValidatedManifest {
   return copy as unknown as ValidatedManifest;
 }
 
+function redactSecretFields(obj: Record<string, unknown>): void {
+  for (const field of ['data', 'stringData'] as const) {
+    const map = obj[field];
+    if (map && typeof map === 'object' && !Array.isArray(map)) {
+      const redacted: Record<string, string> = {};
+      for (const key of Object.keys(map as Record<string, unknown>)) {
+        redacted[key] = '***REDACTED***';
+      }
+      obj[field] = redacted;
+    }
+  }
+}
+
 export class K8sYamlService {
   constructor(private readonly provider: K8sClientProvider) {}
 
@@ -215,11 +228,19 @@ export class K8sYamlService {
           delete meta.generation;
           delete meta.creationTimestamp;
         }
+        if (spec.kind === 'Secret') {
+          redactSecretFields(clean);
+        }
         exists = true;
         currentYaml = dumpYaml(clean, { noRefs: true, lineWidth: 120 });
       } catch {
         exists = false;
         currentYaml = '';
+      }
+
+      const proposedObj = structuredClone(spec) as unknown as Record<string, unknown>;
+      if (spec.kind === 'Secret') {
+        redactSecretFields(proposedObj);
       }
 
       items.push({
@@ -229,7 +250,7 @@ export class K8sYamlService {
         name: spec.metadata.name,
         exists,
         currentYaml,
-        proposedYaml: dumpYaml(spec, { noRefs: true, lineWidth: 120 }),
+        proposedYaml: dumpYaml(proposedObj, { noRefs: true, lineWidth: 120 }),
       });
     }
 

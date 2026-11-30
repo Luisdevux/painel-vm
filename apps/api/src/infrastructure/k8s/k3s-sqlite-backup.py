@@ -12,7 +12,9 @@ def main():
     if not os.path.isfile(src_path):
         sys.stderr.write(f"Source database not found: {src_path}\n")
         sys.exit(1)
-    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+    # Garante permissão 0600 desde a criação do arquivo de backup (sem janela de leitura por terceiros)
+    os.umask(0o077)
+    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=30.0)
     dst = sqlite3.connect(dst_path)
     try:
         with dst:

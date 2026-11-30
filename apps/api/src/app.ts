@@ -94,6 +94,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const app = Fastify({
     logger: opts?.logger ?? env.NODE_ENV !== 'test',
     trustProxy: true,
+    bodyLimit: 6 * 1024 * 1024, // 6 MiB para suportar edição de arquivos de até 2 MiB + metadados JSON
   });
 
   app.setValidatorCompiler(validatorCompiler);
@@ -125,11 +126,19 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
         : false,
   });
 
-  // OWASP A02/A05: Impede cache de respostas sensíveis da API
+  // OWASP A02/A05: Impede cache de respostas sensíveis da API e garante shell/SW sempre atualizados
   app.addHook('onSend', async (request, reply) => {
-    if (request.url.startsWith('/api/')) {
+    const pathname = request.url.split('?')[0] ?? '';
+    if (pathname.startsWith('/api/')) {
       reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       reply.header('Pragma', 'no-cache');
+    } else if (
+      pathname === '/' ||
+      pathname === '/index.html' ||
+      pathname === '/sw.js' ||
+      pathname === '/manifest.webmanifest'
+    ) {
+      reply.header('Cache-Control', 'no-cache, must-revalidate');
     }
   });
 
@@ -200,7 +209,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const dockerClient = new DockerEngineClient(env.DOCKER_SOCKET_PATH);
   const dockerService = new DockerService(dockerClient);
   const dockerComposeService = new DockerComposeService(env.APLICACOES_ROOT, dockerService, runner);
-  const fileManager = new FileManagerService(env.APLICACOES_ROOT, runner);
+  const fileManager = new FileManagerService(env.APLICACOES_ROOT, runner, env.repoRoot);
   const minecraftService = new MinecraftService(
     env.APLICACOES_ROOT,
     mongo,
@@ -314,7 +323,10 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       audit,
       aplicacoesRoot: env.APLICACOES_ROOT,
     });
-    await registerFilesTailWs(protectedApp, { aplicacoesRoot: env.APLICACOES_ROOT });
+    await registerFilesTailWs(protectedApp, {
+      aplicacoesRoot: env.APLICACOES_ROOT,
+      repoRoot: env.repoRoot,
+    });
     await registerK8sExecWs(protectedApp, { provider: k8sProvider, audit });
     await registerK8sLogsWs(protectedApp, { provider: k8sProvider });
     await registerDockerExecWs(protectedApp, { client: dockerClient, audit });

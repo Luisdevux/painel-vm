@@ -184,7 +184,8 @@ export interface AlertsServiceDeps {
 export class AlertsService {
   private readonly runtimeState = new Map<string, RuleRuntimeState>();
   private readonly memoryEvents: AlertEvent[] = [];
-  private lastKnownSshSignature: string | null = null;
+  private readonly lastKnownSshSignatures = new Map<string, string>();
+  private initialSshSignature: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private evaluating = false;
   private readonly hostname = os.hostname();
@@ -223,7 +224,7 @@ export class AlertsService {
       const net = await this.deps.networkSecurity.getOverview();
       const firstSsh = net.recentLogins.find((l) => l.tty.startsWith('pts/'));
       if (firstSsh) {
-        this.lastKnownSshSignature = `${firstSsh.user}|${firstSsh.tty}|${firstSsh.host}|${firstSsh.startedAt}`;
+        this.initialSshSignature = `${firstSsh.user}|${firstSsh.tty}|${firstSsh.host}|${firstSsh.startedAt}`;
       }
     } catch {
       // noop
@@ -364,14 +365,13 @@ export class AlertsService {
   }
 
   async testChannel(id: string): Promise<AlertChannelTestResult> {
-    const channels = await this.loadChannels();
-    const idx = channels.findIndex((c) => c.id === id);
-    if (idx === -1) throw new NotFoundError('Canal de notificação não encontrado.');
-    const ch = channels[idx]!;
+    const initialChannels = await this.loadChannels();
+    const initialChannel = initialChannels.find((c) => c.id === id);
+    if (!initialChannel) throw new NotFoundError('Canal de notificação não encontrado.');
     const testedAt = new Date().toISOString();
 
     try {
-      await this.dispatchToChannel(ch, {
+      await this.dispatchToChannel(initialChannel, {
         ruleName: 'Teste de Conectividade',
         metric: 'cpu_percent',
         severity: 'info',
@@ -380,13 +380,35 @@ export class AlertsService {
         value: null,
         ts: testedAt,
       });
-      channels[idx] = { ...ch, lastTestedAt: testedAt, lastTestOk: true, lastError: null };
-      await this.saveChannels(channels);
+      // Recarrega lista imediatamente antes de salvar para evitar lost-update em edições concorrentes
+      const freshChannels = await this.loadChannels();
+      const freshIdx = freshChannels.findIndex((c) => c.id === id);
+      if (freshIdx !== -1) {
+        freshChannels[freshIdx] = {
+          ...freshChannels[freshIdx]!,
+          lastTestedAt: testedAt,
+          lastTestOk: true,
+          lastError: null,
+        };
+        await this.saveChannels(freshChannels);
+      }
       return { ok: true, message: 'Notificação de teste entregue com sucesso.', testedAt };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao enviar notificação de teste.';
-      channels[idx] = { ...ch, lastTestedAt: testedAt, lastTestOk: false, lastError: msg };
-      await this.saveChannels(channels);
+      let msg = err instanceof Error ? err.message : 'Falha ao enviar notificação de teste.';
+      if (initialChannel.telegramBotToken) {
+        msg = msg.split(initialChannel.telegramBotToken).join('***');
+      }
+      const freshChannels = await this.loadChannels();
+      const freshIdx = freshChannels.findIndex((c) => c.id === id);
+      if (freshIdx !== -1) {
+        freshChannels[freshIdx] = {
+          ...freshChannels[freshIdx]!,
+          lastTestedAt: testedAt,
+          lastTestOk: false,
+          lastError: msg,
+        };
+        await this.saveChannels(freshChannels);
+      }
       return { ok: false, message: msg, testedAt };
     }
   }
@@ -463,11 +485,13 @@ export class AlertsService {
         throw new ValidationError('URL do webhook é obrigatória para este canal.');
       }
       const parsed = assertSafeHealthCheckUrl(payload.webhookUrl);
-      if (
-        type === 'discord' &&
-        !parsed.hostname.endsWith('discord.com') &&
-        !parsed.hostname.endsWith('discordapp.com')
-      ) {
+      const host = parsed.hostname.toLowerCase();
+      const isDiscordHost =
+        host === 'discord.com' ||
+        host.endsWith('.discord.com') ||
+        host === 'discordapp.com' ||
+        host.endsWith('.discordapp.com');
+      if (type === 'discord' && !isDiscordHost) {
         throw new ValidationError('URL do Discord deve apontar para discord.com ou discordapp.com.');
       }
     } else if (type === 'telegram') {
@@ -675,15 +699,26 @@ export class AlertsService {
       }
       case 'ssh_login': {
         if (!ctx.network) return { breached: false, value: null, message: '' };
-        const firstSsh = ctx.network.recentLogins.find((l) => l.tty.startsWith('pts/'));
+        const firstSsh = ctx.network.recentLogins.find((l) => {
+          if (!l.tty.startsWith('pts/')) return false;
+          if (filter) {
+            return (
+              l.user.toLowerCase().includes(filter) ||
+              l.host.toLowerCase().includes(filter) ||
+              l.tty.toLowerCase().includes(filter)
+            );
+          }
+          return true;
+        });
         if (!firstSsh) return { breached: false, value: 0, message: '' };
         const sig = `${firstSsh.user}|${firstSsh.tty}|${firstSsh.host}|${firstSsh.startedAt}`;
-        if (this.lastKnownSshSignature === null) {
-          this.lastKnownSshSignature = sig;
+        const prevSig = this.lastKnownSshSignatures.get(rule.id) ?? this.initialSshSignature;
+        if (prevSig === null) {
+          this.lastKnownSshSignatures.set(rule.id, sig);
           return { breached: false, value: 0, message: '' };
         }
-        if (sig !== this.lastKnownSshSignature) {
-          this.lastKnownSshSignature = sig;
+        if (sig !== prevSig) {
+          this.lastKnownSshSignatures.set(rule.id, sig);
           return {
             breached: true,
             value: 1,
@@ -717,9 +752,10 @@ export class AlertsService {
       }
       const elapsedSec = (nowMs - state.breachSinceMs) / 1000;
       const cooldownMs = rule.cooldownMinutes * 60 * 1000;
+      const cooldownElapsed = state.lastNotifiedMs === 0 || nowMs - state.lastNotifiedMs >= cooldownMs;
       const shouldFire =
         elapsedSec >= rule.durationSeconds &&
-        (!state.active || nowMs - state.lastNotifiedMs >= cooldownMs);
+        (rule.metric === 'ssh_login' ? cooldownElapsed : !state.active || cooldownElapsed);
 
       if (shouldFire) {
         state.active = rule.metric !== 'ssh_login';
@@ -844,6 +880,7 @@ export class AlertsService {
               : 'ℹ️';
       const res = await fetch(ch.webhookUrl, {
         method: 'POST',
+        redirect: 'manual',
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
@@ -866,6 +903,9 @@ export class AlertsService {
         }),
       });
       await res.body?.cancel().catch(() => undefined);
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Discord retornou redirecionamento HTTP ${res.status} (bloqueado por segurança).`);
+      }
       if (!res.ok) throw new Error(`Discord retornou HTTP ${res.status}`);
       return;
     }
@@ -890,6 +930,7 @@ export class AlertsService {
 
       const res = await fetch(`https://api.telegram.org/bot${ch.telegramBotToken}/sendMessage`, {
         method: 'POST',
+        redirect: 'manual',
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
@@ -900,8 +941,12 @@ export class AlertsService {
         }),
       });
       const raw = await res.text().catch(() => '');
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Telegram retornou redirecionamento HTTP ${res.status} (bloqueado).`);
+      }
       if (!res.ok) {
-        throw new Error(`Telegram retornou HTTP ${res.status}: ${raw.slice(0, 120)}`);
+        const sanitized = raw.split(ch.telegramBotToken).join('***').slice(0, 120);
+        throw new Error(`Telegram retornou HTTP ${res.status}: ${sanitized}`);
       }
       return;
     }
@@ -918,6 +963,7 @@ export class AlertsService {
     }
     const res = await fetch(ch.webhookUrl, {
       method: 'POST',
+      redirect: 'manual',
       headers,
       signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({
@@ -927,6 +973,9 @@ export class AlertsService {
       }),
     });
     await res.body?.cancel().catch(() => undefined);
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`Webhook retornou redirecionamento HTTP ${res.status} (bloqueado por segurança).`);
+    }
     if (!res.ok) throw new Error(`Webhook retornou HTTP ${res.status}`);
   }
 

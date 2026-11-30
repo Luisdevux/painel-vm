@@ -39,9 +39,21 @@ export async function registerAlertsRoutes(
   typed.post(
     '/api/monitoring/alerts/evaluate',
     {
+      preHandler: [requireSudoMiddleware],
       schema: { response: { 200: AlertsOverviewResponseSchema } },
     },
-    async () => deps.alerts.evaluateNow(),
+    async (request) => {
+      const res = await deps.alerts.evaluateNow();
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.alerts.evaluate',
+        resource: 'alerts',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return res;
+    },
   );
 
   typed.post(

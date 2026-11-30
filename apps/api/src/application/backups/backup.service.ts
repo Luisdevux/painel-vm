@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import type {
   BackupPolicy,
@@ -13,9 +14,10 @@ import type {
   RemoteBackupObject,
   UpsertBackupPolicyBody,
 } from '@vmcontrol/shared';
-import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import { assertSafeVerboseArchiveListing } from '../../domain/policies/file-archive-policy.js';
 import { PathPolicy } from '../../domain/policies/path-policy.js';
+import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
 import { BackupRunModel } from '../../infrastructure/database/models/backup-run.model.js';
 import type { MongoManager } from '../../infrastructure/database/mongo.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
@@ -23,11 +25,13 @@ import { maskSecretValue } from '../../infrastructure/security/crypto-vault.js';
 import type { EncryptedSettingsService } from '../../infrastructure/security/encrypted-settings.service.js';
 import {
   S3SigV4Client,
-  decryptBackupBuffer,
-  encryptBackupBuffer,
+  decryptBackupBufferAsync,
+  encryptBackupBufferAsync,
   isEncryptedBackupBuffer,
 } from '../../infrastructure/storage/s3-sigv4.client.js';
 import type { K8sClusterService } from '../k8s/k8s-cluster.service.js';
+
+const gzipAsync = promisify(zlib.gzip);
 
 interface StoredS3Config {
   enabled: boolean;
@@ -169,8 +173,31 @@ export class BackupService {
     };
   }
 
+  async hasEncryptionPassphrase(): Promise<boolean> {
+    const cfg = await this.getStoredS3();
+    return Boolean(cfg?.encryptionPassphrase);
+  }
+
+  private assertObjectKeyInScope(objectKey: string, cfg: StoredS3Config): void {
+    const normalized = objectKey.replace(/^\/+/, '');
+    if (!normalized || normalized.includes('..') || normalized.includes('\0')) {
+      throw new ForbiddenError('Chave de objeto S3 inválida.');
+    }
+    const cleanPrefix = cfg.prefix.replace(/^\/+|\/+$/g, '');
+    if (cleanPrefix && !normalized.startsWith(`${cleanPrefix}/`)) {
+      throw new ForbiddenError(
+        `Acesso negado: o objeto S3 precisa estar dentro do prefixo configurado ("${cleanPrefix}/").`,
+      );
+    }
+  }
+
   async saveS3Config(input: BackupS3ConfigInput): Promise<BackupS3ConfigPublic> {
+    assertSafeHealthCheckUrl(input.endpoint);
     const current = await this.getStoredS3();
+    const accessKeyId = input.accessKeyId?.trim() || current?.accessKeyId || '';
+    if (accessKeyId.length < 3) {
+      throw new ValidationError('Access Key ID é obrigatório na configuração inicial (mín. 3 caracteres).');
+    }
     const secretAccessKey = input.secretAccessKey?.trim() || current?.secretAccessKey || '';
     if (!secretAccessKey) {
       throw new ValidationError('Secret Access Key é obrigatória na configuração inicial.');
@@ -191,7 +218,7 @@ export class BackupService {
       region: input.region || 'auto',
       bucket: input.bucket,
       prefix: input.prefix.replace(/^\/+|\/+$/g, '') || 'vmcontrol-backups',
-      accessKeyId: input.accessKeyId,
+      accessKeyId,
       secretAccessKey,
       forcePathStyle: input.forcePathStyle,
       encryptionPassphrase,
@@ -296,7 +323,7 @@ export class BackupService {
           'Criptografia solicitada, mas nenhuma senha de criptografia foi configurada na aba S3.',
         );
       }
-      payload = encryptBackupBuffer(payload, cfg.encryptionPassphrase);
+      payload = await encryptBackupBufferAsync(payload, cfg.encryptionPassphrase);
       encrypted = true;
       if (!finalName.endsWith('.enc')) finalName += '.enc';
     }
@@ -329,34 +356,36 @@ export class BackupService {
     if (this.runningPolicies.has(policyId)) {
       throw new ValidationError('Esta política de backup já está em execução.');
     }
-    const policies = await this.getPolicies();
-    const policy = policies.find((p) => p.id === policyId);
-    if (!policy) {
-      throw new NotFoundError(`Política de backup "${policyId}" não encontrada.`);
-    }
-
-    const { client, cfg } = await this.requireS3Client();
+    // Marca em execução antes de qualquer await para impedir race condition de cliques paralelos
     this.runningPolicies.add(policyId);
-    const runId = `run-${crypto.randomBytes(5).toString('hex')}`;
-    const startedAt = new Date().toISOString();
-
-    const run: BackupRun = {
-      id: runId,
-      policyId: policy.id,
-      policyName: policy.name,
-      sourceType: policy.sourceType,
-      status: 'running',
-      startedAt,
-      finishedAt: null,
-      sizeBytes: 0,
-      objectKey: null,
-      encrypted: policy.encrypt,
-      message: 'Empacotando artefato...',
-    };
-    await this.recordRun(run);
-
     const tmpFiles: string[] = [];
+    let run: BackupRun | null = null;
     try {
+      const policies = await this.getPolicies();
+      const policy = policies.find((p) => p.id === policyId);
+      if (!policy) {
+        throw new NotFoundError(`Política de backup "${policyId}" não encontrada.`);
+      }
+
+      const { client, cfg } = await this.requireS3Client();
+      const runId = `run-${crypto.randomBytes(5).toString('hex')}`;
+      const startedAt = new Date().toISOString();
+
+      run = {
+        id: runId,
+        policyId: policy.id,
+        policyName: policy.name,
+        sourceType: policy.sourceType,
+        status: 'running',
+        startedAt,
+        finishedAt: null,
+        sizeBytes: 0,
+        objectKey: null,
+        encrypted: policy.encrypt,
+        message: 'Empacotando artefato...',
+      };
+      await this.recordRun(run);
+
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       let rawBuffer: Buffer;
       let ext: string;
@@ -365,7 +394,7 @@ export class BackupService {
         const dbFile = await this.k8sCluster.createK3sDbBackupFile(this.repoRoot);
         tmpFiles.push(dbFile.filePath);
         const dbBytes = await fsp.readFile(dbFile.filePath);
-        rawBuffer = zlib.gzipSync(dbBytes, { level: 6 });
+        rawBuffer = (await gzipAsync(dbBytes, { level: 6 })) as Buffer;
         ext = 'db.gz';
       } else {
         const targetDir =
@@ -399,9 +428,9 @@ export class BackupService {
         encrypt: policy.encrypt,
       });
 
-      // Aplica política de retenção no bucket para este prefixo
+      // Aplica política de retenção no bucket para este prefixo (com paginação S3 até 1000 objetos)
       const retentionPrefix = [cfg.prefix, safePolicySlug].filter(Boolean).join('/') + '/';
-      const existing = await client.listObjects(retentionPrefix, 200);
+      const existing = await client.listObjects(retentionPrefix, 1000);
       if (existing.length > policy.retentionCount) {
         const toDelete = existing.slice(policy.retentionCount);
         for (const obj of toDelete) {
@@ -423,16 +452,18 @@ export class BackupService {
       await this.updatePolicyStatus(policy.id, 'success', finishedAt, null);
       return successRun;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha desconhecida no backup.';
-      const finishedAt = new Date().toISOString();
-      const failedRun: BackupRun = {
-        ...run,
-        status: 'error',
-        finishedAt,
-        message: msg,
-      };
-      await this.recordRun(failedRun);
-      await this.updatePolicyStatus(policy.id, 'error', finishedAt, msg);
+      if (run) {
+        const msg = err instanceof Error ? err.message : 'Falha desconhecida no backup.';
+        const finishedAt = new Date().toISOString();
+        const failedRun: BackupRun = {
+          ...run,
+          status: 'error',
+          finishedAt,
+          message: msg,
+        };
+        await this.recordRun(failedRun);
+        await this.updatePolicyStatus(run.policyId, 'error', finishedAt, msg);
+      }
       throw err;
     } finally {
       this.runningPolicies.delete(policyId);
@@ -444,6 +475,7 @@ export class BackupService {
 
   async downloadRemoteObject(objectKey: string): Promise<{ buffer: Buffer; fileName: string }> {
     const { client, cfg } = await this.requireS3Client();
+    this.assertObjectKeyInScope(objectKey, cfg);
     const raw = await client.getObject(objectKey);
     let fileName = path.basename(objectKey) || 'backup.bin';
     if (isEncryptedBackupBuffer(raw)) {
@@ -452,7 +484,7 @@ export class BackupService {
           'Este backup está criptografado (AES-256-GCM). Informe a senha na Configuração S3 para baixar/restaurar.',
         );
       }
-      const decrypted = decryptBackupBuffer(raw, cfg.encryptionPassphrase);
+      const decrypted = await decryptBackupBufferAsync(raw, cfg.encryptionPassphrase);
       fileName = fileName.replace(/\.enc$/, '');
       return { buffer: decrypted, fileName };
     }
@@ -460,7 +492,8 @@ export class BackupService {
   }
 
   async deleteRemoteObject(objectKey: string): Promise<void> {
-    const { client } = await this.requireS3Client();
+    const { client, cfg } = await this.requireS3Client();
+    this.assertObjectKeyInScope(objectKey, cfg);
     await client.deleteObject(objectKey);
   }
 
@@ -573,23 +606,21 @@ export class BackupService {
     if (this.mongo.isConnected()) {
       try {
         const docs = await BackupRunModel.find().sort({ startedAt: -1 }).limit(limit).lean();
-        if (docs.length > 0) {
-          return docs.map((d) => ({
-            id: d.runId,
-            policyId: d.policyId,
-            policyName: d.policyName,
-            sourceType: d.sourceType,
-            status: d.status,
-            startedAt: new Date(d.startedAt).toISOString(),
-            finishedAt: d.finishedAt ? new Date(d.finishedAt).toISOString() : null,
-            sizeBytes: d.sizeBytes,
-            objectKey: d.objectKey,
-            encrypted: d.encrypted,
-            message: d.message,
-          }));
-        }
+        return docs.map((d) => ({
+          id: d.runId,
+          policyId: d.policyId,
+          policyName: d.policyName,
+          sourceType: d.sourceType,
+          status: d.status,
+          startedAt: new Date(d.startedAt).toISOString(),
+          finishedAt: d.finishedAt ? new Date(d.finishedAt).toISOString() : null,
+          sizeBytes: d.sizeBytes,
+          objectKey: d.objectKey,
+          encrypted: d.encrypted,
+          message: d.message,
+        }));
       } catch {
-        // Fallback memória
+        // Fallback memória em caso de falha na consulta Mongo
       }
     }
     return this.memoryRuns.slice(0, limit);

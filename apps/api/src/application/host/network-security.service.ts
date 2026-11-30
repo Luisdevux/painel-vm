@@ -258,10 +258,11 @@ export class NetworkSecurityService {
     const bannedInUfw = new Set(
       ufw.rules
         .filter((r) => r.action === 'DENY' || r.action === 'REJECT')
-        .map((r) => r.from.trim()),
+        .map((r) => (r.from.split('#')[0] ?? '').trim())
+        .filter(Boolean),
     );
 
-    // Lê últimas 1200 linhas do /var/log/auth.log ou journalctl ssh
+    // Lê últimas 1200 linhas do /var/log/auth.log ou faz fallback via journalctl ssh
     let logText = '';
     try {
       const { stdout } = await this.runner.run('tail', ['-n', '1200', '/var/log/auth.log'], {
@@ -271,7 +272,9 @@ export class NetworkSecurityService {
       });
       logText = stdout;
     } catch {
-      // fallback via journalctl
+      logText = '';
+    }
+    if (!logText.trim()) {
       const { stdout } = await this.runner
         .run('journalctl', ['-u', 'ssh', '-u', 'sshd', '-n', '800', '--no-pager'], {
           useSudo: true,
@@ -355,7 +358,7 @@ export class NetworkSecurityService {
 
   async unbanFail2banIp(jail: string, ip: string): Promise<void> {
     const safeIp = assertSafeIpOrCidr(ip);
-    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(jail)) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(jail)) {
       throw new ValidationError('Nome de jail Fail2Ban inválido.');
     }
     if (process.platform !== 'linux') return;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ValidationError } from '../../domain/errors/app-error.js';
 import {
   S3SigV4Client,
   decryptBackupBuffer,
@@ -72,6 +73,24 @@ describe('S3SigV4Client & Backup AES-256-GCM', () => {
     const restored = decryptBackupBuffer(enc, 'minha-senha-super-segura');
     expect(restored.equals(plain)).toBe(true);
 
-    expect(() => decryptBackupBuffer(enc, 'senha-errada')).toThrow();
+    expect(() => decryptBackupBuffer(enc, 'senha-errada')).toThrow(ValidationError);
+  });
+
+  it('bloqueia endpoints SSRF (loopback/metadata) e decodifica entidades XML sem double-unescape', () => {
+    expect(
+      () =>
+        new S3SigV4Client({
+          endpoint: 'http://127.0.0.1:9000',
+          region: 'auto',
+          bucket: 'test',
+          accessKeyId: 'AKIA123',
+          secretAccessKey: 'SECRET123',
+          forcePathStyle: true,
+        }),
+    ).toThrow(ValidationError);
+
+    const xml = `<ListBucketResult><Contents><Key>a&amp;lt;b&#39;c</Key><Size>10</Size></Contents></ListBucketResult>`;
+    const items = parseS3ListObjectsXml(xml);
+    expect(items[0]?.key).toBe("a&lt;b'c");
   });
 });

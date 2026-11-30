@@ -51,6 +51,8 @@ export class MetricsCollector {
   async start(): Promise<void> {
     await this.collectOnce().catch(() => undefined);
     this.collectTimer = setInterval(() => {
+      // Quando há clientes no WebSocket ao vivo, liveTimer já coleta em alta frequência
+      if (this.liveTimer) return;
       void this.collectOnce().catch(() => undefined);
     }, this.collectIntervalMs);
     this.collectTimer.unref();

@@ -1,8 +1,11 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import type { FastifyInstance } from 'fastify';
 import { parseJournalJsonLines } from '../../application/host/systemd.service.js';
 import { assertSafeSystemdUnit } from '../../domain/policies/host-validators.js';
+
+const MAX_JOURNAL_STREAMS = 6;
+let activeJournalStreams = 0;
 
 export async function registerHostJournalWs(app: FastifyInstance): Promise<void> {
   app.get('/api/host/journal/stream', { websocket: true }, (socket, request) => {
@@ -14,6 +17,16 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
         // noop
       }
     };
+
+    if (!request.actor) {
+      socket.close(1008, 'Unauthorized');
+      return;
+    }
+    if (activeJournalStreams >= MAX_JOURNAL_STREAMS) {
+      sendJson({ type: 'error', message: 'Limite de streams journalctl simultâneos atingido.' });
+      socket.close(1008, 'TOO_MANY_STREAMS');
+      return;
+    }
 
     const q = request.query as { unit?: string; priority?: string; lines?: string };
     let safeUnit: string | null = null;
@@ -49,16 +62,29 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
 
     let closed = false;
     let child: ChildProcess | null = null;
+    activeJournalStreams += 1;
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
-      if (child && !child.killed) {
+      activeJournalStreams = Math.max(0, activeJournalStreams - 1);
+      if (child) {
+        const pid = child.pid;
         try {
-          child.kill('SIGTERM');
+          child.stdout?.destroy();
+          child.stderr?.destroy();
         } catch {
           // noop
         }
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // Processo sudo pertence a UID 0 (EPERM ao enviar sinal direto): encerra via sudo kill
+          if (pid) {
+            execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+          }
+        }
+        child = null;
       }
     };
 

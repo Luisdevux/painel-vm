@@ -32,7 +32,7 @@ export async function registerDatabasesRoutes(
         response: { 200: DatabaseInspectSchema },
       },
     },
-    async (request) => deps.databases.inspectInstance(decodeURIComponent(request.params.id)),
+    async (request) => deps.databases.inspectInstance(request.params.id),
   );
 
   app.get(
@@ -41,13 +41,12 @@ export async function registerDatabasesRoutes(
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const q = request.query as { db?: string };
-      const decodedId = decodeURIComponent(id);
-      const dump = await deps.databases.createDump(decodedId, q.db);
+      const dump = await deps.databases.createDump(id, q.db);
       await deps.audit.record({
         actorEmail: request.actor!.email,
         action: 'databases.dump.download',
         resource: 'database',
-        target: decodedId,
+        target: id,
         elevated: true,
         status: 'success',
         ip: request.ip,
@@ -69,13 +68,16 @@ export async function registerDatabasesRoutes(
       },
     },
     async (request) => {
-      const decodedId = decodeURIComponent(request.params.id);
-      const res = await deps.databases.backupToS3(decodedId, request.body.databaseName);
+      const res = await deps.databases.backupToS3(
+        request.params.id,
+        request.body.databaseName,
+        request.body.encrypt,
+      );
       await deps.audit.record({
         actorEmail: request.actor!.email,
         action: 'databases.dump.s3',
         resource: 'database',
-        target: decodedId,
+        target: request.params.id,
         elevated: true,
         status: 'success',
         ip: request.ip,
@@ -91,7 +93,6 @@ export async function registerDatabasesRoutes(
     async (request) => {
       const { id } = request.params as { id: string };
       const q = request.query as { db?: string };
-      const decodedId = decodeURIComponent(id);
       const file = await request.file();
       if (!file) {
         throw new ValidationError('Envie o arquivo de dump no campo multipart.');
@@ -103,16 +104,17 @@ export async function registerDatabasesRoutes(
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         total += buf.byteLength;
         if (total > maxSize) {
+          file.file.resume();
           throw new ValidationError('Arquivo de dump excede o limite de 150 MiB.');
         }
         chunks.push(buf);
       }
-      const res = await deps.databases.restoreDump(decodedId, Buffer.concat(chunks), q.db);
+      const res = await deps.databases.restoreDump(id, Buffer.concat(chunks), q.db);
       await deps.audit.record({
         actorEmail: request.actor!.email,
         action: 'databases.restore',
         resource: 'database',
-        target: decodedId,
+        target: id,
         elevated: true,
         status: 'success',
         ip: request.ip,

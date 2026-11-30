@@ -33,6 +33,7 @@ export const DatabaseInspectSchema = z.object({
 
 export const DatabaseBackupToS3BodySchema = z.object({
   databaseName: z.string().trim().max(128).optional(),
+  encrypt: z.boolean().optional(),
 });
 
 export type DatabaseEngine = z.infer<typeof DatabaseEngineSchema>;

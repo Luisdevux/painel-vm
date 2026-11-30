@@ -50,9 +50,17 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     },
   );
 
+  const pinRateLimit = {
+    rateLimit: {
+      max: deps.env.NODE_ENV === 'test' ? 100 : 15,
+      timeWindow: '1 minute',
+    },
+  };
+
   typed.post(
     '/api/auth/pin/setup',
     {
+      config: pinRateLimit,
       schema: { body: SetupPinBodySchema },
     },
     async (request) => {
@@ -72,6 +80,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   typed.post(
     '/api/auth/pin/change',
     {
+      config: pinRateLimit,
       schema: { body: ChangePinBodySchema },
     },
     async (request, reply) => {
@@ -105,6 +114,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   typed.post(
     '/api/auth/sudo/unlock',
     {
+      config: pinRateLimit,
       schema: {
         body: UnlockSudoBodySchema,
         response: { 200: SudoStatusSchema },

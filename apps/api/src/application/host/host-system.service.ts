@@ -90,15 +90,19 @@ export class HostSystemService {
       }
 
       try {
-        const { stdout } = await this.runner.run('sysctl', ['-n', ...SYSCTL_HIGHLIGHT_KEYS], {
+        const { stdout } = await this.runner.run('sysctl', [...SYSCTL_HIGHLIGHT_KEYS], {
           timeoutMs: 4000,
           allowNonZeroExit: true,
         });
-        const vals = stdout.trim().split('\n');
-        SYSCTL_HIGHLIGHT_KEYS.forEach((key, idx) => {
-          const val = vals[idx]?.trim();
-          if (val !== undefined) sysctlHighlights.push({ key, value: val });
-        });
+        for (const line of stdout.split('\n')) {
+          const eqIdx = line.indexOf('=');
+          if (eqIdx === -1) continue;
+          const key = line.slice(0, eqIdx).trim();
+          const value = line.slice(eqIdx + 1).trim();
+          if (key && value !== undefined) {
+            sysctlHighlights.push({ key, value });
+          }
+        }
       } catch {
         // noop
       }
@@ -146,16 +150,24 @@ export class HostSystemService {
   }
 
   async setHostname(hostname: string): Promise<void> {
+    const clean = hostname.trim();
+    if (!clean || clean.startsWith('-')) {
+      throw new ValidationError('Hostname inválido.');
+    }
     if (process.platform !== 'linux') return;
-    await this.runner.run('hostnamectl', ['set-hostname', hostname.trim()], {
+    await this.runner.run('hostnamectl', ['set-hostname', '--', clean], {
       useSudo: true,
       timeoutMs: 8000,
     });
   }
 
   async setTimezone(timezone: string): Promise<void> {
+    const clean = timezone.trim();
+    if (!clean || clean.startsWith('-') || !/^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*$/.test(clean)) {
+      throw new ValidationError('Fuso horário inválido.');
+    }
     if (process.platform !== 'linux') return;
-    await this.runner.run('timedatectl', ['set-timezone', timezone.trim()], {
+    await this.runner.run('timedatectl', ['set-timezone', '--', clean], {
       useSudo: true,
       timeoutMs: 8000,
     });
@@ -188,6 +200,22 @@ export class HostSystemService {
       return `[dev] Swapfile simulado para ${sizeGb}G.`;
     }
     const swapPath = '/swapfile';
+    if (sizeGb > 0) {
+      // Valida espaço em disco disponível (somando o tamanho atual do /swapfile se existir) antes de remover o swap atual
+      try {
+        const fsStats = fs.statfsSync('/');
+        const freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+        const existingSwapBytes = fs.existsSync(swapPath) ? fs.statSync(swapPath).size : 0;
+        const requiredBytes = sizeGb * 1024 * 1024 * 1024 + 512 * 1024 * 1024; // +512 MiB margem de segurança
+        if (freeBytes + existingSwapBytes < requiredBytes) {
+          throw new ValidationError(
+            `Espaço em disco insuficiente em / para criar swap de ${sizeGb} GB (mantenha pelo menos 512 MiB livres).`,
+          );
+        }
+      } catch (err) {
+        if (err instanceof ValidationError) throw err;
+      }
+    }
     await this.runner.run('swapoff', [swapPath], {
       useSudo: true,
       timeoutMs: 60_000,

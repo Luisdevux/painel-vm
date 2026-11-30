@@ -34,11 +34,12 @@ export async function registerHostTerminalWs(
       }
     };
 
-    if ((asRoot || rootMode) && !actor.sudoActive) {
+    // OWASP A01: qualquer shell interativo no host (mesmo como ubuntu) acessa .env, kubeconfig e sudoers — exige PIN Sudo
+    if (!actor.sudoActive) {
       sendJson({
         type: 'error',
         code: 'SUDO_REQUIRED',
-        message: 'Terminal root ou pasta de sistema exige desbloqueio via PIN (modo elevado).',
+        message: 'Acesso ao terminal interativo do host exige desbloqueio via PIN (modo elevado).',
       });
       socket.close(1008, 'SUDO_REQUIRED');
       return;

@@ -61,19 +61,40 @@ export class AuditService {
   }
 
   async list(query: AuditQuery): Promise<AuditListResponse> {
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(200, Math.max(1, query.pageSize ?? query.limit ?? 50));
+    const skip = (page - 1) * pageSize;
+    const search = query.search?.trim();
+
     if (this.mongo.isConnected()) {
       try {
         const filter: Record<string, unknown> = {};
         if (query.resource) filter.resource = query.resource;
         if (query.status) filter.status = query.status;
+        if (query.elevated === 'true') filter.elevated = true;
+        else if (query.elevated === 'false') filter.elevated = false;
+        if (search) {
+          const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const rx = new RegExp(escaped, 'i');
+          filter.$or = [
+            { action: rx },
+            { resource: rx },
+            { target: rx },
+            { actorEmail: rx },
+            { ip: rx },
+          ];
+        }
 
-        const docs = await AuditLogModel.find(filter)
-          .sort({ ts: -1 })
-          .limit(query.limit)
-          .lean();
+        const [total, docs] = await Promise.all([
+          AuditLogModel.countDocuments(filter),
+          AuditLogModel.find(filter).sort({ ts: -1 }).skip(skip).limit(pageSize).lean(),
+        ]);
 
         return {
           source: 'mongodb',
+          total,
+          page,
+          pageSize,
           items: docs.map((d) => ({
             id: String(d._id),
             ts: d.ts.toISOString(),
@@ -92,15 +113,25 @@ export class AuditService {
       }
     }
 
+    const searchLower = search?.toLowerCase();
     const filtered = this.memoryRing.filter((item) => {
       if (query.resource && item.resource !== query.resource) return false;
       if (query.status && item.status !== query.status) return false;
+      if (query.elevated === 'true' && !item.elevated) return false;
+      if (query.elevated === 'false' && item.elevated) return false;
+      if (searchLower) {
+        const hay = `${item.action} ${item.resource} ${item.target ?? ''} ${item.actorEmail} ${item.ip}`.toLowerCase();
+        if (!hay.includes(searchLower)) return false;
+      }
       return true;
     });
 
     return {
       source: 'memory',
-      items: filtered.slice(0, query.limit),
+      total: filtered.length,
+      page,
+      pageSize,
+      items: filtered.slice(skip, skip + pageSize),
     };
   }
 }

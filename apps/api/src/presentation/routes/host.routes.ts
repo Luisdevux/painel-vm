@@ -144,6 +144,7 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
   typed.get(
     '/api/host/services/:unit/file',
     {
+      preHandler: [requireSudoMiddleware],
       schema: {
         params: z.object({ unit: z.string().min(1).max(128) }),
         response: { 200: SystemdUnitFileResponseSchema },

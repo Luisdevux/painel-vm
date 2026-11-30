@@ -28,6 +28,7 @@ const DEFAULT_TARGETS: ReadonlyArray<Omit<TargetRecord, 'id'>> = [
 ];
 
 const MAX_MEMORY_SAMPLES_PER_TARGET = 48;
+const LIST_CACHE_TTL_MS = 20_000;
 
 const HC_RANGE_MS: Record<HealthCheckHistoryRange, number> = {
   '24h': 24 * 60 * 60 * 1000,
@@ -52,8 +53,13 @@ export class HealthCheckService {
     id: crypto.randomUUID(),
   }));
   private readonly memorySamples = new Map<string, HealthCheckSample[]>();
+  private cachedList: { tsMs: number; value: HealthCheckListResponse } | null = null;
   private timer: NodeJS.Timeout | null = null;
   private seededChecked = false;
+
+  private invalidateListCache(): void {
+    this.cachedList = null;
+  }
 
   constructor(
     private readonly mongo: MongoManager,
@@ -136,6 +142,7 @@ export class HealthCheckService {
       });
       const sample = await this.probeUrl(normalizedUrl);
       await this.persistSample(normalizedUrl, sample);
+      this.invalidateListCache();
       return {
         id: String(created._id),
         name: created.name,
@@ -143,6 +150,7 @@ export class HealthCheckService {
         enabled: created.enabled,
         latest: sample,
         uptime24hPercent: sample.ok ? 100 : 0,
+        avgLatencyMs: sample.latencyMs,
         history: [sample],
       };
     } catch (err) {
@@ -162,6 +170,7 @@ export class HealthCheckService {
       throw new NotFoundError('Alvo de health-check não encontrado.');
     }
     this.memorySamples.delete(deleted.url);
+    this.invalidateListCache();
   }
 
   async runAllChecks(): Promise<void> {
@@ -174,70 +183,139 @@ export class HealthCheckService {
           await this.persistSample(target.url, sample);
         }),
     );
+    this.invalidateListCache();
   }
 
-  async listWithStatus(): Promise<HealthCheckListResponse> {
+  async listWithStatus(forceRefresh = false): Promise<HealthCheckListResponse> {
+    const now = Date.now();
+    if (!forceRefresh && this.cachedList && now - this.cachedList.tsMs < LIST_CACHE_TTL_MS) {
+      return this.cachedList.value;
+    }
+
     const { source, targets } = await this.getTargets();
-    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const since24h = new Date(now - 24 * 60 * 60 * 1000);
 
-    const views = await Promise.all(
-      targets.map(async (target): Promise<HealthCheckTargetView> => {
-        let history: HealthCheckSample[] = [];
+    // Agregação única no MongoDB para todos os alvos (elimina N+1 de 1.440 docs por alvo a cada 30s)
+    const mongoStatsByUrl = new Map<
+      string,
+      { total: number; okCount: number; avgLatencyMs: number; recent: HealthCheckSample[] }
+    >();
 
-        if (this.mongo.isConnected()) {
-          try {
-            const docs = await ServiceHealthModel.find({
-              'meta.target': target.url,
+    if (this.mongo.isConnected() && targets.length > 0) {
+      try {
+        const urls = targets.map((t) => t.url);
+        const agg = await ServiceHealthModel.aggregate<{
+          _id: string;
+          total: number;
+          okCount: number;
+          avgLatencyMs: number;
+          recent: Array<{
+            ts: Date;
+            ok: boolean;
+            statusCode: number | null;
+            latencyMs: number;
+            error?: string;
+          }>;
+        }>([
+          {
+            $match: {
               'meta.kind': 'http',
+              'meta.target': { $in: urls },
               ts: { $gte: since24h },
-            })
-              .sort({ ts: -1 })
-              .limit(1440)
-              .lean();
+            },
+          },
+          { $sort: { ts: -1 } },
+          {
+            $group: {
+              _id: '$meta.target',
+              total: { $sum: 1 },
+              okCount: { $sum: { $cond: ['$ok', 1, 0] } },
+              avgLatencyMs: { $avg: '$latencyMs' },
+              recent: {
+                $push: {
+                  ts: '$ts',
+                  ok: '$ok',
+                  statusCode: '$statusCode',
+                  latencyMs: '$latencyMs',
+                  error: '$error',
+                },
+              },
+            },
+          },
+          {
+            $project: {
+              total: 1,
+              okCount: 1,
+              avgLatencyMs: 1,
+              recent: { $slice: ['$recent', 30] },
+            },
+          },
+        ]);
 
-            if (docs.length > 0) {
-              history = docs
-                .reverse()
-                .map((d) => ({
-                  ts: d.ts.toISOString(),
-                  ok: d.ok,
-                  statusCode: d.statusCode,
-                  latencyMs: d.latencyMs,
-                  error: d.error ?? null,
-                }));
-            }
-          } catch {
-            // Fallback para memória
-          }
+        for (const row of agg) {
+          mongoStatsByUrl.set(row._id, {
+            total: row.total,
+            okCount: row.okCount,
+            avgLatencyMs: Math.round(row.avgLatencyMs ?? 0),
+            recent: row.recent
+              .slice()
+              .reverse()
+              .map((d) => ({
+                ts: new Date(d.ts).toISOString(),
+                ok: d.ok,
+                statusCode: d.statusCode ?? null,
+                latencyMs: d.latencyMs,
+                error: d.error ?? null,
+              })),
+          });
         }
+      } catch {
+        // Fallback silencioso para amostras em memória
+      }
+    }
 
-        if (history.length === 0) {
-          history = this.memorySamples.get(target.url) ?? [];
-        }
-
+    const views: HealthCheckTargetView[] = targets.map((target) => {
+      const mongoStat = mongoStatsByUrl.get(target.url);
+      if (mongoStat && mongoStat.total > 0) {
+        const history = mongoStat.recent;
         const latest = history.length > 0 ? history[history.length - 1]! : null;
-        const okCount = history.filter((h) => h.ok).length;
-        const uptime24hPercent =
-          history.length > 0 ? Number(((okCount / history.length) * 100).toFixed(1)) : null;
-        const avgLatencyMs =
-          history.length > 0
-            ? Math.round(history.reduce((sum, h) => sum + h.latencyMs, 0) / history.length)
-            : null;
-
         return {
           id: target.id,
           name: target.name,
           url: target.url,
           enabled: target.enabled,
           latest,
-          uptime24hPercent,
-          avgLatencyMs,
-          history: history.slice(-30),
+          uptime24hPercent: Number(((mongoStat.okCount / mongoStat.total) * 100).toFixed(1)),
+          avgLatencyMs: mongoStat.avgLatencyMs,
+          history,
         };
-      }),
-    );
+      }
 
-    return { source, targets: views };
+      const history = this.memorySamples.get(target.url) ?? [];
+      const latest = history.length > 0 ? history[history.length - 1]! : null;
+      const okCount = history.filter((h) => h.ok).length;
+      const uptime24hPercent =
+        history.length > 0 ? Number(((okCount / history.length) * 100).toFixed(1)) : null;
+      const avgLatencyMs =
+        history.length > 0
+          ? Math.round(history.reduce((sum, h) => sum + h.latencyMs, 0) / history.length)
+          : null;
+
+      return {
+        id: target.id,
+        name: target.name,
+        url: target.url,
+        enabled: target.enabled,
+        latest,
+        uptime24hPercent,
+        avgLatencyMs,
+        history: history.slice(-30),
+      };
+    });
+
+    const response: HealthCheckListResponse = { source, targets: views };
+    this.cachedList = { tsMs: now, value: response };
+    return response;
   }
 
   async getTargetHistory(
@@ -250,36 +328,160 @@ export class HealthCheckService {
       throw new NotFoundError('Alvo de health-check não encontrado.');
     }
 
-    const sinceMs = Date.now() - HC_RANGE_MS[range];
-    let samples: HealthCheckSample[] = [];
+    const rangeMs = HC_RANGE_MS[range];
+    const sinceMs = Date.now() - rangeMs;
+    const sinceDate = new Date(sinceMs);
 
     if (this.mongo.isConnected()) {
       try {
-        const docs = await ServiceHealthModel.find({
-          'meta.target': target.url,
-          'meta.kind': 'http',
-          ts: { $gte: new Date(sinceMs) },
-        })
-          .sort({ ts: 1 })
-          .limit(5000)
-          .lean();
+        if (range === '24h') {
+          const docs = await ServiceHealthModel.find({
+            'meta.target': target.url,
+            'meta.kind': 'http',
+            ts: { $gte: sinceDate },
+          })
+            .sort({ ts: 1 })
+            .limit(2000)
+            .lean();
 
-        samples = docs.map((d) => ({
-          ts: d.ts.toISOString(),
-          ok: d.ok,
-          statusCode: d.statusCode,
-          latencyMs: d.latencyMs,
-          error: d.error ?? null,
-        }));
+          if (docs.length > 0) {
+            const samples: HealthCheckSample[] = docs.map((d) => ({
+              ts: d.ts.toISOString(),
+              ok: d.ok,
+              statusCode: d.statusCode,
+              latencyMs: d.latencyMs,
+              error: d.error ?? null,
+            }));
+            const totalChecks = samples.length;
+            const failedChecks = samples.filter((s) => !s.ok).length;
+            const slaPercent = Number((((totalChecks - failedChecks) / totalChecks) * 100).toFixed(2));
+            const avgLatencyMs = Math.round(
+              samples.reduce((acc, s) => acc + s.latencyMs, 0) / totalChecks,
+            );
+            const sortedLat = samples.map((s) => s.latencyMs).sort((a, b) => a - b);
+            const p95LatencyMs =
+              sortedLat[Math.min(sortedLat.length - 1, Math.floor(sortedLat.length * 0.95))] ?? null;
+
+            return {
+              targetId: target.id,
+              name: target.name,
+              url: target.url,
+              range,
+              source,
+              slaPercent,
+              avgLatencyMs,
+              p95LatencyMs,
+              totalChecks,
+              failedChecks,
+              points: downsampleSamples(samples, 180),
+            };
+          }
+        } else {
+          // Para 7d/30d: agrega estatísticas globais e buckets temporais diretamente no MongoDB (sem truncar dias recentes!)
+          const bucketMs = Math.max(60_000, Math.floor(rangeMs / 180));
+          const [statsAgg, bucketAgg] = await Promise.all([
+            ServiceHealthModel.aggregate<{
+              totalChecks: number;
+              failedChecks: number;
+              avgLatencyMs: number;
+            }>([
+              {
+                $match: {
+                  'meta.target': target.url,
+                  'meta.kind': 'http',
+                  ts: { $gte: sinceDate },
+                },
+              },
+              {
+                $group: {
+                  _id: null,
+                  totalChecks: { $sum: 1 },
+                  failedChecks: { $sum: { $cond: ['$ok', 0, 1] } },
+                  avgLatencyMs: { $avg: '$latencyMs' },
+                },
+              },
+            ]),
+            ServiceHealthModel.aggregate<{
+              _id: number;
+              ts: Date;
+              allOk: boolean;
+              statusCode: number | null;
+              avgLatencyMs: number;
+              maxLatencyMs: number;
+              lastError: string | null;
+            }>([
+              {
+                $match: {
+                  'meta.target': target.url,
+                  'meta.kind': 'http',
+                  ts: { $gte: sinceDate },
+                },
+              },
+              { $sort: { ts: 1 } },
+              {
+                $group: {
+                  _id: {
+                    $subtract: [{ $toLong: '$ts' }, { $mod: [{ $toLong: '$ts' }, bucketMs] }],
+                  },
+                  ts: { $last: '$ts' },
+                  failCount: { $sum: { $cond: ['$ok', 0, 1] } },
+                  statusCode: { $last: '$statusCode' },
+                  avgLatencyMs: { $avg: '$latencyMs' },
+                  maxLatencyMs: { $max: '$latencyMs' },
+                  lastError: { $last: '$error' },
+                },
+              },
+              {
+                $project: {
+                  ts: 1,
+                  allOk: { $eq: ['$failCount', 0] },
+                  statusCode: 1,
+                  avgLatencyMs: 1,
+                  maxLatencyMs: 1,
+                  lastError: 1,
+                },
+              },
+              { $sort: { _id: 1 } },
+            ]),
+          ]);
+
+          const stat = statsAgg[0];
+          if (stat && stat.totalChecks > 0) {
+            const points: HealthCheckSample[] = bucketAgg.map((b) => ({
+              ts: new Date(b.ts).toISOString(),
+              ok: b.allOk,
+              statusCode: b.statusCode ?? null,
+              latencyMs: Math.round(b.avgLatencyMs ?? 0),
+              error: b.allOk ? null : (b.lastError ?? 'Falha no período'),
+            }));
+            const sortedLat = bucketAgg.map((b) => Math.round(b.maxLatencyMs ?? 0)).sort((a, b) => a - b);
+            const p95LatencyMs =
+              sortedLat.length > 0
+                ? (sortedLat[Math.min(sortedLat.length - 1, Math.floor(sortedLat.length * 0.95))] ?? null)
+                : null;
+            return {
+              targetId: target.id,
+              name: target.name,
+              url: target.url,
+              range,
+              source,
+              slaPercent: Number(
+                (((stat.totalChecks - stat.failedChecks) / stat.totalChecks) * 100).toFixed(2),
+              ),
+              avgLatencyMs: Math.round(stat.avgLatencyMs ?? 0),
+              p95LatencyMs,
+              totalChecks: stat.totalChecks,
+              failedChecks: stat.failedChecks,
+              points,
+            };
+          }
+        }
       } catch {
         // Fallback para memória
       }
     }
 
-    if (samples.length === 0) {
-      samples = (this.memorySamples.get(target.url) ?? []).filter((s) => Date.parse(s.ts) >= sinceMs);
-    }
-
+    const samples = (this.memorySamples.get(target.url) ?? []).filter((s) => Date.parse(s.ts) >= sinceMs);
     const totalChecks = samples.length;
     const failedChecks = samples.filter((s) => !s.ok).length;
     const slaPercent =
@@ -290,7 +492,9 @@ export class HealthCheckService {
         : null;
     const sortedLat = samples.map((s) => s.latencyMs).sort((a, b) => a - b);
     const p95LatencyMs =
-      sortedLat.length > 0 ? (sortedLat[Math.min(sortedLat.length - 1, Math.floor(sortedLat.length * 0.95))] ?? null) : null;
+      sortedLat.length > 0
+        ? (sortedLat[Math.min(sortedLat.length - 1, Math.floor(sortedLat.length * 0.95))] ?? null)
+        : null;
 
     return {
       targetId: target.id,

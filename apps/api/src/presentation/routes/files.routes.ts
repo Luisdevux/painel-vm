@@ -67,29 +67,25 @@ export async function registerFilesRoutes(
       .header('Content-Type', preview.contentType)
       .header('Content-Disposition', `inline; filename="${preview.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`)
       .header('Content-Length', String(preview.sizeBytes))
-      .header('X-Content-Type-Options', 'nosniff');
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('X-Frame-Options', 'SAMEORIGIN');
     if (preview.isSvg) {
-      reply.header('Content-Security-Policy', 'sandbox');
+      reply.header('Content-Security-Policy', "sandbox; frame-ancestors 'self'");
+    } else {
+      reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'");
     }
     return reply.send(preview.stream);
   });
 
-  app.post('/api/files/batch', async (request, reply) => {
+  app.post('/api/files/batch', { preHandler: requireSudoMiddleware }, async (request) => {
     const body = FileBatchBodySchema.parse(request.body);
-    const sudoActive = Boolean(request.actor?.sudoActive);
-    if ((body.action === 'delete' || body.rootMode) && !sudoActive) {
-      return reply.status(403).send({
-        code: 'SUDO_REQUIRED',
-        message: 'Exclusão em lote ou modo root exige desbloqueio via PIN.',
-      });
-    }
-    const result = await deps.files.batchAction(body, sudoActive);
+    const result = await deps.files.batchAction(body, true);
     void deps.audit.record({
       actorEmail: request.actor?.email ?? 'unknown',
       action: `files.batch.${body.action}`,
       resource: 'file',
       target: `${body.paths.length} item(ns)`,
-      elevated: body.action === 'delete' || body.rootMode,
+      elevated: true,
       status: result.errors.length === 0 ? 'success' : 'error',
       ip: request.ip,
       metadata: { processed: result.processed, errors: result.errors.slice(0, 5) },
@@ -111,17 +107,16 @@ export async function registerFilesRoutes(
     return reply.send(zip.stream);
   });
 
-  app.post('/api/files/write', async (request) => {
+  app.post('/api/files/write', { preHandler: requireSudoMiddleware }, async (request) => {
     const body = FileWriteBodySchema.parse(request.body);
-    const sudoActive = Boolean(request.actor?.sudoActive);
-    const result = await deps.files.writeFile(body.path, body.content, body.rootMode, sudoActive);
+    const result = await deps.files.writeFile(body.path, body.content, body.rootMode, true);
 
     void deps.audit.record({
       actorEmail: request.actor?.email ?? 'unknown',
       action: 'files.write',
       resource: 'file',
       target: result.path,
-      elevated: body.rootMode,
+      elevated: true,
       status: 'success',
       ip: request.ip,
       metadata: { rootMode: body.rootMode, sizeBytes: result.sizeBytes },
@@ -129,34 +124,32 @@ export async function registerFilesRoutes(
     return result;
   });
 
-  app.post('/api/files/mkdir', async (request) => {
+  app.post('/api/files/mkdir', { preHandler: requireSudoMiddleware }, async (request) => {
     const body = FileMkdirBodySchema.parse(request.body);
-    const sudoActive = Boolean(request.actor?.sudoActive);
-    const result = await deps.files.createDirectory(body.path, body.rootMode, sudoActive);
+    const result = await deps.files.createDirectory(body.path, body.rootMode, true);
 
     void deps.audit.record({
       actorEmail: request.actor?.email ?? 'unknown',
       action: 'files.mkdir',
       resource: 'directory',
       target: result.path,
-      elevated: body.rootMode,
+      elevated: true,
       status: 'success',
       ip: request.ip,
     });
     return result;
   });
 
-  app.post('/api/files/rename', async (request) => {
+  app.post('/api/files/rename', { preHandler: requireSudoMiddleware }, async (request) => {
     const body = FileRenameBodySchema.parse(request.body);
-    const sudoActive = Boolean(request.actor?.sudoActive);
-    const result = await deps.files.renamePath(body.fromPath, body.toPath, body.rootMode, sudoActive);
+    const result = await deps.files.renamePath(body.fromPath, body.toPath, body.rootMode, true);
 
     void deps.audit.record({
       actorEmail: request.actor?.email ?? 'unknown',
       action: 'files.rename',
       resource: 'file',
       target: `${result.fromPath} -> ${result.toPath}`,
-      elevated: body.rootMode,
+      elevated: true,
       status: 'success',
       ip: request.ip,
     });
@@ -220,11 +213,10 @@ export async function registerFilesRoutes(
   });
 
   // Upload streaming via @fastify/multipart (sem base64 em memória!)
-  app.post('/api/files/upload', async (request) => {
+  app.post('/api/files/upload', { preHandler: requireSudoMiddleware }, async (request) => {
     const q = request.query as { path?: string; rootMode?: string };
     const targetDir = q.path ?? '/';
     const rootMode = parseBoolQuery(q.rootMode);
-    const sudoActive = Boolean(request.actor?.sudoActive);
 
     const part = await request.file();
     if (!part) {
@@ -236,7 +228,7 @@ export async function registerFilesRoutes(
       part.filename,
       part.file,
       rootMode,
-      sudoActive,
+      true,
     );
 
     void deps.audit.record({
@@ -244,7 +236,7 @@ export async function registerFilesRoutes(
       action: 'files.upload',
       resource: 'file',
       target: saved.path,
-      elevated: rootMode,
+      elevated: true,
       status: 'success',
       ip: request.ip,
       metadata: { sizeBytes: saved.sizeBytes, rootMode },

@@ -44,7 +44,25 @@ interface SudoTokenPayload {
 
 export class SudoPinService {
   private readonly attempts = new Map<string, AttemptTracker>();
+  private readonly actorLocks = new Map<string, Promise<unknown>>();
   private pinUpdatedAtMs = 0;
+
+  private async withActorLock<T>(actorKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.actorLocks.get(actorKey) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.actorLocks.set(actorKey, tail);
+    try {
+      return await next;
+    } finally {
+      if (this.actorLocks.get(actorKey) === tail) {
+        this.actorLocks.delete(actorKey);
+      }
+    }
+  }
 
   constructor(
     private readonly secret: string,
@@ -157,48 +175,52 @@ export class SudoPinService {
   }
 
   async changePin(actorKey: string, currentPin: string, newPin: string): Promise<void> {
-    this.assertNotLocked(actorKey);
-    const existing = await this.getStoredPinHash();
-    if (!existing) {
-      throw new PinNotConfiguredError();
-    }
-    const ok = await this.verifyPinHash(currentPin, existing);
-    if (!ok) {
-      this.recordFailure(actorKey);
-      throw new ForbiddenError('PIN atual incorreto.');
-    }
-    this.attempts.delete(actorKey);
-    const hash = await this.hashPin(newPin);
-    await this.persistPinHash(hash);
+    return this.withActorLock(actorKey, async () => {
+      this.assertNotLocked(actorKey);
+      const existing = await this.getStoredPinHash();
+      if (!existing) {
+        throw new PinNotConfiguredError();
+      }
+      const ok = await this.verifyPinHash(currentPin, existing);
+      if (!ok) {
+        this.recordFailure(actorKey);
+        throw new ForbiddenError('PIN atual incorreto.');
+      }
+      this.attempts.delete(actorKey);
+      const hash = await this.hashPin(newPin);
+      await this.persistPinHash(hash);
+    });
   }
 
   async unlock(actorKey: string, email: string, pin: string): Promise<{ token: string; status: SudoStatus }> {
-    this.assertNotLocked(actorKey);
+    return this.withActorLock(actorKey, async () => {
+      this.assertNotLocked(actorKey);
 
-    const storedHash = await this.getStoredPinHash();
-    if (!storedHash) {
-      throw new PinNotConfiguredError();
-    }
+      const storedHash = await this.getStoredPinHash();
+      if (!storedHash) {
+        throw new PinNotConfiguredError();
+      }
 
-    const valid = await this.verifyPinHash(pin, storedHash);
-    if (!valid) {
-      this.recordFailure(actorKey);
-      throw new ForbiddenError('PIN incorreto.');
-    }
+      const valid = await this.verifyPinHash(pin, storedHash);
+      if (!valid) {
+        this.recordFailure(actorKey);
+        throw new ForbiddenError('PIN incorreto.');
+      }
 
-    this.attempts.delete(actorKey);
-    const nowSec = Math.floor(Date.now() / 1000);
-    const expSec = nowSec + this.ttlSeconds;
-    const token = this.signToken({ email: email.toLowerCase(), iat: nowSec, exp: expSec });
+      this.attempts.delete(actorKey);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const expSec = nowSec + this.ttlSeconds;
+      const token = this.signToken({ email: email.toLowerCase(), iat: nowSec, exp: expSec });
 
-    return {
-      token,
-      status: {
-        active: true,
-        expiresAt: new Date(expSec * 1000).toISOString(),
-        ttlSeconds: this.ttlSeconds,
-      },
-    };
+      return {
+        token,
+        status: {
+          active: true,
+          expiresAt: new Date(expSec * 1000).toISOString(),
+          ttlSeconds: this.ttlSeconds,
+        },
+      };
+    });
   }
 
   verifySudoCookie(token: string | undefined, expectedEmail: string): SudoStatus {

@@ -33,9 +33,12 @@ export function assertSafeArchiveEntries(entries: readonly string[]): void {
   }
 }
 
+const MAX_ARCHIVE_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB anti-Zip Bomb
+
 /**
  * Valida saída detalhada de `tar -tvf` / `tar -tvzf` ou `unzip -Zl` bloqueando
- * symlinks (l), hardlinks (h), dispositivos (b/c) e FIFOs (p), além de Zip Slip nos nomes.
+ * symlinks (l), hardlinks (h), dispositivos (b/c), FIFOs (p), Zip Slip e Zip Bomb.
+ * Opera em modo fail-closed: linhas de entrada não reconhecidas causam rejeição imediata.
  */
 export function assertSafeVerboseArchiveListing(rawOutput: string, format: 'tar' | 'zip'): void {
   const lines = rawOutput
@@ -44,10 +47,11 @@ export function assertSafeVerboseArchiveListing(rawOutput: string, format: 'tar'
     .filter((l) => l.trim().length > 0);
 
   const entryPaths: string[] = [];
+  let totalUncompressedBytes = 0;
 
   for (const line of lines) {
     if (format === 'zip') {
-      // Pula cabeçalhos/rodapés do `unzip -Zl` (ex.: "Archive: ...", "Zip file size: ...", "N files, ...")
+      // Pula cabeçalhos/rodapés conhecidos do `unzip -Zl`
       if (
         line.startsWith('Archive:') ||
         line.startsWith('Zip file size:') ||
@@ -55,32 +59,50 @@ export function assertSafeVerboseArchiveListing(rawOutput: string, format: 'tar'
       ) {
         continue;
       }
-      // Formato típico: "-rw-r--r--  2.0 unx  1234 bl defN 26-Nov-28 12:00 path/to/file"
-      // ou symlink:     "lrwxrwxrwx  2.0 unx    10 b- stor 26-Nov-28 12:00 linkname"
-      const m = line.match(/^([dlcbps-][rwxstST-]{9})\s+\S+\s+\S+\s+\d+\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/);
-      if (!m) continue;
+      // Suporta tanto permissões POSIX (10 chars) quanto DOS/Windows (7 chars ex.: "-rw-a--")
+      const m = line.match(
+        /^([dlcbps-][rwxstSTah-]{6,9})\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/,
+      );
+      if (!m) {
+        throw new ValidationError(
+          `Entrada ZIP com formato não reconhecido bloqueada por segurança: ${line.slice(0, 120)}`,
+        );
+      }
       const mode = m[1] ?? '';
-      const filePath = (m[2] ?? '').trim();
+      const entryBytes = Number.parseInt(m[2] ?? '0', 10) || 0;
+      const filePath = (m[3] ?? '').trim();
       const fileType = mode[0];
       if (fileType && fileType !== '-' && fileType !== 'd') {
         throw new PathDeniedError(
           `Entrada não permitida no arquivo ZIP (tipo "${fileType}" / symlink ou especial): ${filePath}`,
         );
       }
+      totalUncompressedBytes += entryBytes;
+      if (totalUncompressedBytes > MAX_ARCHIVE_EXTRACTED_BYTES) {
+        throw new ValidationError('Arquivo compactado excede o limite de segurança de 2 GiB descomprimidos (anti-Zip Bomb).');
+      }
       entryPaths.push(filePath);
     } else {
-      // Formato típico `tar -tvf`: "drwxr-xr-x user/group 0 2026-01-01 00:00 path"
-      // Symlink: "lrwxrwxrwx ... link -> target" | Hardlink: "hrw-r--r-- ... a link to b"
+      // Formato `tar -tvf`: "drwxr-xr-x user/group 1234 2026-01-01 00:00 path" (inclui sufixo ACL '+' ou '.')
       const fileType = line[0];
       if (fileType && ['l', 'h', 'b', 'c', 'p'].includes(fileType)) {
         throw new PathDeniedError(
           `Entrada bloqueada no arquivo TAR (symlink/hardlink/dispositivo não permitido): ${line.slice(0, 140)}`,
         );
       }
-      const m = line.match(/^[d-][rwxstST-]{9}\s+\S+\s+\S+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/);
-      if (m && m[1]) {
-        entryPaths.push(m[1].trim());
+      const m = line.match(
+        /^[d-][rwxstST-]{9}[+.]?\s+\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/,
+      );
+      if (!m || !m[2]) {
+        throw new ValidationError(
+          `Entrada TAR com formato não reconhecido bloqueada por segurança: ${line.slice(0, 120)}`,
+        );
       }
+      totalUncompressedBytes += Number.parseInt(m[1] ?? '0', 10) || 0;
+      if (totalUncompressedBytes > MAX_ARCHIVE_EXTRACTED_BYTES) {
+        throw new ValidationError('Arquivo TAR excede o limite de segurança de 2 GiB descomprimidos (anti-Zip Bomb).');
+      }
+      entryPaths.push(m[2].trim());
     }
   }
 

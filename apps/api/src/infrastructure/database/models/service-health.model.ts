@@ -31,7 +31,7 @@ const ServiceHealthSchema = new Schema<ServiceHealthDoc>(
       metaField: 'meta',
       granularity: 'minutes',
     },
-    expireAfterSeconds: 14 * 24 * 60 * 60,
+    expireAfterSeconds: 35 * 24 * 60 * 60,
     versionKey: false,
   },
 );

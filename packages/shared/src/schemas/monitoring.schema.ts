@@ -122,7 +122,7 @@ export const SaveCloudflareApiConfigBodySchema = z.object({
   accountId: z.string().trim().min(10).max(80),
   tunnelId: z.string().trim().min(10).max(80),
   zoneId: z.string().trim().min(10).max(80),
-  zoneName: z.string().trim().min(3).max(150).default(''),
+  zoneName: z.string().trim().max(150).default(''),
 });
 
 export const CloudflareTunnelRouteSchema = z.object({

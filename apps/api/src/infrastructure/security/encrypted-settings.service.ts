@@ -39,7 +39,7 @@ export class EncryptedSettingsService {
         ? new Date(doc.encryptedVaultUpdatedAt).getTime()
         : 0;
 
-      if (localUpdatedMs > mongoUpdatedMs && Object.keys(this.cache).length > 0) {
+      if (localUpdatedMs > mongoUpdatedMs) {
         void PanelSettingModel.findOneAndUpdate(
           { key: 'global' },
           {

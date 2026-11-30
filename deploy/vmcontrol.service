@@ -20,9 +20,9 @@ PrivateTmp=true
 ProtectHome=false
 UMask=0027
 
-# Limites conservadores para ARM64
+# Limites conservadores para ARM64 (VM com 23 GiB RAM)
 LimitNOFILE=65536
-MemoryMax=512M
+MemoryMax=1G
 
 StandardOutput=journal
 StandardError=journal

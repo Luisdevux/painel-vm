@@ -16,7 +16,7 @@ export const BackupS3ConfigInputSchema = z.object({
     .max(128)
     .regex(/^[a-z0-9][a-z0-9.-]{1,126}[a-z0-9]$/, 'Nome de bucket S3 inválido'),
   prefix: z.string().trim().max(120).default('vmcontrol-backups'),
-  accessKeyId: z.string().trim().min(3).max(200),
+  accessKeyId: z.string().trim().max(200).optional(), // opcional ao atualizar mantendo o Access Key atual
   secretAccessKey: z.string().max(400).optional(), // opcional ao atualizar mantendo o segredo atual
   forcePathStyle: z.boolean().default(true),
   encryptionPassphrase: z.string().max(256).optional(),

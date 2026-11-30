@@ -11,7 +11,8 @@ import type { K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
 import type { BackupService } from '../backups/backup.service.js';
 import type { DockerService } from '../docker/docker.service.js';
 
-const SAFE_DB_NAME_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+const SAFE_DB_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const MAX_STDERR_BYTES = 256 * 1024;
 
 function detectEngine(image: string, name: string): DatabaseEngine | null {
   const hay = `${image} ${name}`.toLowerCase();
@@ -125,18 +126,28 @@ export class DatabaseService {
       const outChunks: Buffer[] = [];
       const errChunks: Buffer[] = [];
       let totalOut = 0;
+      let totalErr = 0;
+      let overflowed = false;
 
       const stdout = new Writable({
         write(chunk: Buffer, _enc, cb) {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           totalOut += buf.byteLength;
-          if (totalOut <= maxBytes) outChunks.push(buf);
+          if (totalOut <= maxBytes) {
+            outChunks.push(buf);
+          } else {
+            overflowed = true;
+          }
           cb();
         },
       });
       const stderr = new Writable({
         write(chunk: Buffer, _enc, cb) {
-          errChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          if (totalErr < MAX_STDERR_BYTES) {
+            errChunks.push(buf.subarray(0, MAX_STDERR_BYTES - totalErr));
+            totalErr += buf.byteLength;
+          }
           cb();
         },
       });
@@ -144,16 +155,20 @@ export class DatabaseService {
 
       return new Promise<{ stdout: Buffer; stderr: string }>((resolve, reject) => {
         let settled = false;
-        let wsConn: { close: () => void } | null = null;
-        const timer = setTimeout(() => {
+        let wsConn: { close: () => void; on?: (ev: string, fn: (...args: unknown[]) => void) => void } | null = null;
+        const finishError = (err: Error) => {
           if (settled) return;
           settled = true;
+          clearTimeout(timer);
           try {
             wsConn?.close();
           } catch {
             // noop
           }
-          reject(new Error('Timeout ao executar comando no pod de banco de dados.'));
+          reject(err);
+        };
+        const timer = setTimeout(() => {
+          finishError(new Error('Timeout ao executar comando no pod de banco de dados.'));
         }, timeoutMs);
 
         void exec
@@ -175,47 +190,90 @@ export class DatabaseService {
                 reject(new Error(errText || status.message || `Comando falhou (${status.status})`));
                 return;
               }
+              if (overflowed) {
+                reject(
+                  new ValidationError(
+                    `Dump excedeu o limite máximo suportado em memória (${Math.round(maxBytes / (1024 * 1024))} MiB).`,
+                  ),
+                );
+                return;
+              }
               resolve({ stdout: Buffer.concat(outChunks), stderr: errText });
             },
           )
           .then((conn) => {
-            wsConn = conn;
+            wsConn = conn as unknown as typeof wsConn;
+            if (settled) {
+              try {
+                wsConn?.close();
+              } catch {
+                // noop
+              }
+              return;
+            }
+            wsConn?.on?.('error', (err: unknown) => {
+              finishError(err instanceof Error ? err : new Error('Erro na conexão K8s exec.'));
+            });
             if (stdinStream && opts?.stdin) {
               stdinStream.end(opts.stdin);
             }
           })
           .catch((err) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            reject(err);
+            finishError(err instanceof Error ? err : new Error(String(err)));
           });
       });
     }
 
     // Docker exec nativo via spawn sem shell
     return new Promise<{ stdout: Buffer; stderr: string }>((resolve, reject) => {
+      let settled = false;
       const args = ['exec', ...(opts?.stdin ? ['-i'] : []), inst.podOrContainer, ...cmd];
       const child = spawn('docker', args, { stdio: [opts?.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
       const outChunks: Buffer[] = [];
       const errChunks: Buffer[] = [];
       let totalOut = 0;
+      let totalErr = 0;
+      let overflowed = false;
       const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
         child.kill('SIGTERM');
         reject(new Error('Timeout ao executar comando no container de banco de dados.'));
       }, timeoutMs);
 
       child.stdout?.on('data', (c: Buffer) => {
         totalOut += c.byteLength;
-        if (totalOut <= maxBytes) outChunks.push(c);
+        if (totalOut <= maxBytes) {
+          outChunks.push(c);
+        } else if (!overflowed) {
+          overflowed = true;
+          child.kill('SIGTERM');
+        }
       });
-      child.stderr?.on('data', (c: Buffer) => errChunks.push(c));
+      child.stderr?.on('data', (c: Buffer) => {
+        if (totalErr < MAX_STDERR_BYTES) {
+          errChunks.push(c.subarray(0, MAX_STDERR_BYTES - totalErr));
+          totalErr += c.byteLength;
+        }
+      });
       child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         reject(err);
       });
-      child.on('exit', (code) => {
+      child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        if (overflowed) {
+          reject(
+            new ValidationError(
+              `Dump excedeu o limite máximo suportado em memória (${Math.round(maxBytes / (1024 * 1024))} MiB).`,
+            ),
+          );
+          return;
+        }
         const errText = Buffer.concat(errChunks).toString('utf8').trim();
         if (code !== 0) {
           reject(new Error(errText || `docker exec falhou (exit ${code})`));
@@ -254,14 +312,14 @@ export class DatabaseService {
       `.replace(/\n/g, ' ');
 
       const shellScript = `
-        AUTH=""
+        set --
         if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
-          AUTH="-u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin"
+          set -- -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
         fi
         if command -v mongosh >/dev/null 2>&1; then
-          mongosh --quiet $AUTH --eval '${jsEval.replace(/'/g, "'\\''")}'
+          mongosh --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
         else
-          mongo --quiet $AUTH --eval '${jsEval.replace(/'/g, "'\\''")}'
+          mongo --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
         fi
       `;
 
@@ -289,6 +347,7 @@ export class DatabaseService {
 
     if (inst.engine === 'postgres') {
       const shellScript = `
+        export PGPASSWORD="\${POSTGRES_PASSWORD:-}"
         U="\${POSTGRES_USER:-postgres}"
         D="\${POSTGRES_DB:-postgres}"
         echo "VER=$(psql -U "$U" -d "$D" -At -c "SHOW server_version;")"
@@ -326,9 +385,9 @@ export class DatabaseService {
 
     // Redis
     const redisScript = `
-      AUTH=""
-      if [ -n "$REDIS_PASSWORD" ]; then AUTH="-a $REDIS_PASSWORD --no-auth-warning"; fi
-      redis-cli $AUTH INFO server memory clients keyspace
+      set --
+      if [ -n "$REDIS_PASSWORD" ]; then set -- -a "$REDIS_PASSWORD" --no-auth-warning; fi
+      redis-cli "$@" INFO server memory clients keyspace
     `;
     const { stdout } = await this.execInInstance(inst, ['sh', '-c', redisScript], { timeoutMs: 20_000 });
     const raw = stdout.toString('utf8');
@@ -376,13 +435,13 @@ export class DatabaseService {
     const slug = inst.name.replace(/[^a-zA-Z0-9_-]/g, '-');
 
     if (inst.engine === 'mongodb') {
-      const dbFlag = dbName ? `--db=${dbName}` : '';
+      const dbFlag = dbName ? `--db="${dbName}"` : '';
       const script = `
-        AUTH=""
+        set --
         if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
-          AUTH="-u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin"
+          set -- -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
         fi
-        mongodump $AUTH ${dbFlag} --archive --gzip
+        mongodump "$@" ${dbFlag} --archive --gzip
       `;
       const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], { timeoutMs: 180_000 });
       return {
@@ -394,8 +453,8 @@ export class DatabaseService {
 
     if (inst.engine === 'postgres') {
       const script = dbName
-        ? `U="\${POSTGRES_USER:-postgres}"; pg_dump -U "$U" -Fc "${dbName}"`
-        : `U="\${POSTGRES_USER:-postgres}"; pg_dumpall -U "$U" | gzip -c`;
+        ? `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; U="\${POSTGRES_USER:-postgres}"; pg_dump -U "$U" -Fc "${dbName}"`
+        : `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; U="\${POSTGRES_USER:-postgres}"; pg_dumpall -U "$U" | gzip -c`;
       const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], { timeoutMs: 180_000 });
       return {
         buffer: stdout,
@@ -406,9 +465,9 @@ export class DatabaseService {
 
     // Redis RDB snapshot
     const script = `
-      AUTH=""
-      if [ -n "$REDIS_PASSWORD" ]; then AUTH="-a $REDIS_PASSWORD --no-auth-warning"; fi
-      redis-cli $AUTH --rdb -
+      set --
+      if [ -n "$REDIS_PASSWORD" ]; then set -- -a "$REDIS_PASSWORD" --no-auth-warning; fi
+      redis-cli "$@" --rdb -
     `;
     const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], { timeoutMs: 120_000 });
     return {
@@ -421,14 +480,16 @@ export class DatabaseService {
   async backupToS3(
     id: string,
     rawDatabaseName?: string,
+    encrypt?: boolean,
   ): Promise<{ objectKey: string; sizeBytes: number; encrypted: boolean }> {
     const inst = await this.findInstance(id);
     const dump = await this.createDump(id, rawDatabaseName);
+    const shouldEncrypt = encrypt ?? (await this.backupService.hasEncryptionPassphrase());
     return this.backupService.uploadBufferToS3({
       subPrefix: `databases/${inst.engine}`,
       fileName: dump.fileName,
       buffer: dump.buffer,
-      encrypt: false,
+      encrypt: shouldEncrypt,
       policyName: `DB Dump (${inst.engine}: ${inst.name})`,
       sourceType: `db-${inst.engine}`,
     });
@@ -444,11 +505,11 @@ export class DatabaseService {
     if (inst.engine === 'mongodb') {
       const nsInclude = dbName ? `--nsInclude="${dbName}.*"` : '';
       const script = `
-        AUTH=""
+        set --
         if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
-          AUTH="-u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin"
+          set -- -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
         fi
-        mongorestore $AUTH --archive --gzip --drop ${nsInclude}
+        mongorestore "$@" --archive --gzip --drop ${nsInclude}
       `;
       const { stderr } = await this.execInInstance(inst, ['sh', '-c', script], {
         stdin: dumpBuffer,
@@ -459,7 +520,7 @@ export class DatabaseService {
 
     if (inst.engine === 'postgres') {
       const targetDb = dbName ?? 'postgres';
-      const script = `U="\${POSTGRES_USER:-postgres}"; pg_restore -U "$U" -d "${targetDb}" --clean --if-exists`;
+      const script = `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; U="\${POSTGRES_USER:-postgres}"; pg_restore -U "$U" -d "${targetDb}" --clean --if-exists`;
       await this.execInInstance(inst, ['sh', '-c', script], {
         stdin: dumpBuffer,
         timeoutMs: 240_000,

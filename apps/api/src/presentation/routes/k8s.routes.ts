@@ -907,6 +907,7 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
   typed.post(
     '/api/k8s/yaml/diff',
     {
+      preHandler: [requireSudoMiddleware],
       schema: {
         body: z.object({ yaml: z.string().min(10).max(200_000) }),
         response: { 200: K8sYamlDiffResponseSchema },

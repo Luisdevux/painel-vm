@@ -64,6 +64,16 @@ function isInsideOrEqual(candidate: string, base: string): boolean {
 }
 
 export class PathPolicy {
+  static isInsideDirectory(candidatePath: string, directoryPath: string): boolean {
+    const realDir = fs.existsSync(directoryPath)
+      ? fs.realpathSync(directoryPath)
+      : path.resolve(directoryPath);
+    const realCandidate = fs.existsSync(candidatePath)
+      ? fs.realpathSync(candidatePath)
+      : path.resolve(candidatePath);
+    return isInsideOrEqual(realCandidate, realDir);
+  }
+
   static resolveSafePath(options: ResolvePathOptions): string {
     const {
       baseDir,

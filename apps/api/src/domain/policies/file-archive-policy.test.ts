@@ -36,6 +36,31 @@ describe('FileArchivePolicy & Minecraft OWASP guards', () => {
         'zip',
       ),
     ).toThrow(PathDeniedError);
+
+    // Aceita modos DOS/Windows (7 caracteres) e rejeita traversal em arquivos ZIP Windows (fail-closed)
+    expect(() =>
+      assertSafeVerboseArchiveListing(
+        'Archive: win.zip\nZip file size: 100 bytes, number of entries: 1\n-rw-a--     2.0 fat      123 b- defN 26-Nov-28 12:00 docs/readme.txt\n1 file, 123 bytes uncompressed\n',
+        'zip',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertSafeVerboseArchiveListing(
+        'Archive: evil.zip\nZip file size: 100 bytes, number of entries: 1\n-rw-a--     2.0 fat      123 b- defN 26-Nov-28 12:00 ../../evil.sh\n1 file, 123 bytes uncompressed\n',
+        'zip',
+      ),
+    ).toThrow(PathDeniedError);
+
+    // Fail-closed em linha desconhecida + proteção contra Zip Bomb (> 2 GiB)
+    expect(() =>
+      assertSafeVerboseArchiveListing('UNRECOGNIZED_FORMAT ../../pwn\n', 'tar'),
+    ).toThrow(ValidationError);
+    expect(() =>
+      assertSafeVerboseArchiveListing(
+        '-rw-r--r-- ubuntu/ubuntu 3000000000 2026-11-28 10:00 bomb.bin\n',
+        'tar',
+      ),
+    ).toThrow(ValidationError);
   });
 
   it('valida nomes seguros de backups (.tar.gz) e mods (.jar)', () => {

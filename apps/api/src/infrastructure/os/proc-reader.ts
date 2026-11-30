@@ -60,11 +60,17 @@ export function parseProcDiskstats(raw: string): DiskStatsTotals {
   return { readsCompleted, sectorsRead, writesCompleted, sectorsWritten, ioTimeMs };
 }
 
+const DISK_CACHE_TTL_MS = 15_000;
+
 export class ProcReader {
   private lastTotalCpu: CpuTimes | null = null;
   private lastCoreCpus: CpuTimes[] = [];
   private lastNetSample: NetSample | null = null;
   private lastDiskIoSample: DiskIoSample | null = null;
+  private cachedDisk: {
+    tsMs: number;
+    value: { mount: string; totalBytes: number; usedBytes: number; availableBytes: number; usedPercent: number };
+  } | null = null;
 
   constructor(private readonly runner: CommandRunner) {}
 
@@ -206,6 +212,27 @@ export class ProcReader {
   }
 
   private async readLinuxDisk() {
+    const now = Date.now();
+    if (this.cachedDisk && now - this.cachedDisk.tsMs < DISK_CACHE_TTL_MS) {
+      return this.cachedDisk.value;
+    }
+
+    // Preferência por syscall nativa statfsSync (zero fork/subprocesso, ~0 CPU)
+    try {
+      const st = fs.statfsSync('/');
+      const blockSize = Number(st.bsize);
+      const totalBytes = Number(st.blocks) * blockSize;
+      const availableBytes = Number(st.bavail) * blockSize;
+      const freeBytes = Number(st.bfree) * blockSize;
+      const usedBytes = Math.max(0, totalBytes - freeBytes);
+      const usedPercent = totalBytes > 0 ? Number(((usedBytes / totalBytes) * 100).toFixed(1)) : 0;
+      const value = { mount: '/', totalBytes, usedBytes, availableBytes, usedPercent };
+      this.cachedDisk = { tsMs: now, value };
+      return value;
+    } catch {
+      // Fallback via df caso statfsSync falhe em algum kernel/container
+    }
+
     try {
       const { stdout } = await this.runner.run('df', ['-B1', '-P', '/'], { timeoutMs: 5000 });
       const lines = stdout.trim().split('\n');
@@ -214,7 +241,9 @@ export class ProcReader {
       const usedBytes = Number.parseInt(last[2] ?? '0', 10) || 0;
       const availableBytes = Number.parseInt(last[3] ?? '0', 10) || 0;
       const usedPercent = totalBytes > 0 ? Number(((usedBytes / totalBytes) * 100).toFixed(1)) : 0;
-      return { mount: '/', totalBytes, usedBytes, availableBytes, usedPercent };
+      const value = { mount: '/', totalBytes, usedBytes, availableBytes, usedPercent };
+      this.cachedDisk = { tsMs: now, value };
+      return value;
     } catch {
       return { mount: '/', totalBytes: 0, usedBytes: 0, availableBytes: 0, usedPercent: 0 };
     }
