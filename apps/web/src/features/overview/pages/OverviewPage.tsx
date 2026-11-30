@@ -1,12 +1,18 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  ArchiveRestore,
+  Bell,
+  Box,
   Cpu,
   Database,
   HardDrive,
+  HelpCircle,
   KeyRound,
   Layers,
   MemoryStick,
   Network,
+  Package,
   Shield,
   ShieldCheck,
 } from 'lucide-react';
@@ -16,10 +22,17 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { formatBytes, formatBytesPerSec, formatUptime } from '@/core/utils/format';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { backupsApi } from '@/features/backups/api/backups.api';
+import { hostApi } from '@/features/host/api/host.api';
+import { k8sApi } from '@/features/kubernetes/api/k8s.api';
+import { useAlertsOverview } from '@/features/monitoring/hooks/use-monitoring';
 import { useLatestMetrics, useSystemStatus } from '../hooks/use-overview';
 
 function MeterBar({ percent, tone = 'default' }: { percent: number; tone?: 'default' | 'auto' }) {
@@ -39,21 +52,76 @@ function MeterBar({ percent, tone = 'default' }: { percent: number; tone?: 'defa
   );
 }
 
+function InfoTip({ text }: { text: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label="Mais informações"
+          className="inline-flex items-center text-muted-foreground/70 transition-colors hover:text-foreground cursor-help"
+        >
+          <HelpCircle className="h-3.5 w-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs text-xs leading-relaxed">{text}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function OverviewPage() {
   const { data: session } = useAuthSession();
-  const { data: status, isLoading: statusLoading } = useSystemStatus();
-  const { data: metrics, isLoading: metricsLoading } = useLatestMetrics();
+  const {
+    data: status,
+    isLoading: statusLoading,
+    isError: statusIsError,
+    error: statusError,
+    refetch: refetchStatus,
+    isFetching: statusFetching,
+  } = useSystemStatus();
+  const {
+    data: metrics,
+    isLoading: metricsLoading,
+    isError: metricsIsError,
+    error: metricsError,
+    refetch: refetchMetrics,
+    isFetching: metricsFetching,
+  } = useLatestMetrics();
   const { requestSudo } = useSudo();
 
+  // Queries leves e cacheadas para o resumo de Saúde Rápida
+  const alertsQuery = useAlertsOverview();
+  const k8sQuery = useQuery({
+    queryKey: queryKeys.k8s.overview,
+    queryFn: k8sApi.getOverview,
+    staleTime: 30_000,
+  });
+  const packagesQuery = useQuery({
+    queryKey: queryKeys.host.packages,
+    queryFn: hostApi.getPackages,
+    staleTime: 60_000,
+  });
+  const backupsQuery = useQuery({
+    queryKey: queryKeys.backups.overview,
+    queryFn: backupsApi.getOverview,
+    staleTime: 60_000,
+  });
+
   const mongo = status?.services.mongodb;
+  const firingCount = alertsQuery.data?.activeFiringCount ?? 0;
+  const k8sSummary = k8sQuery.data?.connected ? k8sQuery.data.summary : null;
+  const securityUpdates = packagesQuery.data?.securityCount ?? 0;
+  const upgradableCount = packagesQuery.data?.upgradableCount ?? 0;
+  const lastBackupRun = backupsQuery.data?.runs[0] ?? null;
 
   return (
-    <div>
+    <div className="space-y-6">
       <PageHeader
+        className="mb-0"
         title="Visão Geral da VM"
         description="Telemetria em tempo real, saúde do ecossistema e segurança do host Oracle ARM64."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {session && !session.pinConfigured && (
               <Button size="sm" variant="default" onClick={() => void requestSudo()}>
                 <KeyRound className="h-3.5 w-3.5" />
@@ -70,12 +138,119 @@ export function OverviewPage() {
         }
       />
 
+      {metricsIsError && (
+        <QueryErrorCard
+          error={metricsError}
+          title="Erro ao coletar telemetria da VM"
+          onRetry={() => void refetchMetrics()}
+          isRetrying={metricsFetching}
+        />
+      )}
+
+      {/* Saúde Rápida (Actionable Strip) */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Link
+          to="/monitoring?tab=alerts"
+          className="flex items-center justify-between rounded-xl border bg-card p-3.5 transition-colors hover:border-primary/40 hover:bg-accent/30"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <Bell className="h-3.5 w-3.5" /> Alertas Ativos
+            </div>
+            <div className="mt-1 font-mono text-lg font-bold tabular-nums">
+              {alertsQuery.isLoading ? '—' : firingCount}
+            </div>
+          </div>
+          <Badge variant={firingCount > 0 ? 'destructive' : 'success'}>
+            {firingCount > 0 ? 'Atenção' : 'Normal'}
+          </Badge>
+        </Link>
+
+        <Link
+          to="/k8s/workloads"
+          className="flex items-center justify-between rounded-xl border bg-card p-3.5 transition-colors hover:border-primary/40 hover:bg-accent/30"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <Box className="h-3.5 w-3.5" /> Pods K3s
+            </div>
+            <div className="mt-1 font-mono text-lg font-bold tabular-nums">
+              {k8sSummary ? `${k8sSummary.runningPods}/${k8sSummary.totalPods}` : '—'}
+            </div>
+          </div>
+          <Badge
+            variant={
+              !k8sSummary
+                ? 'secondary'
+                : k8sSummary.failedPods > 0
+                  ? 'destructive'
+                  : 'success'
+            }
+          >
+            {!k8sSummary
+              ? 'Offline'
+              : k8sSummary.failedPods > 0
+                ? `${k8sSummary.failedPods} falha(s)`
+                : 'Saudável'}
+          </Badge>
+        </Link>
+
+        <Link
+          to="/host/packages"
+          className="flex items-center justify-between rounded-xl border bg-card p-3.5 transition-colors hover:border-primary/40 hover:bg-accent/30"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <Package className="h-3.5 w-3.5" /> Pacotes APT
+            </div>
+            <div className="mt-1 font-mono text-lg font-bold tabular-nums">
+              {packagesQuery.isLoading ? '—' : `${upgradableCount} pend.`}
+            </div>
+          </div>
+          <Badge variant={securityUpdates > 0 ? 'warning' : 'secondary'}>
+            {securityUpdates > 0 ? `${securityUpdates} seg.` : 'Em dia'}
+          </Badge>
+        </Link>
+
+        <Link
+          to="/backups"
+          className="flex items-center justify-between rounded-xl border bg-card p-3.5 transition-colors hover:border-primary/40 hover:bg-accent/30"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <ArchiveRestore className="h-3.5 w-3.5" /> Backups S3/R2
+            </div>
+            <div className="mt-1 truncate font-mono text-sm font-semibold">
+              {backupsQuery.isLoading
+                ? '—'
+                : lastBackupRun
+                  ? lastBackupRun.policyName
+                  : backupsQuery.data?.s3.configured
+                    ? 'Sem execuções'
+                    : 'Não configurado'}
+            </div>
+          </div>
+          <Badge
+            variant={
+              lastBackupRun?.status === 'success'
+                ? 'success'
+                : lastBackupRun?.status === 'error'
+                  ? 'destructive'
+                  : 'secondary'
+            }
+          >
+            {lastBackupRun ? lastBackupRun.status : backupsQuery.data?.s3.configured ? 'Pronto' : 'Config'}
+          </Badge>
+        </Link>
+      </div>
+
       {/* Métricas Principais */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <CardTitle className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
               CPU do Host
+              <InfoTip text="usr = processos de usuário; sys = kernel Linux; io = tempo aguardando disco/I/O." />
             </CardTitle>
             <Cpu className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
@@ -167,8 +342,9 @@ export function OverviewPage() {
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <CardTitle className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
               Rede & Load Avg
+              <InfoTip text="Load Average mostra a média de processos na fila de CPU nos últimos 1, 5 e 15 minutos. Valores acima do número de cores indicam saturação." />
             </CardTitle>
             <Network className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
@@ -200,7 +376,7 @@ export function OverviewPage() {
       </div>
 
       {/* Saúde do Ecossistema & Núcleos */}
-      <div className="mt-6 grid gap-4 lg:grid-cols-3">
+      <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -212,7 +388,14 @@ export function OverviewPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {statusLoading || !status ? (
+            {statusIsError ? (
+              <QueryErrorCard
+                error={statusError}
+                title="Erro ao consultar status dos serviços"
+                onRetry={() => void refetchStatus()}
+                isRetrying={statusFetching}
+              />
+            ) : statusLoading || !status ? (
               <Skeleton className="h-32 w-full" />
             ) : (
               <div className="grid gap-3 sm:grid-cols-2">
@@ -276,6 +459,7 @@ export function OverviewPage() {
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
                       <Shield className="h-3.5 w-3.5" /> Oracle Keep-Alive
+                      <InfoTip text="Mantém uso mínimo de CPU/RAM na instância Always Free ARM64 da Oracle Cloud para evitar reclamação automática por ociosidade." />
                     </span>
                     <Badge variant={metrics?.keepalive.active ? 'success' : 'secondary'}>
                       {metrics?.keepalive.active ? 'Ativo' : 'Inativo'}

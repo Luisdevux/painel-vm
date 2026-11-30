@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Bell,
+  ChevronDown,
+  ChevronRight,
   Database,
   Lock,
   Menu,
@@ -22,27 +25,100 @@ import { Separator } from '@/components/ui/separator';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { formatCountdown } from '@/core/utils/format';
-import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
+import { dockerApi } from '@/features/docker/api/docker.api';
+import { useAlertsOverview } from '@/features/monitoring/hooks/use-monitoring';
 import { useLatestMetrics, useSystemStatus } from '@/features/overview/hooks/use-overview';
 import { CommandPalette } from './CommandPalette';
 import { NAV_SECTIONS } from './navigation';
 
+const SIDEBAR_STORAGE_KEY = 'vmcontrol-sidebar-collapsed-v1';
+
+function readCollapsedSections(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
+  const location = useLocation();
   const { theme, toggleTheme } = useTheme();
   const { requestSudo, lockSudo } = useSudo();
   const { data: session } = useAuthSession();
   const { data: status } = useSystemStatus();
   const { data: metrics } = useLatestMetrics();
+  const { data: alerts } = useAlertsOverview();
+
+  const dockerOverviewQuery = useQuery({
+    queryKey: queryKeys.docker.overview,
+    queryFn: dockerApi.getOverview,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+  });
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [countdown, setCountdown] = useState('');
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(readCollapsedSections);
 
-  const isSudoActive = Boolean(
-    session?.sudoActive &&
-      (!session.sudoExpiresAt || Date.parse(session.sudoExpiresAt) > Date.now()),
-  );
+  const isSudoActive = isSudoValid(session);
+  const firingCount = alerts?.activeFiringCount ?? 0;
+  const dockerAvailable = dockerOverviewQuery.data?.available;
+
+  // Auto-expande a seção que contém a rota ativa
+  useEffect(() => {
+    const activeSection = NAV_SECTIONS.find((sec) =>
+      sec.items.some((item) =>
+        item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path),
+      ),
+    );
+    if (activeSection && collapsedSections[activeSection.id]) {
+      setCollapsedSections((prev) => ({ ...prev, [activeSection.id]: false }));
+    }
+  }, [location.pathname]);
+
+  // Se o usuário ainda não personalizou o collapse do Docker e ele está indisponível, colapsa suavemente
+  useEffect(() => {
+    if (dockerAvailable === false && !location.pathname.startsWith('/docker')) {
+      setCollapsedSections((prev) => {
+        if ('docker' in prev) return prev;
+        return { ...prev, docker: true };
+      });
+    }
+  }, [dockerAvailable, location.pathname]);
+
+  const toggleSection = (id: string) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // noop
+      }
+      return next;
+    });
+  };
+
+  // Trava scroll do body e fecha drawer mobile ao pressionar Escape
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (!session?.sudoActive || !session.sudoExpiresAt) {
@@ -85,38 +161,68 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </div>
 
-      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-        {NAV_SECTIONS.map((section) => (
-          <div key={section.title}>
-            <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-              {section.title}
+      <nav aria-label="Navegação principal" className="flex-1 space-y-3 overflow-y-auto px-3 py-3.5">
+        {NAV_SECTIONS.map((section) => {
+          const isCollapsed = Boolean(collapsedSections[section.id]);
+          const isDockerSection = section.id === 'docker';
+          return (
+            <div key={section.id}>
+              <button
+                type="button"
+                onClick={() => toggleSection(section.id)}
+                aria-expanded={!isCollapsed}
+                className="mb-1 flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/85 transition-colors hover:bg-accent/40 hover:text-foreground cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  {isCollapsed ? (
+                    <ChevronRight className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3 shrink-0" />
+                  )}
+                  <span className="truncate">{section.title}</span>
+                </span>
+                {isDockerSection && dockerAvailable === false && (
+                  <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[9px] lowercase">
+                    off
+                  </Badge>
+                )}
+              </button>
+
+              {!isCollapsed && (
+                <div className="space-y-0.5 pl-1">
+                  {section.items.map((item) => {
+                    const Icon = item.icon;
+                    const showAlertsBadge = item.path === '/monitoring' && firingCount > 0;
+                    return (
+                      <NavLink
+                        key={item.path}
+                        to={item.path}
+                        end={item.path === '/'}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={({ isActive }) =>
+                          cn(
+                            'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors',
+                            isActive
+                              ? 'bg-accent text-accent-foreground'
+                              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                          )
+                        }
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="flex-1 truncate">{item.label}</span>
+                        {showAlertsBadge && (
+                          <Badge variant="destructive" className="h-4 px-1.5 font-mono text-[10px]">
+                            {firingCount}
+                          </Badge>
+                        )}
+                      </NavLink>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <div className="space-y-0.5">
-              {section.items.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <NavLink
-                    key={item.path}
-                    to={item.path}
-                    end={item.path === '/'}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={({ isActive }) =>
-                      cn(
-                        'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors',
-                        isActive
-                          ? 'bg-accent text-accent-foreground'
-                          : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
-                      )
-                    }
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="flex-1 truncate">{item.label}</span>
-                  </NavLink>
-                );
-              })}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </nav>
 
       <div className="border-t p-3">
@@ -161,7 +267,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Drawer Mobile */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Menu de navegação">
           <div
             className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
@@ -212,7 +318,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           <div className="flex items-center gap-2">
             {metrics && (
-              <div className="hidden items-center gap-3 rounded-md border bg-card px-2.5 py-1 font-mono text-xs tabular-nums md:flex">
+              <Link
+                to="/monitoring"
+                title="Abrir gráficos detalhados de CPU, RAM e Disco"
+                className="hidden items-center gap-2.5 rounded-md border bg-card px-2.5 py-1 font-mono text-xs tabular-nums transition-colors hover:border-primary/40 hover:bg-accent/40 md:flex"
+              >
                 <span>
                   CPU <strong className="text-foreground">{metrics.cpu.totalPercent.toFixed(1)}%</strong>
                 </span>
@@ -220,8 +330,34 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span>
                   RAM <strong className="text-foreground">{metrics.memory.usedPercent.toFixed(1)}%</strong>
                 </span>
-              </div>
+                {metrics.disk.totalBytes > 0 && (
+                  <>
+                    <Separator orientation="vertical" className="h-3.5" />
+                    <span>
+                      DSK <strong className="text-foreground">{metrics.disk.usedPercent.toFixed(0)}%</strong>
+                    </span>
+                  </>
+                )}
+              </Link>
             )}
+
+            <Button
+              variant="ghost"
+              size="icon"
+              className="relative h-8 w-8"
+              asChild
+              aria-label={firingCount > 0 ? `${firingCount} alerta(s) ativo(s)` : 'Alertas e notificações'}
+              title={firingCount > 0 ? `${firingCount} alerta(s) disparado(s)` : 'Alertas e notificações'}
+            >
+              <Link to="/monitoring?tab=alerts">
+                <Bell className={cn('h-4 w-4', firingCount > 0 && 'text-rose-500')} />
+                {firingCount > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white">
+                    {firingCount}
+                  </span>
+                )}
+              </Link>
+            </Button>
 
             {isSudoActive ? (
               <Button

@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
@@ -36,10 +37,11 @@ export function SettingsPage() {
   const [snipCmd, setSnipCmd] = useState('');
   const [newEmail, setNewEmail] = useState('');
 
-  const { data: allowedEmailsData } = useQuery({
+  const allowedEmailsQuery = useQuery({
     queryKey: queryKeys.auth.allowedEmails,
     queryFn: authApi.listAllowedEmails,
   });
+  const allowedEmailsData = allowedEmailsQuery.data;
 
   const addEmailMutation = useMutation({
     mutationFn: (email: string) => authApi.addAllowedEmail({ email }),
@@ -64,10 +66,11 @@ export function SettingsPage() {
     },
   });
 
-  const { data: snippets = [] } = useQuery({
+  const snippetsQuery = useQuery({
     queryKey: queryKeys.snippets.list,
     queryFn: snippetsApi.list,
   });
+  const snippets = snippetsQuery.data ?? [];
 
   const createSnippet = useMutation({
     mutationFn: snippetsApi.create,
@@ -183,59 +186,71 @@ export function SettingsPage() {
               </Button>
             </form>
 
-            <div className="divide-y rounded-lg border">
-              {!allowedEmailsData?.emails.length ? (
-                <p className="px-4 py-4 text-center text-xs text-muted-foreground">
-                  Nenhuma restrição adicional de e-mail configurada (qualquer usuário aprovado pelo Cloudflare
-                  Access pode entrar).
-                </p>
-              ) : (
-                allowedEmailsData.emails.map((item) => {
-                  const isSelf = session?.email.toLowerCase() === item.email.toLowerCase();
-                  return (
-                    <div
-                      key={item.email}
-                      className="flex items-center justify-between gap-2 px-3 py-2.5 font-mono text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {item.source === 'env' ? (
-                          <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                        ) : (
-                          <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                        <span className="truncate font-medium">{item.email}</span>
-                        <Badge variant={item.source === 'env' ? 'secondary' : 'outline'} className="text-[10px]">
-                          {item.source === 'env' ? 'Owner (.env)' : 'Painel'}
-                        </Badge>
-                        {isSelf && (
-                          <Badge variant="success" className="text-[10px]">
-                            Você
+            {allowedEmailsQuery.isError ? (
+              <QueryErrorCard
+                error={allowedEmailsQuery.error}
+                title="Erro ao carregar whitelist de e-mails"
+                onRetry={() => void allowedEmailsQuery.refetch()}
+                isRetrying={allowedEmailsQuery.isFetching}
+              />
+            ) : allowedEmailsQuery.isLoading ? (
+              <Skeleton className="h-20 w-full" />
+            ) : (
+              <div className="divide-y rounded-lg border">
+                {!allowedEmailsData?.emails.length ? (
+                  <p className="px-4 py-4 text-center text-xs text-muted-foreground">
+                    Nenhuma restrição adicional de e-mail configurada (qualquer usuário aprovado pelo Cloudflare
+                    Access pode entrar).
+                  </p>
+                ) : (
+                  allowedEmailsData.emails.map((item) => {
+                    const isSelf = session?.email.toLowerCase() === item.email.toLowerCase();
+                    return (
+                      <div
+                        key={item.email}
+                        className="flex items-center justify-between gap-2 px-3 py-2.5 font-mono text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {item.source === 'env' ? (
+                            <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                          ) : (
+                            <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="truncate font-medium">{item.email}</span>
+                          <Badge variant={item.source === 'env' ? 'secondary' : 'outline'} className="text-[10px]">
+                            {item.source === 'env' ? 'Owner (.env)' : 'Painel'}
                           </Badge>
+                          {isSelf && (
+                            <Badge variant="success" className="text-[10px]">
+                              Você
+                            </Badge>
+                          )}
+                        </div>
+                        {item.removable && !isSelf ? (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                            disabled={removeEmailMutation.isPending}
+                            title="Revogar acesso (PIN)"
+                            aria-label={`Revogar acesso de ${item.email}`}
+                            onClick={async () => {
+                              if (await confirm(`Revogar o acesso do e-mail ${item.email}?`)) {
+                                removeEmailMutation.mutate(item.email);
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : (
+                          <span className="text-[10px] text-muted-foreground">Protegido</span>
                         )}
                       </div>
-                      {item.removable && !isSelf ? (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          disabled={removeEmailMutation.isPending}
-                          title="Revogar acesso (PIN)"
-                          onClick={async () => {
-                            if (await confirm(`Revogar o acesso do e-mail ${item.email}?`)) {
-                              removeEmailMutation.mutate(item.email);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      ) : (
-                        <span className="text-[10px] text-muted-foreground">Protegido</span>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -338,7 +353,16 @@ export function SettingsPage() {
             </form>
 
             <div className="space-y-2">
-              {snippets.length === 0 ? (
+              {snippetsQuery.isError ? (
+                <QueryErrorCard
+                  error={snippetsQuery.error}
+                  title="Erro ao carregar snippets"
+                  onRetry={() => void snippetsQuery.refetch()}
+                  isRetrying={snippetsQuery.isFetching}
+                />
+              ) : snippetsQuery.isLoading ? (
+                <Skeleton className="h-24 w-full" />
+              ) : snippets.length === 0 ? (
                 <p className="py-4 text-center text-xs text-muted-foreground">
                   Nenhum snippet salvo ainda.
                 </p>
@@ -362,9 +386,14 @@ export function SettingsPage() {
                     <Button
                       variant="ghost"
                       size="icon"
+                      aria-label={`Remover snippet ${s.name}`}
                       className="h-7 w-7 text-muted-foreground hover:text-destructive"
                       disabled={deleteSnippet.isPending}
-                      onClick={() => deleteSnippet.mutate(s.id)}
+                      onClick={async () => {
+                        if (await confirm(`Remover snippet "${s.name}"?`)) {
+                          deleteSnippet.mutate(s.id);
+                        }
+                      }}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>

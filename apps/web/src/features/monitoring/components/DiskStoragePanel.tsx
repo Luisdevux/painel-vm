@@ -3,14 +3,26 @@ import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatBytes } from '@/core/utils/format';
 import { useDiskCleanupMutation, useDiskOverview } from '../hooks/use-monitoring';
 
 export function DiskStoragePanel() {
   const confirm = useConfirm();
-  const { data, isLoading, refetch, isFetching } = useDiskOverview();
+  const { data, isLoading, isError, error, refetch, isFetching } = useDiskOverview();
   const cleanup = useDiskCleanupMutation();
+
+  if (isError) {
+    return (
+      <QueryErrorCard
+        error={error}
+        title="Erro ao analisar uso de disco"
+        onRetry={() => void refetch()}
+        isRetrying={isFetching}
+      />
+    );
+  }
 
   if (isLoading) {
     return <Skeleton className="h-72 w-full" />;
@@ -41,7 +53,17 @@ export function DiskStoragePanel() {
               size="sm"
               variant="outline"
               disabled={cleanup.isPending}
-              onClick={() => cleanup.mutate('images')}
+              onClick={async () => {
+                if (
+                  await confirm({
+                    title: 'Remover imagens containerd não utilizadas?',
+                    description: 'Executa prune de imagens órfãs (dangling) no containerd.',
+                    confirmLabel: 'Executar Prune (PIN)',
+                  })
+                ) {
+                  cleanup.mutate('images');
+                }
+              }}
             >
               <Trash2 className="h-3.5 w-3.5" />
               Prune Imagens
@@ -50,7 +72,17 @@ export function DiskStoragePanel() {
               size="sm"
               variant="outline"
               disabled={cleanup.isPending}
-              onClick={() => cleanup.mutate('apt')}
+              onClick={async () => {
+                if (
+                  await confirm({
+                    title: 'Limpar cache APT?',
+                    description: 'Remove arquivos .deb antigos em /var/cache/apt/archives.',
+                    confirmLabel: 'Limpar APT (PIN)',
+                  })
+                ) {
+                  cleanup.mutate('apt');
+                }
+              }}
             >
               <Trash2 className="h-3.5 w-3.5" />
               Limpar APT

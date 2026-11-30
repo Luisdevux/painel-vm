@@ -32,66 +32,86 @@ export interface NavItem {
 }
 
 export interface NavSection {
+  id: string;
   title: string;
   items: NavItem[];
 }
 
 export const NAV_SECTIONS: NavSection[] = [
   {
+    id: 'observability',
     title: 'Observabilidade',
     items: [
       {
         label: 'Visão Geral',
         path: '/',
         icon: LayoutDashboard,
-        keywords: ['dashboard', 'home', 'status', 'overview'],
+        keywords: ['dashboard', 'home', 'status', 'overview', 'saude'],
       },
       {
         label: 'Monitoramento',
         path: '/monitoring',
         icon: Activity,
-        keywords: ['metricas', 'graficos', 'historico', 'cpu', 'ram', 'keepalive', 'disco', 'cloudflare'],
+        keywords: [
+          'metricas',
+          'graficos',
+          'historico',
+          'cpu',
+          'ram',
+          'keepalive',
+          'disco',
+          'cloudflare',
+          'dns',
+          'tunnel',
+          'alertas',
+          'discord',
+          'telegram',
+          'webhook',
+          'sla',
+          'health',
+        ],
       },
     ],
   },
   {
+    id: 'host',
     title: 'Host Linux (Ubuntu)',
     items: [
       {
         label: 'Terminal Host',
         path: '/host/terminal',
         icon: Terminal,
-        keywords: ['ssh', 'bash', 'shell', 'pty'],
+        keywords: ['ssh', 'bash', 'shell', 'pty', 'root'],
       },
       {
         label: 'Processos',
         path: '/host/processes',
         icon: Cpu,
-        keywords: ['htop', 'ps', 'kill', 'pid'],
+        keywords: ['htop', 'ps', 'kill', 'pid', 'sigterm', 'sigkill'],
       },
       {
         label: 'Systemd & Logs',
         path: '/host/services',
         icon: Server,
-        keywords: ['systemctl', 'journalctl', 'daemon', 'servicos'],
+        keywords: ['systemctl', 'journalctl', 'daemon', 'servicos', 'unit'],
       },
       {
         label: 'Cron & Agendamentos',
         path: '/host/cron',
         icon: Clock,
-        keywords: ['crontab', 'timer', 'backup'],
+        keywords: ['crontab', 'timer', 'agendamento'],
       },
       {
         label: 'Pacotes & Energia',
         path: '/host/packages',
         icon: Package,
-        keywords: ['apt', 'update', 'upgrade', 'reboot'],
+        keywords: ['apt', 'update', 'upgrade', 'reboot', 'swap', 'dmesg', 'hosts', 'keepalive'],
       },
       {
         label: 'Rede & Firewall',
         path: '/host/network',
         icon: Network,
-        keywords: ['ufw', 'portas', 'ss', 'ssh', 'cloudflare', 'fail2ban', 'intrusao'],
+        keywords: ['ufw', 'portas', 'ss', 'ssh', 'fail2ban', 'intrusao', 'ping', 'dig'],
       },
       {
         label: 'Git & Auto-Deploy',
@@ -102,41 +122,43 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
+    id: 'kubernetes',
     title: 'Kubernetes (K3s)',
     items: [
       {
         label: 'Cluster & Events',
         path: '/k8s/cluster',
         icon: Layers,
-        keywords: ['namespaces', 'nodes', 'eventos'],
+        keywords: ['namespaces', 'nodes', 'eventos', 'helm', 'tls', 'certificados', 'sqlite', 'kubeconfig'],
       },
       {
         label: 'Workloads & Pods',
         path: '/k8s/workloads',
         icon: Box,
-        keywords: ['deployments', 'statefulsets', 'logs', 'exec', 'scale'],
+        keywords: ['deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'logs', 'exec', 'scale', 'rollback'],
       },
       {
-        label: 'Configs & Secrets',
+        label: 'Configs, Secrets & Rede',
         path: '/k8s/configs',
         icon: KeyRound,
-        keywords: ['configmaps', 'secrets', 'env', 'ingress'],
+        keywords: ['configmaps', 'secrets', 'env', 'ingress', 'services', 'traefik', 'pullsecret'],
       },
       {
         label: 'Disco & Imagens',
         path: '/k8s/storage',
         icon: HardDrive,
-        keywords: ['pvc', 'crictl', 'containerd', 'prune'],
+        keywords: ['pvc', 'crictl', 'containerd', 'prune', 'volumes'],
       },
       {
         label: 'Editor YAML',
         path: '/k8s/yaml',
         icon: FileCode2,
-        keywords: ['apply', 'manifest', 'deploy'],
+        keywords: ['apply', 'manifest', 'deploy', 'diff'],
       },
     ],
   },
   {
+    id: 'docker',
     title: 'Docker Engine',
     items: [
       {
@@ -155,24 +177,43 @@ export const NAV_SECTIONS: NavSection[] = [
         label: 'Imagens & Volumes',
         path: '/docker/resources',
         icon: HardDrive,
-        keywords: ['docker', 'images', 'pull', 'volumes', 'networks', 'prune'],
+        keywords: ['docker', 'images', 'pull', 'volumes', 'networks', 'prune', 'registry'],
       },
     ],
   },
   {
-    title: 'Aplicações',
+    id: 'data-backups',
+    title: 'Dados & Backups',
     items: [
       {
         label: 'Arquivos',
         path: '/files',
         icon: FolderOpen,
-        keywords: ['explorer', 'editor', 'upload', 'download'],
+        keywords: ['explorer', 'editor', 'upload', 'download', 'chmod', 'zip', 'tail'],
       },
+      {
+        label: 'Bancos de Dados',
+        path: '/databases',
+        icon: Database,
+        keywords: ['mongodb', 'postgres', 'postgresql', 'redis', 'dump', 'restore', 'banco'],
+      },
+      {
+        label: 'Backups S3/R2',
+        path: '/backups',
+        icon: ArchiveRestore,
+        keywords: ['backup', 's3', 'r2', 'b2', 'minio', 'restore', 'snapshot', 'disaster', 'aes'],
+      },
+    ],
+  },
+  {
+    id: 'apps',
+    title: 'Aplicações',
+    items: [
       {
         label: 'Hub Minecraft',
         path: '/minecraft',
         icon: Gamepad2,
-        keywords: ['minecraft', 'rcon', 'mods', 'backups'],
+        keywords: ['minecraft', 'rcon', 'mods', 'jar', 'backups'],
       },
       {
         label: 'Projetos & CI/CD',
@@ -180,34 +221,23 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: Rocket,
         keywords: ['namespaces', 'gitlab', 'runner', 'projetos'],
       },
-      {
-        label: 'Bancos de Dados',
-        path: '/databases',
-        icon: Database,
-        keywords: ['mongodb', 'postgres', 'redis', 'dump', 'restore', 'banco'],
-      },
-      {
-        label: 'Backups S3/R2',
-        path: '/backups',
-        icon: ArchiveRestore,
-        keywords: ['backup', 's3', 'r2', 'b2', 'restore', 'snapshot', 'disaster'],
-      },
     ],
   },
   {
+    id: 'admin',
     title: 'Administração',
     items: [
       {
         label: 'Auditoria',
         path: '/audit',
         icon: History,
-        keywords: ['logs', 'acoes', 'seguranca'],
+        keywords: ['logs', 'acoes', 'seguranca', 'historico', 'pin'],
       },
       {
         label: 'Configurações',
         path: '/settings',
         icon: Cog,
-        keywords: ['pin', 'snippets', 'atlas', 'seguranca'],
+        keywords: ['pin', 'snippets', 'atlas', 'seguranca', 'emails', 'whitelist'],
       },
     ],
   },

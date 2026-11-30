@@ -41,6 +41,13 @@ const CHANNEL_LABELS: Record<AlertChannelType, string> = {
   webhook: 'Webhook HTTP',
 };
 
+const EVENT_ONLY_METRICS = new Set<AlertMetricType>([
+  'ssh_login',
+  'cloudflare_down',
+  'k8s_pod_crash',
+  'systemd_unit_failed',
+]);
+
 export function AlertsPanel() {
   const confirm = useConfirm();
   const { data, isLoading, isError, error, refetch, isFetching } = useAlertsOverview();
@@ -101,6 +108,8 @@ export function AlertsPanel() {
     );
   };
 
+  const isEventOnlyMetric = EVENT_ONLY_METRICS.has(ruleMetric);
+
   const handleCreateRule = (e: FormEvent) => {
     e.preventDefault();
     if (!ruleName.trim()) return;
@@ -110,7 +119,7 @@ export function AlertsPanel() {
         metric: ruleMetric,
         severity: ruleSeverity,
         enabled: true,
-        threshold: ruleThreshold.trim() ? Number(ruleThreshold) : null,
+        threshold: isEventOnlyMetric ? null : ruleThreshold.trim() ? Number(ruleThreshold) : null,
         durationSeconds: Math.max(0, Number(ruleDuration) || 0),
         cooldownMinutes: Math.max(1, Number(ruleCooldown) || 15),
         targetFilter: ruleFilter.trim() || null,
@@ -326,65 +335,118 @@ export function AlertsPanel() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <form onSubmit={handleCreateRule} className="grid gap-2 rounded-lg border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-6">
-            <Input
-              value={ruleName}
-              onChange={(e) => setRuleName(e.target.value)}
-              placeholder="Nome da regra"
-              className="text-xs lg:col-span-2"
-            />
-            <select
-              value={ruleMetric}
-              onChange={(e) => setRuleMetric(e.target.value as AlertMetricType)}
-              className="h-9 rounded-md border border-input bg-background px-2 text-xs"
-            >
-              {(Object.keys(METRIC_LABELS) as AlertMetricType[]).map((m) => (
-                <option key={m} value={m}>
-                  {METRIC_LABELS[m]}
-                </option>
-              ))}
-            </select>
-            <select
-              value={ruleSeverity}
-              onChange={(e) => setRuleSeverity(e.target.value as AlertSeverity)}
-              className="h-9 rounded-md border border-input bg-background px-2 text-xs"
-            >
-              <option value="info">Info</option>
-              <option value="warning">Warning</option>
-              <option value="critical">Critical</option>
-            </select>
-            <Input
-              type="number"
-              value={ruleThreshold}
-              onChange={(e) => setRuleThreshold(e.target.value)}
-              placeholder="Limiar"
-              className="font-mono text-xs"
-            />
-            <Button type="submit" size="sm" className="h-9" disabled={createRule.isPending || !ruleName.trim()}>
-              <Plus className="h-3.5 w-3.5" /> Nova Regra
-            </Button>
-            <Input
-              type="number"
-              min={0}
-              value={ruleDuration}
-              onChange={(e) => setRuleDuration(e.target.value)}
-              placeholder="Duração (s)"
-              className="font-mono text-xs"
-            />
-            <Input
-              type="number"
-              min={1}
-              value={ruleCooldown}
-              onChange={(e) => setRuleCooldown(e.target.value)}
-              placeholder="Cooldown (min)"
-              className="font-mono text-xs"
-            />
-            <Input
-              value={ruleFilter}
-              onChange={(e) => setRuleFilter(e.target.value)}
-              placeholder="Filtro opcional (ex: namespace, unit ou URL)"
-              className="font-mono text-xs sm:col-span-2 lg:col-span-4"
-            />
+          <form onSubmit={handleCreateRule} className="grid gap-3 rounded-lg border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-6">
+            <div className="space-y-1 lg:col-span-2">
+              <label htmlFor="alert-rule-name" className="text-[11px] font-medium text-muted-foreground">
+                Nome da Regra
+              </label>
+              <Input
+                id="alert-rule-name"
+                value={ruleName}
+                onChange={(e) => setRuleName(e.target.value)}
+                placeholder="Ex: CPU acima de 85%"
+                className="text-xs"
+              />
+            </div>
+
+            <div className="space-y-1 lg:col-span-2">
+              <label htmlFor="alert-rule-metric" className="text-[11px] font-medium text-muted-foreground">
+                Métrica / Evento
+              </label>
+              <select
+                id="alert-rule-metric"
+                value={ruleMetric}
+                onChange={(e) => setRuleMetric(e.target.value as AlertMetricType)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+              >
+                {(Object.keys(METRIC_LABELS) as AlertMetricType[]).map((m) => (
+                  <option key={m} value={m}>
+                    {METRIC_LABELS[m]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="alert-rule-severity" className="text-[11px] font-medium text-muted-foreground">
+                Severidade
+              </label>
+              <select
+                id="alert-rule-severity"
+                value={ruleSeverity}
+                onChange={(e) => setRuleSeverity(e.target.value as AlertSeverity)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="info">Info</option>
+                <option value="warning">Warning</option>
+                <option value="critical">Critical</option>
+              </select>
+            </div>
+
+            {!isEventOnlyMetric && (
+              <div className="space-y-1">
+                <label htmlFor="alert-rule-threshold" className="text-[11px] font-medium text-muted-foreground">
+                  {ruleMetric === 'health_check_down' ? 'Falhas seg.' : 'Limiar (%)'}
+                </label>
+                <Input
+                  id="alert-rule-threshold"
+                  type="number"
+                  value={ruleThreshold}
+                  onChange={(e) => setRuleThreshold(e.target.value)}
+                  placeholder="85"
+                  className="font-mono text-xs"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <label htmlFor="alert-rule-duration" className="text-[11px] font-medium text-muted-foreground">
+                Duração mín. (s)
+              </label>
+              <Input
+                id="alert-rule-duration"
+                type="number"
+                min={0}
+                value={ruleDuration}
+                onChange={(e) => setRuleDuration(e.target.value)}
+                placeholder="60"
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="alert-rule-cooldown" className="text-[11px] font-medium text-muted-foreground">
+                Cooldown (min)
+              </label>
+              <Input
+                id="alert-rule-cooldown"
+                type="number"
+                min={1}
+                value={ruleCooldown}
+                onChange={(e) => setRuleCooldown(e.target.value)}
+                placeholder="15"
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <div className={`space-y-1 ${isEventOnlyMetric ? 'sm:col-span-2 lg:col-span-3' : 'sm:col-span-2 lg:col-span-3'}`}>
+              <label htmlFor="alert-rule-filter" className="text-[11px] font-medium text-muted-foreground">
+                Filtro opcional (namespace, unit ou URL)
+              </label>
+              <Input
+                id="alert-rule-filter"
+                value={ruleFilter}
+                onChange={(e) => setRuleFilter(e.target.value)}
+                placeholder="Ex: minecraft-server, k3s.service"
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <Button type="submit" size="sm" className="h-9 w-full" disabled={createRule.isPending || !ruleName.trim()}>
+                <Plus className="h-3.5 w-3.5" /> Nova Regra
+              </Button>
+            </div>
           </form>
 
           <div className="space-y-2">

@@ -10,10 +10,12 @@ import {
   YAxis,
 } from 'recharts';
 import type { HealthCheckHistoryRange } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/core/utils/cn';
 import { formatDateTime } from '@/core/utils/format';
@@ -26,7 +28,8 @@ import {
 } from '../hooks/use-monitoring';
 
 export function HealthChecksPanel() {
-  const { data, isLoading } = useHealthChecks();
+  const confirm = useConfirm();
+  const { data, isLoading, isError, error, refetch, isFetching } = useHealthChecks();
   const runNow = useRunHealthChecksMutation();
   const createTarget = useCreateHealthCheckMutation();
   const deleteTarget = useDeleteHealthCheckMutation();
@@ -61,7 +64,7 @@ export function HealthChecksPanel() {
             Health-Checks HTTP, Latência & SLA
           </CardTitle>
           <CardDescription>
-            Sondagem periódica a cada 60s com histórico persistido no MongoDB Atlas (TTL 14d). Clique no gráfico para abrir SLA e P95.
+            Sondagem periódica a cada 60s com histórico persistido no MongoDB Atlas (TTL 35d). Clique em SLA para ver latência P95 em 24h, 7d ou 30d.
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
@@ -98,7 +101,14 @@ export function HealthChecksPanel() {
           </Button>
         </form>
 
-        {isLoading ? (
+        {isError ? (
+          <QueryErrorCard
+            error={error}
+            title="Erro ao carregar health-checks"
+            onRetry={() => void refetch()}
+            isRetrying={isFetching}
+          />
+        ) : isLoading ? (
           <Skeleton className="h-40 w-full" />
         ) : !data?.targets.length ? (
           <p className="py-8 text-center text-sm text-muted-foreground">
@@ -174,8 +184,13 @@ export function HealthChecksPanel() {
                           size="icon"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
                           disabled={deleteTarget.isPending}
-                          onClick={() => deleteTarget.mutate(target.id)}
-                          title="Remover endpoint"
+                          aria-label={`Remover endpoint ${target.name}`}
+                          onClick={async () => {
+                            if (await confirm(`Remover monitoramento do endpoint "${target.name}"?`)) {
+                              deleteTarget.mutate(target.id);
+                            }
+                          }}
+                          title="Remover endpoint (PIN)"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>

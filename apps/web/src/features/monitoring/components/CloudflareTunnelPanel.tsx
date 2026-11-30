@@ -23,7 +23,6 @@ import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
@@ -34,6 +33,7 @@ export function CloudflareTunnelPanel() {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const { data, isLoading, refetch, isFetching } = useCloudflareStatus();
+  const [activeSection, setActiveSection] = useState<'status' | 'routes' | 'dns' | 'config'>('status');
   const [showLogs, setShowLogs] = useState(false);
 
   // Config API Cloudflare
@@ -234,25 +234,38 @@ export function CloudflareTunnelPanel() {
         </div>
       </CardHeader>
 
-      <CardContent>
-        <Tabs defaultValue="status" className="space-y-4">
-          <TabsList className="flex-wrap">
-            <TabsTrigger value="status" className="gap-1.5">
-              <Cloud className="h-3.5 w-3.5" /> Status Daemon
-            </TabsTrigger>
-            <TabsTrigger value="routes" className="gap-1.5">
-              <Rocket className="h-3.5 w-3.5" /> Rotas Tunnel ({routesQuery.data?.routes.length ?? 0})
-            </TabsTrigger>
-            <TabsTrigger value="dns" className="gap-1.5">
-              <Globe className="h-3.5 w-3.5" /> DNS Records ({dnsQuery.data?.records.length ?? 0})
-            </TabsTrigger>
-            <TabsTrigger value="config" className="gap-1.5">
-              <KeyRound className="h-3.5 w-3.5" /> Config API
-            </TabsTrigger>
-          </TabsList>
+      <CardContent className="space-y-4">
+        <div role="tablist" aria-label="Seções do Cloudflare Tunnel" className="flex flex-wrap gap-1.5 border-b pb-3">
+          {(
+            [
+              { id: 'status', label: 'Status Daemon', icon: Cloud },
+              { id: 'routes', label: `Rotas Tunnel (${routesQuery.data?.routes.length ?? 0})`, icon: Rocket },
+              { id: 'dns', label: `DNS Records (${dnsQuery.data?.records.length ?? 0})`, icon: Globe },
+              { id: 'config', label: 'Config API', icon: KeyRound },
+            ] as const
+          ).map((sec) => {
+            const Icon = sec.icon;
+            const active = activeSection === sec.id;
+            return (
+              <Button
+                key={sec.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                size="sm"
+                variant={active ? 'secondary' : 'ghost'}
+                className={`h-8 gap-1.5 rounded-full px-3 text-xs ${active ? 'border border-primary/30 font-semibold text-foreground' : 'text-muted-foreground'}`}
+                onClick={() => setActiveSection(sec.id)}
+              >
+                <Icon className="h-3.5 w-3.5" /> {sec.label}
+              </Button>
+            );
+          })}
+        </div>
 
-          {/* STATUS DO DAEMON */}
-          <TabsContent value="status" className="space-y-4">
+        {/* STATUS DO DAEMON */}
+        {activeSection === 'status' && (
+          <div className="space-y-4">
             {isLoading || !data ? (
               <Skeleton className="h-28 w-full" />
             ) : (
@@ -327,10 +340,12 @@ export function CloudflareTunnelPanel() {
                 )}
               </>
             )}
-          </TabsContent>
+          </div>
+        )}
 
-          {/* ROTAS DO TUNNEL + PUBLICAR 1-CLIQUE */}
-          <TabsContent value="routes" className="space-y-4">
+        {/* ROTAS DO TUNNEL + PUBLICAR 1-CLIQUE */}
+        {activeSection === 'routes' && (
+          <div className="space-y-4">
             {!apiConfigured ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 Configure o Token da Cloudflare API na aba &quot;Config API&quot; para gerenciar Public Hostnames e
@@ -444,10 +459,12 @@ export function CloudflareTunnelPanel() {
                 )}
               </>
             )}
-          </TabsContent>
+          </div>
+        )}
 
-          {/* DNS RECORDS */}
-          <TabsContent value="dns" className="space-y-4">
+        {/* DNS RECORDS */}
+        {activeSection === 'dns' && (
+          <div className="space-y-4">
             {!apiConfigured ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 Configure a Cloudflare API na aba &quot;Config API&quot; para gerenciar registros DNS.
@@ -575,10 +592,12 @@ export function CloudflareTunnelPanel() {
                 )}
               </>
             )}
-          </TabsContent>
+          </div>
+        )}
 
-          {/* CONFIG API CLOUDFLARE */}
-          <TabsContent value="config" className="max-w-xl space-y-3 text-xs">
+        {/* CONFIG API CLOUDFLARE */}
+        {activeSection === 'config' && (
+          <div className="max-w-xl space-y-3 text-xs">
             <p className="text-muted-foreground">
               Crie um API Token no painel Cloudflare com permissões{' '}
               <code>Account:Cloudflare Tunnel:Edit</code> e <code>Zone:DNS:Edit</code>. Armazenado criptografado
@@ -643,8 +662,8 @@ export function CloudflareTunnelPanel() {
             >
               <Save className="h-3.5 w-3.5" /> Salvar Credenciais Cloudflare (PIN)
             </Button>
-          </TabsContent>
-        </Tabs>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

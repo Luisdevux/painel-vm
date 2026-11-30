@@ -1,4 +1,5 @@
 import { Activity, Bell, Cloud, HardDrive } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -9,9 +10,18 @@ import { HealthChecksPanel } from '../components/HealthChecksPanel';
 import { MetricsChartsPanel } from '../components/MetricsChartsPanel';
 import { useAlertsOverview } from '../hooks/use-monitoring';
 
+const VALID_TABS = new Set(['metrics', 'alerts', 'disk', 'network']);
+
 export function MonitoringPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { data: alerts } = useAlertsOverview();
   const firingCount = alerts?.activeFiringCount ?? 0;
+  const rawTab = searchParams.get('tab') ?? 'metrics';
+  const activeTab = VALID_TABS.has(rawTab) ? rawTab : 'metrics';
+
+  const handleTabChange = (next: string) => {
+    setSearchParams(next === 'metrics' ? {} : { tab: next }, { replace: true });
+  };
 
   return (
     <div>
@@ -20,7 +30,7 @@ export function MonitoringPage() {
         description="Séries temporais, Disco I/O, CPU por núcleo, alertas proativos (Discord/Telegram/Webhook), Cloudflare Tunnel e SLA HTTP."
       />
 
-      <Tabs defaultValue="metrics" className="space-y-4">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
         <TabsList className="flex h-auto flex-wrap justify-start gap-1">
           <TabsTrigger value="metrics" className="gap-1.5">
             <Activity className="h-3.5 w-3.5" />

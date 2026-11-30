@@ -35,6 +35,10 @@ export function CommandPalette({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        const target = e.target;
+        if (target instanceof Element && target.closest('.xterm')) {
+          return;
+        }
         e.preventDefault();
         onOpenChange(!open);
       }
