@@ -53,15 +53,19 @@ def main() -> None:
     shell = sys.argv[1] if len(sys.argv) > 1 else "/bin/bash"
     cols = int(sys.argv[2]) if len(sys.argv) > 2 else 120
     rows = int(sys.argv[3]) if len(sys.argv) > 3 else 32
+    initial_cwd = sys.argv[4] if len(sys.argv) > 4 else ""
 
     pid, master_fd = pty.fork()
     if pid == 0:
         os.environ["TERM"] = "xterm-256color"
         os.environ["COLORTERM"] = "truecolor"
         try:
-            target_home = os.path.expanduser("~")
-            if target_home and os.path.isdir(target_home):
-                os.chdir(target_home)
+            if initial_cwd and os.path.isdir(initial_cwd):
+                os.chdir(initial_cwd)
+            else:
+                target_home = os.path.expanduser("~")
+                if target_home and os.path.isdir(target_home):
+                    os.chdir(target_home)
         except OSError:
             pass
         try:

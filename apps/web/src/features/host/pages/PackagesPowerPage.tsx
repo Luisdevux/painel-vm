@@ -19,6 +19,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -39,6 +40,7 @@ export function PackagesPowerPage() {
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
   const { data: sysStatus } = useSystemStatus();
 
   // APT stream state
@@ -285,8 +287,15 @@ export function PackagesPowerPage() {
                   size="sm"
                   variant="outline"
                   disabled={aptStreaming}
-                  onClick={() => {
-                    if (window.confirm('Instalar Docker Engine (docker.io + docker-compose-v2) nesta VM?')) {
+                  onClick={async () => {
+                    if (
+                      await confirm({
+                        title: 'Instalar Docker Engine nesta VM?',
+                        description: 'Executa apt-get install docker.io docker-compose-v2.',
+                        confirmLabel: 'Instalar Docker',
+                        variant: 'default',
+                      })
+                    ) {
                       void runAptStream('install-docker');
                     }
                   }}
@@ -374,8 +383,8 @@ export function PackagesPowerPage() {
                               variant="ghost"
                               className="h-7 px-2 text-xs text-rose-500"
                               disabled={aptStreaming}
-                              onClick={() => {
-                                if (window.confirm(`Remover pacote "${item.name}"?`)) {
+                              onClick={async () => {
+                                if (await confirm(`Remover pacote "${item.name}"?`)) {
                                   void runAptStream('remove', [item.name]);
                                 }
                               }}
@@ -553,8 +562,8 @@ export function PackagesPowerPage() {
                       size="sm"
                       variant="outline"
                       disabled={swapMutation.isPending}
-                      onClick={() => {
-                        if (window.confirm(`Recriar /swapfile com ${swapSizeGb} GB?`)) {
+                      onClick={async () => {
+                        if (await confirm(`Recriar /swapfile com ${swapSizeGb} GB?`)) {
                           swapMutation.mutate();
                         }
                       }}

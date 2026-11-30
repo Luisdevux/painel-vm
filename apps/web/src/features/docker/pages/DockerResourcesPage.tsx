@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { DockerPruneTarget } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,6 +31,7 @@ import { DockerUnavailableCard } from '../components/DockerUnavailableCard';
 
 export function DockerResourcesPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [pullRef, setPullRef] = useState('');
   const [volName, setVolName] = useState('');
   const [netName, setNetName] = useState('');
@@ -172,8 +174,8 @@ export function DockerResourcesPage() {
                 size="sm"
                 variant="outline"
                 disabled={pruneMutation.isPending}
-                onClick={() => {
-                  if (window.confirm('Executar System Prune (containers parados, imagens dangling, volumes e redes sem uso)?')) {
+                onClick={async () => {
+                  if (await confirm('Executar System Prune (containers parados, imagens dangling, volumes e redes sem uso)?')) {
                     pruneMutation.mutate('all');
                   }
                 }}
@@ -232,8 +234,8 @@ export function DockerResourcesPage() {
                 type="button"
                 variant="outline"
                 disabled={pruneMutation.isPending}
-                onClick={() => {
-                  if (window.confirm('Remover todas as imagens Docker não utilizadas (dangling)?')) {
+                onClick={async () => {
+                  if (await confirm('Remover todas as imagens Docker não utilizadas (dangling)?')) {
                     pruneMutation.mutate('images');
                   }
                 }}
@@ -287,8 +289,8 @@ export function DockerResourcesPage() {
                                 variant="ghost"
                                 className="h-7 w-7 text-rose-500"
                                 disabled={removeImageMutation.isPending}
-                                onClick={() => {
-                                  if (window.confirm(`Remover imagem ${img.repoTags[0] ?? img.shortId}?`)) {
+                                onClick={async () => {
+                                  if (await confirm(`Remover imagem ${img.repoTags[0] ?? img.shortId}?`)) {
                                     removeImageMutation.mutate(img.id);
                                   }
                                 }}
@@ -329,9 +331,9 @@ export function DockerResourcesPage() {
                 type="button"
                 variant="outline"
                 disabled={pruneMutation.isPending}
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    window.confirm(
+                    await confirm(
                       'ATENÇÃO: remover permanentemente todos os volumes Docker órfãos (não montados por containers)?',
                     )
                   ) {
@@ -371,8 +373,15 @@ export function DockerResourcesPage() {
                           variant="ghost"
                           className="h-7 w-7 text-rose-500"
                           disabled={removeVolMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Excluir volume "${v.name}" permanentemente?`)) {
+                          onClick={async () => {
+                            if (
+                              await confirm({
+                                title: `Excluir volume "${v.name}"?`,
+                                description: 'Os dados persistidos neste volume serão apagados permanentemente.',
+                                confirmLabel: 'Excluir Volume',
+                                requireTypedText: v.name,
+                              })
+                            ) {
                               removeVolMutation.mutate(v.name);
                             }
                           }}
@@ -458,8 +467,8 @@ export function DockerResourcesPage() {
                             variant="ghost"
                             className="h-7 w-7 text-rose-500"
                             disabled={removeNetMutation.isPending}
-                            onClick={() => {
-                              if (window.confirm(`Remover rede Docker "${n.name}"?`)) {
+                            onClick={async () => {
+                              if (await confirm(`Remover rede Docker "${n.name}"?`)) {
                                 removeNetMutation.mutate(n.id);
                               }
                             }}

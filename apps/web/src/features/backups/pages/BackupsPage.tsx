@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BackupSchedule, BackupS3Provider, BackupSourceType, RemoteBackupObject } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -57,6 +58,7 @@ export function BackupsPage() {
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
 
   // S3 Config form
   const [provider, setProvider] = useState<BackupS3Provider>('r2');
@@ -300,8 +302,8 @@ export function BackupsPage() {
                           variant="ghost"
                           className="h-7 w-7 text-rose-500"
                           disabled={deletePolicyMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Remover política "${p.name}"?`)) {
+                          onClick={async () => {
+                            if (await confirm({ title: 'Remover política de backup?', description: p.name })) {
                               deletePolicyMutation.mutate(p.id);
                             }
                           }}
@@ -438,8 +440,14 @@ export function BackupsPage() {
                             variant="ghost"
                             className="h-7 w-7 text-rose-500"
                             disabled={deleteRemoteMutation.isPending}
-                            onClick={() => {
-                              if (window.confirm(`Excluir snapshot "${obj.key}" do bucket S3/R2?`)) {
+                            onClick={async () => {
+                              if (
+                                await confirm({
+                                  title: 'Excluir snapshot do bucket S3/R2?',
+                                  description: obj.key,
+                                  confirmLabel: 'Excluir Snapshot',
+                                })
+                              ) {
                                 deleteRemoteMutation.mutate(obj.key);
                               }
                             }}

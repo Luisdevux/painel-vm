@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import type { AuditService } from '../../application/audit/audit.service.js';
+import { PathPolicy } from '../../domain/policies/path-policy.js';
 import type { PtyManager } from '../../infrastructure/os/pty-manager.js';
 
 interface TerminalClientMessage {
@@ -11,7 +13,7 @@ interface TerminalClientMessage {
 
 export async function registerHostTerminalWs(
   app: FastifyInstance,
-  deps: { ptyManager: PtyManager; audit: AuditService },
+  deps: { ptyManager: PtyManager; audit: AuditService; aplicacoesRoot: string },
 ): Promise<void> {
   app.get('/api/host/terminal', { websocket: true }, (socket, request) => {
     const actor = request.actor;
@@ -22,6 +24,7 @@ export async function registerHostTerminalWs(
 
     const query = request.query as Record<string, string | undefined>;
     const asRoot = query.asRoot === 'true';
+    const rootMode = query.rootMode === 'true';
     const cols = Number.parseInt(query.cols ?? '120', 10) || 120;
     const rows = Number.parseInt(query.rows ?? '32', 10) || 32;
 
@@ -31,19 +34,41 @@ export async function registerHostTerminalWs(
       }
     };
 
-    if (asRoot && !actor.sudoActive) {
+    if ((asRoot || rootMode) && !actor.sudoActive) {
       sendJson({
         type: 'error',
         code: 'SUDO_REQUIRED',
-        message: 'Terminal root exige desbloqueio via PIN (modo elevado).',
+        message: 'Terminal root ou pasta de sistema exige desbloqueio via PIN (modo elevado).',
       });
       socket.close(1008, 'SUDO_REQUIRED');
       return;
     }
 
+    let resolvedCwd: string | undefined;
+    if (query.cwd?.trim()) {
+      try {
+        const candidate = PathPolicy.resolveSafePath({
+          baseDir: deps.aplicacoesRoot,
+          requestedPath: query.cwd.trim(),
+          rootMode,
+          sudoActive: actor.sudoActive,
+        });
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          resolvedCwd = candidate;
+        }
+      } catch (err) {
+        sendJson({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Diretório inicial negado pela política de caminhos.',
+        });
+        socket.close(1008, 'PATH_DENIED');
+        return;
+      }
+    }
+
     let session;
     try {
-      session = deps.ptyManager.spawnSession({ asRoot, cols, rows });
+      session = deps.ptyManager.spawnSession({ asRoot, cols, rows, cwd: resolvedCwd });
     } catch (err) {
       sendJson({
         type: 'error',

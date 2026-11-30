@@ -20,6 +20,7 @@ import {
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { K8sConfigMap, K8sSecretRevealed, K8sSecretSummary } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -102,6 +103,7 @@ function formatDotEnv(entries: KvEntry[]): string {
 
 export function ConfigsNetworkPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [selectedNs, setSelectedNs] = useState<string>('all');
 
   // ConfigMap editor state
@@ -495,8 +497,8 @@ export function ConfigsNetworkPage() {
                             className="h-7 w-7 text-rose-500"
                             title="Excluir ConfigMap (PIN)"
                             disabled={deleteCmMutation.isPending}
-                            onClick={() => {
-                              if (window.confirm(`Excluir ConfigMap ${cm.namespace}/${cm.name}?`)) {
+                            onClick={async () => {
+                              if (await confirm(`Excluir ConfigMap ${cm.namespace}/${cm.name}?`)) {
                                 deleteCmMutation.mutate({ ns: cm.namespace, name: cm.name });
                               }
                             }}
@@ -619,8 +621,8 @@ export function ConfigsNetworkPage() {
                         className="h-8 w-8 text-rose-500"
                         title="Excluir Secret (PIN)"
                         disabled={deleteSecretMutation.isPending}
-                        onClick={() => {
-                          if (window.confirm(`Excluir Secret ${secret.namespace}/${secret.name}?`)) {
+                        onClick={async () => {
+                          if (await confirm(`Excluir Secret ${secret.namespace}/${secret.name}?`)) {
                             deleteSecretMutation.mutate({ ns: secret.namespace, name: secret.name });
                           }
                         }}
@@ -723,8 +725,8 @@ export function ConfigsNetworkPage() {
                                 className="h-7 px-2 text-rose-500"
                                 title="Excluir Ingress (PIN)"
                                 disabled={deleteIngressMutation.isPending}
-                                onClick={() => {
-                                  if (window.confirm(`Excluir Ingress ${ing.namespace}/${ing.name}?`)) {
+                                onClick={async () => {
+                                  if (await confirm(`Excluir Ingress ${ing.namespace}/${ing.name}?`)) {
                                     deleteIngressMutation.mutate({ ns: ing.namespace, name: ing.name });
                                   }
                                 }}
@@ -812,8 +814,8 @@ export function ConfigsNetworkPage() {
                                   className="h-7 w-7 text-rose-500"
                                   title="Excluir Service (PIN)"
                                   disabled={deleteServiceMutation.isPending}
-                                  onClick={() => {
-                                    if (window.confirm(`Excluir Service ${svc.namespace}/${svc.name}?`)) {
+                                  onClick={async () => {
+                                    if (await confirm(`Excluir Service ${svc.namespace}/${svc.name}?`)) {
                                       deleteServiceMutation.mutate({ ns: svc.namespace, name: svc.name });
                                     }
                                   }}

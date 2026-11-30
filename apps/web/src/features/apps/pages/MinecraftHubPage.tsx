@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { MinecraftConfig, MinecraftJsonConfigName } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -74,6 +75,7 @@ export function MinecraftHubPage() {
   const { theme } = useTheme();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
 
   const modInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -535,8 +537,8 @@ export function MinecraftHubPage() {
                   size="sm"
                   variant="destructive"
                   disabled={powerMutation.isPending || st.desiredReplicas === 0}
-                  onClick={() => {
-                    if (window.confirm('Desligar o servidor Minecraft (scale=0)?')) {
+                  onClick={async () => {
+                    if (await confirm('Desligar o servidor Minecraft (scale=0)?')) {
                       powerMutation.mutate('stop');
                     }
                   }}
@@ -767,8 +769,8 @@ export function MinecraftHubPage() {
                               variant="ghost"
                               className="h-7 w-7 text-rose-500"
                               title="Excluir Mod (PIN)"
-                              onClick={() => {
-                                if (window.confirm(`Excluir mod "${mod.fileName}"?`)) {
+                              onClick={async () => {
+                                if (await confirm(`Excluir mod "${mod.fileName}"?`)) {
                                   deleteModMutation.mutate(mod.fileName);
                                 }
                               }}
@@ -1004,11 +1006,14 @@ export function MinecraftHubPage() {
                                     variant="outline"
                                     className="h-7 px-2 text-xs"
                                     disabled={restoreBackupMutation.isPending}
-                                    onClick={() => {
+                                    onClick={async () => {
                                       if (
-                                        window.confirm(
-                                          `Restaurar o mundo a partir de "${bk.fileName}"?\n\nO servidor será desligado, um backup de segurança do mundo atual será salvo, e o servidor será religado automaticamente.`,
-                                        )
+                                        await confirm({
+                                          title: `Restaurar mundo "${bk.fileName}"?`,
+                                          description:
+                                            'O servidor será desligado, um backup de segurança do mundo atual será salvo e o servidor será religado automaticamente.',
+                                          confirmLabel: 'Restaurar Mundo',
+                                        })
                                       ) {
                                         restoreBackupMutation.mutate(bk.fileName);
                                       }
@@ -1021,8 +1026,8 @@ export function MinecraftHubPage() {
                                     variant="ghost"
                                     className="h-7 px-2 text-rose-500"
                                     disabled={deleteBackupMutation.isPending}
-                                    onClick={() => {
-                                      if (window.confirm(`Excluir backup "${bk.fileName}"?`)) {
+                                    onClick={async () => {
+                                      if (await confirm(`Excluir backup "${bk.fileName}"?`)) {
                                         deleteBackupMutation.mutate(bk.fileName);
                                       }
                                     }}

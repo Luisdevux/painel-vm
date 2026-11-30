@@ -21,6 +21,7 @@ import {
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { K8sJob, K8sPod, K8sWorkload } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -58,6 +59,7 @@ export function WorkloadsPage() {
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
   const [selectedNs, setSelectedNs] = useState('all');
 
   const [logsPod, setLogsPod] = useState<K8sPod | null>(null);
@@ -447,8 +449,15 @@ export function WorkloadsPage() {
                           className="h-7 w-7 text-rose-500"
                           title="Excluir workload (PIN)"
                           disabled={deleteWorkloadMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm(`EXCLUIR permanentemente ${w.kind} ${w.namespace}/${w.name}?`)) {
+                          onClick={async () => {
+                            if (
+                              await confirm({
+                                title: `Excluir ${w.kind} "${w.name}"?`,
+                                description: `Namespace: ${w.namespace}\nEsta ação removerá permanentemente o workload.`,
+                                confirmLabel: 'Excluir Workload',
+                                requireTypedText: w.name,
+                              })
+                            ) {
                               deleteWorkloadMutation.mutate(w);
                             }
                           }}
@@ -520,8 +529,14 @@ export function WorkloadsPage() {
                                 className="h-7 px-2 text-rose-500"
                                 title="Excluir/Reiniciar Pod (PIN)"
                                 disabled={deletePodMutation.isPending}
-                                onClick={() => {
-                                  if (window.confirm(`Excluir pod ${p.namespace}/${p.name}?`)) {
+                                onClick={async () => {
+                                  if (
+                                    await confirm({
+                                      title: `Excluir pod "${p.name}"?`,
+                                      description: `Namespace: ${p.namespace}`,
+                                      confirmLabel: 'Excluir Pod',
+                                    })
+                                  ) {
                                     deletePodMutation.mutate(p);
                                   }
                                 }}
@@ -598,8 +613,14 @@ export function WorkloadsPage() {
                               className="h-7 w-7 text-rose-500"
                               title="Excluir Job (PIN)"
                               disabled={deleteJobMutation.isPending}
-                              onClick={() => {
-                                if (window.confirm(`Excluir Job ${j.namespace}/${j.name}?`)) {
+                              onClick={async () => {
+                                if (
+                                  await confirm({
+                                    title: `Excluir Job "${j.name}"?`,
+                                    description: `Namespace: ${j.namespace}`,
+                                    confirmLabel: 'Excluir Job',
+                                  })
+                                ) {
                                   deleteJobMutation.mutate(j);
                                 }
                               }}

@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -36,6 +37,7 @@ export function ClusterPage() {
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
   const [newNs, setNewNs] = useState('');
   const [eventFilter, setEventFilter] = useState<'all' | 'Warning' | 'Normal'>('all');
   const [eventSearch, setEventSearch] = useState('');
@@ -325,11 +327,15 @@ export function ClusterPage() {
                             variant="ghost"
                             className="h-7 w-7 text-muted-foreground hover:text-destructive"
                             disabled={deleteNs.isPending}
-                            onClick={() => {
+                            onClick={async () => {
                               if (
-                                window.confirm(
-                                  `EXCLUIR permanentemente o namespace "${ns.name}" e todos os recursos dentro dele?`,
-                                )
+                                await confirm({
+                                  title: `Excluir namespace "${ns.name}"?`,
+                                  description:
+                                    'Todos os Pods, Deployments, Services, Secrets e PVCs dentro deste namespace serão removidos permanentemente.',
+                                  confirmLabel: 'Excluir Namespace',
+                                  requireTypedText: ns.name,
+                                })
                               ) {
                                 deleteNs.mutate(ns.name);
                               }

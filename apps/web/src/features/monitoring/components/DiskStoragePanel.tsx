@@ -1,4 +1,5 @@
 import { HardDrive, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -7,6 +8,7 @@ import { formatBytes } from '@/core/utils/format';
 import { useDiskCleanupMutation, useDiskOverview } from '../hooks/use-monitoring';
 
 export function DiskStoragePanel() {
+  const confirm = useConfirm();
   const { data, isLoading, refetch, isFetching } = useDiskOverview();
   const cleanup = useDiskCleanupMutation();
 
@@ -57,8 +59,14 @@ export function DiskStoragePanel() {
               size="sm"
               variant="destructive"
               disabled={cleanup.isPending}
-              onClick={() => {
-                if (window.confirm('Executar limpeza completa (imagens containerd órfãs, cache APT e journald)?')) {
+              onClick={async () => {
+                if (
+                  await confirm({
+                    title: 'Executar limpeza completa?',
+                    description: 'Remove imagens containerd órfãs, cache APT e logs antigos do journald.',
+                    confirmLabel: 'Limpar Agora',
+                  })
+                ) {
                   cleanup.mutate('all');
                 }
               }}

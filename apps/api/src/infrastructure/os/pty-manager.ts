@@ -31,7 +31,7 @@ export class PtyManager {
     return this.activeSessions.size;
   }
 
-  spawnSession(opts: { asRoot: boolean; cols: number; rows: number }): PtySessionHandle {
+  spawnSession(opts: { asRoot: boolean; cols: number; rows: number; cwd?: string }): PtySessionHandle {
     if (this.activeSessions.size >= MAX_SESSIONS) {
       throw new ForbiddenError(`Limite máximo de ${MAX_SESSIONS} terminais simultâneos atingido.`);
     }
@@ -41,17 +41,25 @@ export class PtyManager {
     const rows = Math.max(5, Math.min(200, Math.floor(opts.rows || 32)));
 
     if (process.platform === 'linux') {
-      return this.spawnLinuxPty(id, opts.asRoot, cols, rows);
+      return this.spawnLinuxPty(id, opts.asRoot, cols, rows, opts.cwd);
     }
-    return this.spawnFallbackShell(id, opts.asRoot);
+    return this.spawnFallbackShell(id, opts.asRoot, opts.cwd);
   }
 
-  private spawnLinuxPty(id: string, asRoot: boolean, cols: number, rows: number): PtySessionHandle {
+  private spawnLinuxPty(
+    id: string,
+    asRoot: boolean,
+    cols: number,
+    rows: number,
+    initialCwd?: string,
+  ): PtySessionHandle {
     const shell = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
     const bin = asRoot ? 'sudo' : '/usr/bin/python3';
+    const bridgeArgs = [this.bridgePath, shell, String(cols), String(rows)];
+    if (initialCwd) bridgeArgs.push(initialCwd);
     const args = asRoot
-      ? ['-n', '--', '/usr/bin/python3', '-u', this.bridgePath, shell, String(cols), String(rows)]
-      : ['-u', this.bridgePath, shell, String(cols), String(rows)];
+      ? ['-n', '--', '/usr/bin/python3', '-u', ...bridgeArgs]
+      : ['-u', ...bridgeArgs];
 
     const safeCwd = process.env.HOME && fs.existsSync(process.env.HOME) ? process.env.HOME : '/tmp';
 
@@ -84,11 +92,12 @@ export class PtyManager {
     );
   }
 
-  private spawnFallbackShell(id: string, asRoot: boolean): PtySessionHandle {
+  private spawnFallbackShell(id: string, asRoot: boolean, initialCwd?: string): PtySessionHandle {
     const shell = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
     const args = process.platform === 'win32' ? ['-NoLogo', '-NoProfile'] : [];
     const child = spawn(shell, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
+      ...(initialCwd && fs.existsSync(initialCwd) ? { cwd: initialCwd } : {}),
     });
 
     return this.wrapChildProcess(

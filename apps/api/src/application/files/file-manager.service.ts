@@ -5,6 +5,7 @@ import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ZipArchive } from 'archiver';
 import type {
+  FileBatchBody,
   FileEntry,
   FileListResponse,
   FileReadResponse,
@@ -545,6 +546,142 @@ export class FileManagerService {
       rootPath: toClientPath(resolvedRoot, this.baseDir, rootMode),
       matches,
       truncated,
+    };
+  }
+
+  async preparePreview(
+    requestedPath: string,
+    rootMode: boolean,
+    sudoActive: boolean,
+  ): Promise<{
+    fileName: string;
+    contentType: string;
+    sizeBytes: number;
+    isSvg: boolean;
+    stream: Readable;
+  }> {
+    const resolved = this.resolvePath(requestedPath, rootMode, sudoActive, false);
+    if (!fs.existsSync(resolved)) {
+      throw new NotFoundError(`Arquivo não encontrado: ${requestedPath}`);
+    }
+    const stat = await fsp.stat(resolved);
+    if (stat.isDirectory()) {
+      throw new ValidationError('Preview inline não suportado para diretórios.');
+    }
+    if (stat.size > 25 * 1024 * 1024) {
+      throw new ValidationError('Arquivo excede 25 MiB para preview inline. Use Download.');
+    }
+
+    const ext = path.extname(resolved).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.svg': 'image/svg+xml',
+      '.ico': 'image/x-icon',
+      '.pdf': 'application/pdf',
+    };
+    const contentType = mimeMap[ext];
+    if (!contentType) {
+      throw new ValidationError(`Formato "${ext}" não suportado para preview de mídia.`);
+    }
+
+    return {
+      fileName: path.basename(resolved),
+      contentType,
+      sizeBytes: stat.size,
+      isSvg: ext === '.svg',
+      stream: fs.createReadStream(resolved),
+    };
+  }
+
+  async batchAction(
+    body: FileBatchBody,
+    sudoActive: boolean,
+  ): Promise<{ action: string; processed: number; errors: string[] }> {
+    const errors: string[] = [];
+    let processed = 0;
+
+    if (body.action === 'delete') {
+      for (const p of body.paths) {
+        try {
+          await this.deletePath(p, body.rootMode, sudoActive);
+          processed += 1;
+        } catch (err) {
+          errors.push(`${p}: ${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+      return { action: 'delete', processed, errors };
+    }
+
+    if (!body.destinationDir?.trim()) {
+      throw new ValidationError('Informe o diretório de destino para copiar ou mover em lote.');
+    }
+    const resolvedDestDir = this.resolvePath(body.destinationDir, body.rootMode, sudoActive, false);
+    if (!fs.existsSync(resolvedDestDir) || !(await fsp.stat(resolvedDestDir)).isDirectory()) {
+      throw new ValidationError('Diretório de destino não existe.');
+    }
+
+    for (const p of body.paths) {
+      try {
+        const src = this.resolvePath(p, body.rootMode, sudoActive, false, false);
+        const dest = this.resolvePath(
+          path.posix.join(body.destinationDir.replace(/\\/g, '/'), path.basename(src)),
+          body.rootMode,
+          sudoActive,
+          true,
+          false,
+        );
+        if (src === dest) continue;
+        if (body.action === 'move') {
+          await fsp.rename(src, dest);
+        } else {
+          await fsp.cp(src, dest, { recursive: true, force: false, errorOnExist: true });
+        }
+        processed += 1;
+      } catch (err) {
+        errors.push(`${p}: ${err instanceof Error ? err.message : 'erro'}`);
+      }
+    }
+
+    return { action: body.action, processed, errors };
+  }
+
+  async prepareBatchZip(
+    paths: string[],
+    rootMode: boolean,
+    sudoActive: boolean,
+  ): Promise<{ fileName: string; stream: Readable }> {
+    const resolvedList: Array<{ abs: string; name: string; isDir: boolean }> = [];
+    for (const p of paths) {
+      const abs = this.resolvePath(p, rootMode, sudoActive, false);
+      if (!fs.existsSync(abs)) continue;
+      const st = await fsp.lstat(abs);
+      if (st.isSymbolicLink()) continue;
+      resolvedList.push({ abs, name: path.basename(abs), isDir: st.isDirectory() });
+    }
+    if (resolvedList.length === 0) {
+      throw new NotFoundError('Nenhum arquivo válido encontrado para compactação.');
+    }
+
+    const archive = new ZipArchive({ zlib: { level: 6 } });
+    for (const item of resolvedList) {
+      if (item.isDir) {
+        archive.directory(item.abs, item.name, (entry) =>
+          entry.type === 'symlink' || entry.stats?.isSymbolicLink() ? false : entry,
+        );
+      } else {
+        archive.file(item.abs, { name: item.name });
+      }
+    }
+    archive.on('error', () => undefined);
+    void archive.finalize().catch(() => undefined);
+
+    return {
+      fileName: `selecao-${resolvedList.length}-itens.zip`,
+      stream: archive,
     };
   }
 }

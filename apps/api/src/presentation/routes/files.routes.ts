@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import {
+  FileBatchBodySchema,
+  FileBatchZipBodySchema,
   FileChmodBodySchema,
   FileDeleteBodySchema,
   FileExtractBodySchema,
@@ -54,6 +56,59 @@ export async function registerFilesRoutes(
       reply.header('Content-Length', String(dl.sizeBytes));
     }
     return reply.send(dl.stream);
+  });
+
+  app.get('/api/files/preview', async (request, reply) => {
+    const q = request.query as { path?: string; rootMode?: string };
+    if (!q.path) throw new ValidationError('Parâmetro path é obrigatório.');
+    const rootMode = parseBoolQuery(q.rootMode);
+    const preview = await deps.files.preparePreview(q.path, rootMode, Boolean(request.actor?.sudoActive));
+    reply
+      .header('Content-Type', preview.contentType)
+      .header('Content-Disposition', `inline; filename="${preview.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`)
+      .header('Content-Length', String(preview.sizeBytes))
+      .header('X-Content-Type-Options', 'nosniff');
+    if (preview.isSvg) {
+      reply.header('Content-Security-Policy', 'sandbox');
+    }
+    return reply.send(preview.stream);
+  });
+
+  app.post('/api/files/batch', async (request, reply) => {
+    const body = FileBatchBodySchema.parse(request.body);
+    const sudoActive = Boolean(request.actor?.sudoActive);
+    if ((body.action === 'delete' || body.rootMode) && !sudoActive) {
+      return reply.status(403).send({
+        code: 'SUDO_REQUIRED',
+        message: 'Exclusão em lote ou modo root exige desbloqueio via PIN.',
+      });
+    }
+    const result = await deps.files.batchAction(body, sudoActive);
+    void deps.audit.record({
+      actorEmail: request.actor?.email ?? 'unknown',
+      action: `files.batch.${body.action}`,
+      resource: 'file',
+      target: `${body.paths.length} item(ns)`,
+      elevated: body.action === 'delete' || body.rootMode,
+      status: result.errors.length === 0 ? 'success' : 'error',
+      ip: request.ip,
+      metadata: { processed: result.processed, errors: result.errors.slice(0, 5) },
+    });
+    return result;
+  });
+
+  app.post('/api/files/batch/zip', async (request, reply) => {
+    const body = FileBatchZipBodySchema.parse(request.body);
+    const zip = await deps.files.prepareBatchZip(
+      body.paths,
+      body.rootMode,
+      Boolean(request.actor?.sudoActive),
+    );
+    reply
+      .header('Content-Type', 'application/zip')
+      .header('Content-Disposition', buildContentDisposition(zip.fileName))
+      .header('X-Content-Type-Options', 'nosniff');
+    return reply.send(zip.stream);
   });
 
   app.post('/api/files/write', async (request) => {

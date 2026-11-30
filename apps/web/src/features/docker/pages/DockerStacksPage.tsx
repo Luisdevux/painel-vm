@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { DockerStackAction } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -42,6 +43,7 @@ const STARTER_COMPOSE = `services:
 export function DockerStacksPage() {
   const qc = useQueryClient();
   const { theme } = useTheme();
+  const confirm = useConfirm();
 
   const [stackName, setStackName] = useState('');
   const [composeYaml, setComposeYaml] = useState(STARTER_COMPOSE);
@@ -281,8 +283,8 @@ export function DockerStacksPage() {
                         variant="ghost"
                         className="h-7 px-2 text-xs text-rose-500"
                         disabled={!available || actionMutation.isPending}
-                        onClick={() => {
-                          if (window.confirm(`Executar docker compose down na stack "${st.name}"?`)) {
+                        onClick={async () => {
+                          if (await confirm(`Executar docker compose down na stack "${st.name}"?`)) {
                             actionMutation.mutate({ name: st.name, action: 'down' });
                           }
                         }}
@@ -296,11 +298,15 @@ export function DockerStacksPage() {
                           className="h-7 w-7 text-rose-500"
                           title="Excluir arquivos da Stack (PIN)"
                           disabled={deleteStackMutation.isPending}
-                          onClick={() => {
+                          onClick={async () => {
                             if (
-                              window.confirm(
-                                `EXCLUIR permanentemente a stack "${st.name}" e seus arquivos em docker-stacks/?`,
-                              )
+                              await confirm({
+                                title: `Excluir stack "${st.name}"?`,
+                                description:
+                                  'Os containers serão derrubados e o diretório em docker-stacks/ será removido permanentemente.',
+                                confirmLabel: 'Excluir Stack',
+                                requireTypedText: st.name,
+                              })
                             ) {
                               deleteStackMutation.mutate(st.name);
                             }

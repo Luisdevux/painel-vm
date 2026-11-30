@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { DockerContainer, DockerContainerAction } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -47,6 +48,7 @@ export function DockerContainersPage() {
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
   const [search, setSearch] = useState('');
   const [logsTarget, setLogsTarget] = useState<DockerContainer | null>(null);
   const [execTarget, setExecTarget] = useState<DockerContainer | null>(null);
@@ -208,8 +210,8 @@ export function DockerContainersPage() {
                   size="sm"
                   variant="outline"
                   disabled={pruneMutation.isPending}
-                  onClick={() => {
-                    if (window.confirm('Remover todos os containers parados?')) pruneMutation.mutate();
+                  onClick={async () => {
+                    if (await confirm('Remover todos os containers parados?')) pruneMutation.mutate();
                   }}
                 >
                   <Sparkles className="h-3.5 w-3.5" /> Prune Parados (PIN)
@@ -436,8 +438,8 @@ export function DockerContainersPage() {
                                   className="h-7 w-7 text-rose-500"
                                   title="Remover (PIN)"
                                   disabled={busy}
-                                  onClick={() => {
-                                    if (window.confirm(`Remover container "${c.name}"?`)) {
+                                  onClick={async () => {
+                                    if (await confirm(`Remover container "${c.name}"?`)) {
                                       removeMutation.mutate({ id: c.id, force: running });
                                     }
                                   }}

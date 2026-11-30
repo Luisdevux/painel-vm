@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Container, Download, Info, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { DockerOverview } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -14,6 +15,7 @@ export function DockerUnavailableCard({ overview }: { overview?: DockerOverview 
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
   const [installing, setInstalling] = useState(false);
   const [installLog, setInstallLog] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
@@ -25,7 +27,14 @@ export function DockerUnavailableCard({ overview }: { overview?: DockerOverview 
   }, []);
 
   const handleInstallDocker = async () => {
-    if (!window.confirm('Instalar Docker Engine (docker.io + docker-compose-v2) nesta VM Ubuntu via APT?')) {
+    if (
+      !(await confirm({
+        title: 'Instalar Docker Engine nesta VM?',
+        description: 'Executa apt-get install docker.io docker-compose-v2, habilita o serviço e adiciona ubuntu ao grupo docker.',
+        confirmLabel: 'Instalar Docker',
+        variant: 'default',
+      }))
+    ) {
       return;
     }
     if (!session?.sudoActive) {

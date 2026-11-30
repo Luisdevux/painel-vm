@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { NetworkOverviewResponse } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,6 +28,7 @@ import { hostApi } from '../api/host.api';
 
 export function NetworkSecurityPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: queryKeys.host.network,
     queryFn: hostApi.getNetwork,
@@ -294,14 +296,16 @@ export function NetworkSecurityPage() {
                       size="sm"
                       variant={data.ufw.active ? 'outline' : 'default'}
                       disabled={toggleUfw.isPending}
-                      onClick={() => {
+                      onClick={async () => {
                         const next = !data.ufw.active;
                         if (
-                          window.confirm(
-                            next
-                              ? 'Ativar firewall UFW? (A porta 22/tcp será garantida antes para evitar lockout SSH)'
-                              : 'Desativar o firewall UFW?',
-                          )
+                          await confirm({
+                            title: next ? 'Ativar firewall UFW?' : 'Desativar firewall UFW?',
+                            description: next
+                              ? 'A porta 22/tcp será garantida antes para evitar lockout SSH.'
+                              : 'O firewall da VM ficará desabilitado.',
+                            confirmLabel: next ? 'Ativar UFW' : 'Desativar UFW',
+                          })
                         ) {
                           toggleUfw.mutate(next);
                         }
@@ -377,8 +381,8 @@ export function NetworkSecurityPage() {
                           variant="ghost"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
                           disabled={delUfw.isPending || addUfw.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Remover regra UFW #${r.number}?`)) {
+                          onClick={async () => {
+                            if (await confirm(`Remover regra UFW #${r.number}?`)) {
                               delUfw.mutate(r.number);
                             }
                           }}
@@ -434,8 +438,8 @@ export function NetworkSecurityPage() {
                         variant="ghost"
                         className="h-7 w-7 text-muted-foreground hover:text-destructive"
                         disabled={delSsh.isPending || addSsh.isPending}
-                        onClick={() => {
-                          if (window.confirm(`Remover chave SSH "${k.comment}"?`)) {
+                        onClick={async () => {
+                          if (await confirm(`Remover chave SSH "${k.comment}"?`)) {
                             delSsh.mutate(k.index);
                           }
                         }}
@@ -523,8 +527,8 @@ export function NetworkSecurityPage() {
                             variant="destructive"
                             className="h-7 px-2 text-xs"
                             disabled={banIpMutation.isPending}
-                            onClick={() => {
-                              if (window.confirm(`Bloquear todo tráfego do IP ${item.ip} no UFW?`)) {
+                            onClick={async () => {
+                              if (await confirm(`Bloquear todo tráfego do IP ${item.ip} no UFW?`)) {
                                 banIpMutation.mutate(item.ip);
                               }
                             }}

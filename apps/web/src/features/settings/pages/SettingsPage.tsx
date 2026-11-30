@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Info, KeyRound, Lock, Mail, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnippetCategory } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,6 +22,7 @@ import { snippetsApi } from '../api/snippets.api';
 
 export function SettingsPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { data: session } = useAuthSession();
   const setupPin = useSetupPinMutation();
   const changePin = useChangePinMutation();
@@ -218,8 +220,8 @@ export function SettingsPage() {
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
                           disabled={removeEmailMutation.isPending}
                           title="Revogar acesso (PIN)"
-                          onClick={() => {
-                            if (window.confirm(`Revogar o acesso do e-mail ${item.email}?`)) {
+                          onClick={async () => {
+                            if (await confirm(`Revogar o acesso do e-mail ${item.email}?`)) {
                               removeEmailMutation.mutate(item.email);
                             }
                           }}

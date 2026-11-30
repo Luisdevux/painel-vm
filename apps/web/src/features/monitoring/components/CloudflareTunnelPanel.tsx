@@ -13,6 +13,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -27,6 +28,7 @@ import { useCloudflareStatus } from '../hooks/use-monitoring';
 
 export function CloudflareTunnelPanel() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { data, isLoading, refetch, isFetching } = useCloudflareStatus();
   const [showLogs, setShowLogs] = useState(false);
 
@@ -357,8 +359,8 @@ export function CloudflareTunnelPanel() {
                           variant="ghost"
                           className="h-7 w-7 text-rose-500"
                           disabled={removeRouteMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Remover rota "${r.hostname}" do Cloudflare Tunnel?`)) {
+                          onClick={async () => {
+                            if (await confirm(`Remover rota "${r.hostname}" do Cloudflare Tunnel?`)) {
                               removeRouteMutation.mutate(idx);
                             }
                           }}
@@ -440,8 +442,8 @@ export function CloudflareTunnelPanel() {
                           variant="ghost"
                           className="h-7 w-7 text-rose-500"
                           disabled={deleteDnsMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Excluir registro DNS ${rec.type} ${rec.name}?`)) {
+                          onClick={async () => {
+                            if (await confirm(`Excluir registro DNS ${rec.type} ${rec.name}?`)) {
                               deleteDnsMutation.mutate(rec.id);
                             }
                           }}

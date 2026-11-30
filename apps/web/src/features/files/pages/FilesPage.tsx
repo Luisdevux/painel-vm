@@ -8,27 +8,33 @@ import { oneDark } from '@codemirror/theme-one-dark';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import CodeMirror from '@uiw/react-codemirror';
 import {
+  Activity,
   Archive,
   ArrowUp,
   ChevronRight,
+  Copy,
   Download,
   FileCode2,
   FilePlus,
   FileText,
   Folder,
+  FolderInput,
   FolderPlus,
   GitCompareArrows,
+  Image as ImageIcon,
   Pencil,
   RefreshCw,
   Save,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Terminal,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { FileEntry, FileReadResponse, FileSearchResponse } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -48,9 +54,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
+import { computeLcsLineDiff } from '@/core/utils/diff';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
 import { filesApi } from '../api/files.api';
+import { FileTailDialog } from '../components/FileTailDialog';
+import { InlineTerminalDrawer } from '../components/InlineTerminalDrawer';
 
 function getLanguageExtension(fileName: string) {
   const lower = fileName.toLowerCase();
@@ -70,76 +79,17 @@ function isArchiveName(name: string): boolean {
   return l.endsWith('.tar.gz') || l.endsWith('.tgz') || l.endsWith('.tar') || l.endsWith('.zip');
 }
 
+function getMediaPreviewKind(filePath: string | null): 'image' | 'pdf' | null {
+  if (!filePath) return null;
+  const l = filePath.toLowerCase();
+  if (/\.(png|jpe?g|gif|webp|svg|ico)$/.test(l)) return 'image';
+  if (l.endsWith('.pdf')) return 'pdf';
+  return null;
+}
+
 function joinClientPath(dir: string, name: string): string {
   const cleanDir = dir.endsWith('/') ? dir.slice(0, -1) : dir;
   return `${cleanDir}/${name}`.replace(/\/+/g, '/');
-}
-
-interface DiffLine {
-  type: 'same' | 'added' | 'removed';
-  lineNum: number;
-  text: string;
-}
-
-function computeLcsLineDiff(before: string, after: string): DiffLine[] {
-  const oldLines = before.split('\n');
-  const newLines = after.split('\n');
-  const m = oldLines.length;
-  const n = newLines.length;
-
-  // Fallback rápido para arquivos muito grandes (>1500 linhas) mantendo complexidade O(N)
-  if (m * n > 2_250_000) {
-    const maxLen = Math.max(m, n);
-    const diff: DiffLine[] = [];
-    for (let i = 0; i < maxLen; i++) {
-      const a = oldLines[i];
-      const b = newLines[i];
-      if (a === b) {
-        if (a !== undefined) diff.push({ type: 'same', lineNum: i + 1, text: a });
-      } else {
-        if (a !== undefined) diff.push({ type: 'removed', lineNum: i + 1, text: a });
-        if (b !== undefined) diff.push({ type: 'added', lineNum: i + 1, text: b });
-      }
-    }
-    return diff;
-  }
-
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      if (oldLines[i] === newLines[j]) {
-        dp[i]![j] = (dp[i + 1]?.[j + 1] ?? 0) + 1;
-      } else {
-        dp[i]![j] = Math.max(dp[i + 1]?.[j] ?? 0, dp[i]?.[j + 1] ?? 0);
-      }
-    }
-  }
-
-  const diff: DiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (oldLines[i] === newLines[j]) {
-      diff.push({ type: 'same', lineNum: j + 1, text: oldLines[i]! });
-      i++;
-      j++;
-    } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
-      diff.push({ type: 'removed', lineNum: i + 1, text: oldLines[i]! });
-      i++;
-    } else {
-      diff.push({ type: 'added', lineNum: j + 1, text: newLines[j]! });
-      j++;
-    }
-  }
-  while (i < m) {
-    diff.push({ type: 'removed', lineNum: i + 1, text: oldLines[i]! });
-    i++;
-  }
-  while (j < n) {
-    diff.push({ type: 'added', lineNum: j + 1, text: newLines[j]! });
-    j++;
-  }
-  return diff;
 }
 
 export function FilesPage() {
@@ -147,6 +97,7 @@ export function FilesPage() {
   const { theme } = useTheme();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [rootMode, setRootMode] = useState(false);
@@ -156,6 +107,14 @@ export function FilesPage() {
   const [originalContent, setOriginalContent] = useState('');
   const [editorContent, setEditorContent] = useState('');
   const [showDiffDialog, setShowDiffDialog] = useState(false);
+  const [diffMode, setDiffMode] = useState<'unified' | 'side-by-side'>('side-by-side');
+
+  // Terminal acoplado, Tail ao vivo e Seleção em lote
+  const [showTerminal, setShowTerminal] = useState(false);
+  const [tailFilePath, setTailFilePath] = useState<string | null>(null);
+  const [checkedPaths, setCheckedPaths] = useState<Set<string>>(new Set());
+  const [batchMoveCopy, setBatchMoveCopy] = useState<'copy' | 'move' | null>(null);
+  const [batchDestDir, setBatchDestDir] = useState('/');
 
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -172,6 +131,8 @@ export function FilesPage() {
   const [chmodTarget, setChmodTarget] = useState<FileEntry | null>(null);
   const [chmodValue, setChmodValue] = useState('0644');
 
+  const mediaKind = getMediaPreviewKind(selectedFile);
+
   const listQuery = useQuery({
     queryKey: queryKeys.files.list(currentPath, rootMode),
     queryFn: () => filesApi.list(currentPath, rootMode),
@@ -180,13 +141,17 @@ export function FilesPage() {
   const fileQuery = useQuery({
     queryKey: selectedFile ? queryKeys.files.read(selectedFile, rootMode) : ['files', 'read', 'none'],
     queryFn: () => filesApi.read(selectedFile!, rootMode),
-    enabled: Boolean(selectedFile),
+    enabled: Boolean(selectedFile) && !mediaKind,
   });
+
+  useEffect(() => {
+    setCheckedPaths(new Set());
+  }, [currentPath, rootMode]);
 
   const currentFileKey = selectedFile ? `${rootMode ? 'root' : 'app'}:${selectedFile}` : null;
 
   useEffect(() => {
-    if (!currentFileKey) {
+    if (!currentFileKey || mediaKind) {
       setLoadedFileKey(null);
       setOriginalContent('');
       setEditorContent('');
@@ -201,20 +166,26 @@ export function FilesPage() {
       setOriginalContent('');
       setEditorContent('');
     }
-  }, [currentFileKey, fileQuery.data, fileQuery.isSuccess, fileQuery.isError]);
+  }, [currentFileKey, mediaKind, fileQuery.data, fileQuery.isSuccess, fileQuery.isError]);
 
   const isEditorSynced = Boolean(
     currentFileKey &&
+      !mediaKind &&
       loadedFileKey === currentFileKey &&
       fileQuery.isSuccess &&
       !fileQuery.data?.isBinary,
   );
   const isDirty = Boolean(isEditorSynced && editorContent !== originalContent);
 
-  const selectFileSafely = (nextPath: string | null) => {
+  const selectFileSafely = async (nextPath: string | null) => {
     if (nextPath === selectedFile) return;
-    if (isDirty && !window.confirm('Existem alterações não salvas no arquivo atual. Descartar e trocar de arquivo?')) {
-      return;
+    if (isDirty) {
+      const ok = await confirm({
+        title: 'Descartar alterações não salvas?',
+        description: 'Existem modificações não salvas no editor atual. Deseja descartá-las e trocar de arquivo?',
+        confirmLabel: 'Descartar',
+      });
+      if (!ok) return;
     }
     setShowDiffDialog(false);
     setLoadedFileKey(null);
@@ -324,6 +295,28 @@ export function FilesPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir.'),
   });
 
+  const batchMutation = useMutation({
+    mutationFn: (vars: { action: 'delete' | 'copy' | 'move'; destinationDir?: string }) =>
+      filesApi.batch({
+        action: vars.action,
+        paths: Array.from(checkedPaths),
+        destinationDir: vars.destinationDir,
+        rootMode,
+      }),
+    onSuccess: (res) => {
+      toast.success(
+        `Lote (${res.action}): ${res.processed} item(ns) processado(s)${res.errors.length ? `, ${res.errors.length} erro(s)` : ''}.`,
+      );
+      if (res.errors.length > 0) {
+        toast.error(res.errors[0]);
+      }
+      setCheckedPaths(new Set());
+      setBatchMoveCopy(null);
+      invalidateDir();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro na operação em lote.'),
+  });
+
   const chmodMutation = useMutation({
     mutationFn: () =>
       filesApi.chmod({
@@ -370,6 +363,15 @@ export function FilesPage() {
     setEditorContent('');
     setSelectedFile(null);
     setSearchResults(null);
+    setShowTerminal(false);
+  };
+
+  const handleToggleTerminal = async () => {
+    if (!showTerminal && rootMode && !session?.sudoActive) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    setShowTerminal((v) => !v);
   };
 
   const handleUploadFiles = async (fileList: FileList | null) => {
@@ -392,7 +394,6 @@ export function FilesPage() {
     invalidateDir();
   };
 
-  // Atalho Ctrl+S no editor
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && canSave) {
@@ -427,13 +428,37 @@ export function FilesPage() {
     [selectedFile],
   );
 
+  const entries = listQuery.data?.entries ?? [];
+  const allChecked = entries.length > 0 && checkedPaths.size === entries.length;
+
+  const toggleCheck = (filePath: string) => {
+    setCheckedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(filePath)) next.delete(filePath);
+      else next.add(filePath);
+      return next;
+    });
+  };
+
+  const toggleAllChecked = () => {
+    if (allChecked) setCheckedPaths(new Set());
+    else setCheckedPaths(new Set(entries.map((e) => e.path)));
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Explorador de Arquivos (Mini-IDE)"
-        description="Upload/download streaming real, editor CodeMirror 6 multi-linguagem com diff e modo Raiz / protegido por PIN."
+        description="Editor CodeMirror 6 com diff side-by-side, terminal acoplado na pasta, ações em lote, preview de mídia e tail -F ao vivo."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant={showTerminal ? 'default' : 'outline'}
+              onClick={() => void handleToggleTerminal()}
+            >
+              <Terminal className="h-3.5 w-3.5" /> {showTerminal ? 'Ocultar Terminal' : 'Terminal Aqui'}
+            </Button>
             <label className="flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs">
               <Switch checked={rootMode} onCheckedChange={(c) => void handleToggleRootMode(c)} />
               <span className="font-mono">{rootMode ? 'Modo Raiz (/)' : 'Escopo /aplicacoes'}</span>
@@ -537,6 +562,68 @@ export function FilesPage() {
             </div>
           </div>
 
+          {/* Barra de Seleção em Lote */}
+          {checkedPaths.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs">
+              <span className="font-mono font-semibold">{checkedPaths.size} item(ns) selecionado(s)</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => {
+                    void filesApi
+                      .downloadBatchZip(Array.from(checkedPaths), rootMode)
+                      .catch((e) => toast.error(e instanceof Error ? e.message : 'Erro no ZIP.'));
+                  }}
+                >
+                  <Download className="h-3 w-3" /> ZIP
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => {
+                    setBatchDestDir(currentPath);
+                    setBatchMoveCopy('copy');
+                  }}
+                >
+                  <Copy className="h-3 w-3" /> Copiar
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => {
+                    setBatchDestDir(currentPath);
+                    setBatchMoveCopy('move');
+                  }}
+                >
+                  <FolderInput className="h-3 w-3" /> Mover
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 px-2 text-xs"
+                  disabled={batchMutation.isPending}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: `Excluir ${checkedPaths.size} item(ns) em lote?`,
+                      description: Array.from(checkedPaths).slice(0, 6).join('\n'),
+                      confirmLabel: 'Excluir Tudo (PIN)',
+                    });
+                    if (ok) batchMutation.mutate({ action: 'delete' });
+                  }}
+                >
+                  <Trash2 className="h-3 w-3" /> Excluir (PIN)
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setCheckedPaths(new Set())}>
+                  Limpar
+                </Button>
+              </div>
+            </div>
+          )}
+
           <form
             className="flex gap-2"
             onSubmit={(e) => {
@@ -590,7 +677,7 @@ export function FilesPage() {
                   <button
                     key={`${m.path}-${m.line}-${idx}`}
                     type="button"
-                    onClick={() => selectFileSafely(m.path)}
+                    onClick={() => void selectFileSafely(m.path)}
                     className="flex w-full items-start gap-2 rounded px-2 py-1 text-left hover:bg-muted"
                   >
                     <span className="shrink-0 text-primary">
@@ -605,9 +692,8 @@ export function FilesPage() {
         </CardContent>
       </Card>
 
-      {/* Split Pane: Lista de Arquivos + Editor CodeMirror 6 */}
+      {/* Split Pane: Lista de Arquivos + Editor / Media Preview */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
-        {/* Lista com Drag & Drop Upload */}
         <Card
           className={isDragging ? 'ring-2 ring-primary' : ''}
           onDragOver={(e) => {
@@ -626,8 +712,16 @@ export function FilesPage() {
           }}
         >
           <CardHeader className="pb-2">
-            <CardTitle className="flex items-center justify-between text-xs font-mono text-muted-foreground">
-              <span>{listQuery.data?.entries.length ?? 0} item(ns) · Arraste arquivos para upload</span>
+            <CardTitle className="flex items-center justify-between gap-2 text-xs font-mono text-muted-foreground">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={allChecked}
+                  onChange={toggleAllChecked}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                <span>{entries.length} item(ns) · Arraste para upload</span>
+              </label>
               <span className="truncate">{listQuery.data?.baseDir}</span>
             </CardTitle>
           </CardHeader>
@@ -640,12 +734,13 @@ export function FilesPage() {
               <p className="p-6 text-center text-xs text-rose-500">
                 {listQuery.error instanceof ApiClientError ? listQuery.error.message : 'Erro ao listar diretório.'}
               </p>
-            ) : !listQuery.data?.entries.length ? (
+            ) : !entries.length ? (
               <p className="py-16 text-center text-xs text-muted-foreground">Diretório vazio.</p>
             ) : (
               <div className="max-h-[560px] divide-y overflow-y-auto font-mono text-xs">
-                {listQuery.data.entries.map((entry) => {
+                {entries.map((entry) => {
                   const isSelected = selectedFile === entry.path;
+                  const entryMedia = getMediaPreviewKind(entry.name);
                   return (
                     <div
                       key={entry.path}
@@ -653,19 +748,27 @@ export function FilesPage() {
                         isSelected ? 'bg-primary/10' : ''
                       }`}
                     >
+                      <input
+                        type="checkbox"
+                        checked={checkedPaths.has(entry.path)}
+                        onChange={() => toggleCheck(entry.path)}
+                        className="h-3.5 w-3.5 shrink-0 accent-primary"
+                      />
                       <button
                         type="button"
                         onClick={() => {
                           if (entry.isDirectory) {
                             setCurrentPath(entry.path);
                           } else {
-                            selectFileSafely(entry.path);
+                            void selectFileSafely(entry.path);
                           }
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
                         {entry.isDirectory ? (
                           <Folder className="h-4 w-4 shrink-0 text-amber-500" />
+                        ) : entryMedia ? (
+                          <ImageIcon className="h-4 w-4 shrink-0 text-sky-400" />
                         ) : (
                           <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
                         )}
@@ -686,6 +789,17 @@ export function FilesPage() {
                       </button>
 
                       <div className="flex shrink-0 items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                        {!entry.isDirectory && !entryMedia && !isArchiveName(entry.name) && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-emerald-500"
+                            title="Tail ao vivo (tail -F)"
+                            onClick={() => setTailFilePath(entry.path)}
+                          >
+                            <Activity className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         {!entry.isDirectory && isArchiveName(entry.name) && (
                           <Button
                             size="icon"
@@ -735,10 +849,13 @@ export function FilesPage() {
                           variant="ghost"
                           className="h-7 w-7 text-rose-500"
                           title="Excluir (PIN)"
-                          onClick={() => {
-                            if (window.confirm(`Excluir permanentemente "${entry.path}"?`)) {
-                              deleteMutation.mutate(entry);
-                            }
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: `Excluir "${entry.name}"?`,
+                              description: `Caminho: ${entry.path}\nEsta operação não pode ser desfeita.`,
+                              confirmLabel: 'Excluir (PIN)',
+                            });
+                            if (ok) deleteMutation.mutate(entry);
                           }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -752,45 +869,78 @@ export function FilesPage() {
           </CardContent>
         </Card>
 
-        {/* Editor CodeMirror 6 */}
+        {/* Editor CodeMirror 6 / Preview de Mídia */}
         <Card className="flex flex-col overflow-hidden">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b py-2.5">
             <div className="flex min-w-0 items-center gap-2">
-              <FileCode2 className="h-4 w-4 shrink-0 text-primary" />
+              {mediaKind ? (
+                <ImageIcon className="h-4 w-4 shrink-0 text-sky-400" />
+              ) : (
+                <FileCode2 className="h-4 w-4 shrink-0 text-primary" />
+              )}
               <span className="truncate font-mono text-xs font-semibold">
-                {selectedFile ?? 'Selecione um arquivo para editar'}
+                {selectedFile ?? 'Selecione um arquivo para editar ou visualizar'}
               </span>
               {isDirty && <Badge variant="warning">Modificado</Badge>}
             </div>
-            {isEditorSynced && (
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5">
+              {selectedFile && !mediaKind && (
                 <Button
                   size="sm"
-                  variant="outline"
-                  className="h-7 px-2 text-xs"
-                  disabled={!isDirty}
-                  onClick={() => setShowDiffDialog(true)}
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-emerald-500"
+                  onClick={() => setTailFilePath(selectedFile)}
                 >
-                  <GitCompareArrows className="h-3 w-3" /> Diff
+                  <Activity className="h-3 w-3" /> Tail -F
                 </Button>
-                <Button
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  disabled={!canSave}
-                  onClick={triggerSave}
-                >
-                  <Save className="h-3 w-3" /> Salvar
-                </Button>
-              </div>
-            )}
+              )}
+              {isEditorSynced && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    disabled={!isDirty}
+                    onClick={() => setShowDiffDialog(true)}
+                  >
+                    <GitCompareArrows className="h-3 w-3" /> Diff
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    disabled={!canSave}
+                    onClick={triggerSave}
+                  >
+                    <Save className="h-3 w-3" /> Salvar
+                  </Button>
+                </>
+              )}
+            </div>
           </CardHeader>
           <CardContent className="flex-1 p-0">
             {!selectedFile ? (
               <div className="flex h-[540px] flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
                 <FileCode2 className="h-8 w-8 opacity-40" />
-                <p>Clique em qualquer arquivo de texto à esquerda para abrir no CodeMirror 6.</p>
-                <p>Suporte nativo a YAML, JSON, JS/TS, Python, Markdown, .env, .sh e .properties.</p>
+                <p>Clique em qualquer arquivo de texto, imagem ou PDF à esquerda.</p>
+                <p>Suporte nativo a YAML, JSON, JS/TS, Python, Markdown, .env, imagens, PDF e tail -F ao vivo.</p>
               </div>
+            ) : mediaKind === 'image' ? (
+              <div className="flex h-[540px] flex-col items-center justify-center gap-3 overflow-auto bg-zinc-950/60 p-4">
+                <img
+                  src={filesApi.previewUrl(selectedFile, rootMode)}
+                  alt={selectedFile}
+                  className="max-h-[460px] max-w-full rounded-md border object-contain shadow"
+                />
+                <Button size="sm" variant="outline" onClick={() => void handleDownload(selectedFile)}>
+                  <Download className="h-3.5 w-3.5" /> Baixar Imagem
+                </Button>
+              </div>
+            ) : mediaKind === 'pdf' ? (
+              <iframe
+                title={selectedFile}
+                src={filesApi.previewUrl(selectedFile, rootMode)}
+                className="h-[540px] w-full border-0"
+              />
             ) : fileQuery.isLoading || (!fileQuery.isError && !fileQuery.data?.isBinary && !isEditorSynced) ? (
               <div className="p-4">
                 <Skeleton className="h-[500px] w-full" />
@@ -820,8 +970,7 @@ export function FilesPage() {
               <div>
                 {fileQuery.data?.truncated && (
                   <div className="border-b bg-amber-500/10 px-3 py-1.5 text-xs text-amber-600 dark:text-amber-300">
-                    Arquivo maior que 2 MiB (visualização parcial somente leitura). Use o download streaming para
-                    baixar o arquivo completo.
+                    Arquivo maior que 2 MiB (visualização parcial somente leitura). Use Tail -F ou Download.
                   </div>
                 )}
                 <CodeMirror
@@ -845,18 +994,90 @@ export function FilesPage() {
         </Card>
       </div>
 
-      {/* Dialog Preview Diff antes de salvar */}
+      {/* Terminal Acoplado na Pasta Atual */}
+      {showTerminal && (
+        <InlineTerminalDrawer
+          cwd={currentPath}
+          rootMode={rootMode}
+          onClose={() => setShowTerminal(false)}
+        />
+      )}
+
+      {/* Tail -F Ao Vivo */}
+      <FileTailDialog
+        filePath={tailFilePath}
+        rootMode={rootMode}
+        onClose={() => setTailFilePath(null)}
+      />
+
+      {/* Dialog Preview Diff (Unificado & Side-by-Side) */}
       <Dialog open={showDiffDialog} onOpenChange={setShowDiffDialog}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="max-w-5xl">
           <DialogHeader>
-            <DialogTitle className="font-mono text-sm">Diff antes de Salvar — {selectedFile}</DialogTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+              <DialogTitle className="font-mono text-sm">Diff antes de Salvar — {selectedFile}</DialogTitle>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant={diffMode === 'side-by-side' ? 'default' : 'outline'}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setDiffMode('side-by-side')}
+                >
+                  Lado a Lado
+                </Button>
+                <Button
+                  size="sm"
+                  variant={diffMode === 'unified' ? 'default' : 'outline'}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setDiffMode('unified')}
+                >
+                  Unificado
+                </Button>
+              </div>
+            </div>
             <DialogDescription>Revise as linhas alteradas antes de gravar no disco da VM.</DialogDescription>
           </DialogHeader>
-          <div className="max-h-[55vh] overflow-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
-            {diffLines.filter((l) => l.type !== 'same').length === 0 ? (
-              <p className="text-zinc-400">Nenhuma diferença detectada.</p>
-            ) : (
-              diffLines.map((line, i) => (
+
+          {diffLines.filter((l) => l.type !== 'same').length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">Nenhuma diferença detectada.</p>
+          ) : diffMode === 'side-by-side' ? (
+            <div className="grid max-h-[55vh] grid-cols-2 gap-2 overflow-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
+              <div className="space-y-0.5 border-r border-zinc-800 pr-2">
+                <div className="mb-1 text-[10px] font-semibold uppercase text-zinc-400">Original (Disco)</div>
+                {diffLines
+                  .filter((l) => l.type !== 'added')
+                  .map((line, i) => (
+                    <div
+                      key={i}
+                      className={line.type === 'removed' ? 'bg-rose-500/20 text-rose-300' : 'text-zinc-500'}
+                    >
+                      <span className="mr-2 inline-block w-7 select-none text-right opacity-60">
+                        {line.lineNum}
+                      </span>
+                      <span className="whitespace-pre-wrap break-all">{line.text}</span>
+                    </div>
+                  ))}
+              </div>
+              <div className="space-y-0.5 pl-1">
+                <div className="mb-1 text-[10px] font-semibold uppercase text-zinc-400">Proposto (Editor)</div>
+                {diffLines
+                  .filter((l) => l.type !== 'removed')
+                  .map((line, i) => (
+                    <div
+                      key={i}
+                      className={line.type === 'added' ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-500'}
+                    >
+                      <span className="mr-2 inline-block w-7 select-none text-right opacity-60">
+                        {line.lineNum}
+                      </span>
+                      <span className="whitespace-pre-wrap break-all">{line.text}</span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          ) : (
+            <div className="max-h-[55vh] overflow-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
+              {diffLines.map((line, i) => (
                 <div
                   key={i}
                   className={
@@ -873,15 +1094,51 @@ export function FilesPage() {
                   </span>
                   <span className="whitespace-pre-wrap break-all">{line.text}</span>
                 </div>
-              ))
-            )}
-          </div>
+              ))}
+            </div>
+          )}
+
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowDiffDialog(false)}>
               Voltar ao Editor
             </Button>
             <Button disabled={!canSave} onClick={triggerSave}>
               Confirmar e Salvar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Copiar / Mover em Lote */}
+      <Dialog open={Boolean(batchMoveCopy)} onOpenChange={(o) => !o && setBatchMoveCopy(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-sm">
+              {batchMoveCopy === 'move' ? 'Mover' : 'Copiar'} {checkedPaths.size} item(ns)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Informe o diretório de destino ({rootMode ? 'caminho absoluto' : 'relativo a /aplicacoes'}).
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            value={batchDestDir}
+            onChange={(e) => setBatchDestDir(e.target.value)}
+            placeholder="/subpasta"
+            className="font-mono text-xs"
+            autoFocus
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBatchMoveCopy(null)}>
+              Cancelar
+            </Button>
+            <Button
+              disabled={!batchDestDir.trim() || batchMutation.isPending}
+              onClick={() =>
+                batchMoveCopy &&
+                batchMutation.mutate({ action: batchMoveCopy, destinationDir: batchDestDir.trim() })
+              }
+            >
+              {batchMoveCopy === 'move' ? 'Mover Agora' : 'Copiar Agora'}
             </Button>
           </DialogFooter>
         </DialogContent>

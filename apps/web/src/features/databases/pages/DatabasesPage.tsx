@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { DatabaseInstance } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -35,6 +36,7 @@ export function DatabasesPage() {
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
+  const confirm = useConfirm();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -334,11 +336,13 @@ export function DatabasesPage() {
             <Button
               variant="destructive"
               disabled={!restoreFile || restoreMutation.isPending}
-              onClick={() => {
+              onClick={async () => {
                 if (
-                  window.confirm(
-                    `ATENÇÃO: restaurar o dump vai sobrescrever dados em "${restoreInstance?.name}". Continuar?`,
-                  )
+                  await confirm({
+                    title: `Restaurar dump em "${restoreInstance?.name}"?`,
+                    description: 'ATENÇÃO: restaurar o dump sobrescreverá dados existentes nesta instância.',
+                    confirmLabel: 'Restaurar Agora',
+                  })
                 ) {
                   restoreMutation.mutate();
                 }

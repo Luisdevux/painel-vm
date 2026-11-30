@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -28,6 +29,7 @@ import { k8sApi } from '../api/k8s.api';
 
 export function StorageImagesPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [selectedNs, setSelectedNs] = useState('all');
   const [imageSearch, setImageSearch] = useState('');
   const [onlyDangling, setOnlyDangling] = useState(false);
@@ -230,11 +232,14 @@ export function StorageImagesPage() {
                                 className="h-7 px-2 text-rose-500"
                                 title="Excluir PVC (PIN)"
                                 disabled={deletePvcMutation.isPending}
-                                onClick={() => {
+                                onClick={async () => {
                                   if (
-                                    window.confirm(
-                                      `ATENÇÃO: excluir PVC ${pvc.namespace}/${pvc.name} pode causar perda definitiva dos dados persistentes. Continuar?`,
-                                    )
+                                    await confirm({
+                                      title: `Excluir PVC "${pvc.name}"?`,
+                                      description: `Namespace: ${pvc.namespace}\nATENÇÃO: excluir o PVC pode causar perda definitiva dos dados persistentes.`,
+                                      confirmLabel: 'Excluir PVC',
+                                      requireTypedText: pvc.name,
+                                    })
                                   ) {
                                     deletePvcMutation.mutate({ ns: pvc.namespace, name: pvc.name });
                                   }
@@ -285,8 +290,8 @@ export function StorageImagesPage() {
                   size="sm"
                   variant="outline"
                   disabled={pruneMutation.isPending}
-                  onClick={() => {
-                    if (window.confirm('Remover imagens containerd não utilizadas (dangling)?')) {
+                  onClick={async () => {
+                    if (await confirm('Remover imagens containerd não utilizadas (dangling)?')) {
                       pruneMutation.mutate();
                     }
                   }}
@@ -370,8 +375,8 @@ export function StorageImagesPage() {
                                 className="h-7 px-2 text-rose-500"
                                 title="Remover imagem (PIN)"
                                 disabled={deleteImageMutation.isPending}
-                                onClick={() => {
-                                  if (window.confirm(`Remover imagem ${img.repo}:${img.tag} (${shortId})?`)) {
+                                onClick={async () => {
+                                  if (await confirm(`Remover imagem ${img.repo}:${img.tag} (${shortId})?`)) {
                                     deleteImageMutation.mutate(img.id);
                                   }
                                 }}

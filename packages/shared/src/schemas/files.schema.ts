@@ -76,6 +76,20 @@ export const FileSearchResponseSchema = z.object({
   truncated: z.boolean(),
 });
 
+export const FileBatchActionSchema = z.enum(['delete', 'copy', 'move']);
+
+export const FileBatchBodySchema = z.object({
+  action: FileBatchActionSchema,
+  paths: z.array(z.string().min(1).max(1024)).min(1).max(100),
+  destinationDir: z.string().max(1024).optional(),
+  rootMode: z.boolean().default(false),
+});
+
+export const FileBatchZipBodySchema = z.object({
+  paths: z.array(z.string().min(1).max(1024)).min(1).max(100),
+  rootMode: z.boolean().default(false),
+});
+
 export type FileEntry = z.infer<typeof FileEntrySchema>;
 export type FileListResponse = z.infer<typeof FileListResponseSchema>;
 export type FileReadResponse = z.infer<typeof FileReadResponseSchema>;
@@ -87,3 +101,6 @@ export type FileChmodBody = z.infer<typeof FileChmodBodySchema>;
 export type FileExtractBody = z.infer<typeof FileExtractBodySchema>;
 export type FileSearchMatch = z.infer<typeof FileSearchMatchSchema>;
 export type FileSearchResponse = z.infer<typeof FileSearchResponseSchema>;
+export type FileBatchAction = z.infer<typeof FileBatchActionSchema>;
+export type FileBatchBody = z.infer<typeof FileBatchBodySchema>;
+export type FileBatchZipBody = z.infer<typeof FileBatchZipBodySchema>;

@@ -1,0 +1,18 @@
+{
+  "name": "VM Control — Console de Operações",
+  "short_name": "VM Control",
+  "description": "Painel completo de administração Zero-SSH para VM Oracle ARM64, Kubernetes K3s, Docker, Backups e Observabilidade.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

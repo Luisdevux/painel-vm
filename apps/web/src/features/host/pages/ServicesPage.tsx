@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { JournalEntry, SystemdAction } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -56,6 +57,7 @@ WantedBy=multi-user.target
 
 export function ServicesPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [activeTab, setActiveTab] = useState('services');
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState<'all' | 'active' | 'failed' | 'inactive'>('all');
@@ -536,8 +538,8 @@ export function ServicesPage() {
                   variant="destructive"
                   size="sm"
                   disabled={deleteUnitFileMutation.isPending}
-                  onClick={() => {
-                    if (window.confirm(`Desabilitar e excluir ${unitFileName}?`)) {
+                  onClick={async () => {
+                    if (await confirm(`Desabilitar e excluir ${unitFileName}?`)) {
                       deleteUnitFileMutation.mutate(unitFileName);
                     }
                   }}

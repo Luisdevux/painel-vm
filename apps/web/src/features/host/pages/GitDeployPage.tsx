@@ -12,6 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -25,6 +26,7 @@ import { hostApi } from '../api/host.api';
 
 export function GitDeployPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
   const [cloneUrl, setCloneUrl] = useState('');
   const [cloneFolder, setCloneFolder] = useState('');
@@ -193,11 +195,15 @@ export function GitDeployPage() {
             <Button
               size="sm"
               disabled={runSelfUpdateMutation.isPending || Boolean(su?.updateRunning)}
-              onClick={() => {
+              onClick={async () => {
                 if (
-                  window.confirm(
-                    'Iniciar git pull + build + restart automático do vmcontrol.service na VM? A conexão cairá por ~3s no restart.',
-                  )
+                  await confirm({
+                    title: 'Atualizar VM Control agora?',
+                    description:
+                      'Inicia git pull + build + restart automático do vmcontrol.service na VM. A conexão cairá por ~3s no restart.',
+                    confirmLabel: 'Atualizar Agora',
+                    variant: 'default',
+                  })
                 ) {
                   runSelfUpdateMutation.mutate();
                 }
@@ -266,11 +272,13 @@ export function GitDeployPage() {
                         variant="outline"
                         className="h-6 px-2 text-[11px]"
                         disabled={rollbackMutation.isPending || Boolean(su.updateRunning)}
-                        onClick={() => {
+                        onClick={async () => {
                           if (
-                            window.confirm(
-                              `Fazer ROLLBACK (git reset --hard + rebuild) do painel para ${c.shortHash} ("${c.subject}")?`,
-                            )
+                            await confirm({
+                              title: `Rollback para ${c.shortHash}?`,
+                              description: `Executa git reset --hard + rebuild para "${c.subject}".`,
+                              confirmLabel: 'Executar Rollback',
+                            })
                           ) {
                             rollbackMutation.mutate(c.hash);
                           }

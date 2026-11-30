@@ -71,6 +71,7 @@ import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js
 import { registerSystemRoutes } from './presentation/routes/system.routes.js';
 import { registerDockerExecWs } from './presentation/ws/docker-exec.ws.js';
 import { registerDockerLogsWs } from './presentation/ws/docker-logs.ws.js';
+import { registerFilesTailWs } from './presentation/ws/files-tail.ws.js';
 import { registerHostJournalWs } from './presentation/ws/host-journal.ws.js';
 import { registerHostPackagesWs } from './presentation/ws/host-packages.ws.js';
 import { registerHostTerminalWs } from './presentation/ws/host-terminal.ws.js';
@@ -113,6 +114,9 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
               fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
               imgSrc: ["'self'", 'data:', 'blob:'],
               connectSrc: ["'self'", 'wss:', 'ws:'],
+              frameSrc: ["'self'", 'blob:'],
+              workerSrc: ["'self'"],
+              manifestSrc: ["'self'"],
               frameAncestors: ["'none'"],
               objectSrc: ["'none'"],
               baseUri: ["'self'"],
@@ -305,7 +309,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       projects: projectsService,
       audit,
     });
-    await registerHostTerminalWs(protectedApp, { ptyManager, audit });
+    await registerHostTerminalWs(protectedApp, {
+      ptyManager,
+      audit,
+      aplicacoesRoot: env.APLICACOES_ROOT,
+    });
+    await registerFilesTailWs(protectedApp, { aplicacoesRoot: env.APLICACOES_ROOT });
     await registerK8sExecWs(protectedApp, { provider: k8sProvider, audit });
     await registerK8sLogsWs(protectedApp, { provider: k8sProvider });
     await registerDockerExecWs(protectedApp, { client: dockerClient, audit });

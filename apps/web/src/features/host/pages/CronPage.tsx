@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock, Play, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CronRunResult } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -23,6 +24,7 @@ const PRESETS = [
 
 export function CronPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [schedule, setSchedule] = useState('0 */6 * * *');
   const [command, setCommand] = useState('');
   const [comment, setComment] = useState('');
@@ -197,8 +199,8 @@ export function CronPage() {
                       variant="ghost"
                       className="h-8 w-8 text-muted-foreground hover:text-destructive"
                       disabled={deleteMutation.isPending || toggleMutation.isPending}
-                      onClick={() => {
-                        if (window.confirm('Remover este cron job?')) {
+                      onClick={async () => {
+                        if (await confirm({ title: 'Remover cron job?', description: `${job.schedule} ${job.command}` })) {
                           deleteMutation.mutate(job.index);
                         }
                       }}

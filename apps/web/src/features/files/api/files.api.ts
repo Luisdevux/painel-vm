@@ -1,5 +1,6 @@
 import type {
   ErrorCode,
+  FileBatchBody,
   FileChmodBody,
   FileDeleteBody,
   FileExtractBody,
@@ -104,6 +105,28 @@ export const filesApi = {
     apiClient.post<{ extractedTo: string; entriesCount: number }>('/api/files/extract', body),
   downloadUrl: (filePath: string, rootMode: boolean) =>
     `/api/files/download?path=${encodeURIComponent(filePath)}&rootMode=${rootMode ? 'true' : 'false'}`,
+  previewUrl: (filePath: string, rootMode: boolean) =>
+    `/api/files/preview?path=${encodeURIComponent(filePath)}&rootMode=${rootMode ? 'true' : 'false'}`,
+  batch: (body: FileBatchBody) =>
+    apiClient.post<{ action: string; processed: number; errors: string[] }>('/api/files/batch', body),
+  downloadBatchZip: async (paths: string[], rootMode: boolean) => {
+    const res = await fetch('/api/files/batch/zip', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, rootMode }),
+    });
+    if (!res.ok) {
+      throw new ApiClientError(res.status, 'INTERNAL_ERROR', 'Falha ao gerar ZIP da seleção.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `selecao-${paths.length}-itens.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
   upload: (
     dirPath: string,
     rootMode: boolean,

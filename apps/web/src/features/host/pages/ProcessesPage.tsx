@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, Search, Skull, Square } from 'lucide-react';
 import { toast } from 'sonner';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,6 +19,7 @@ type SortKey = 'cpu' | 'mem' | 'pid';
 
 export function ProcessesPage() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('cpu');
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -56,8 +58,16 @@ export function ProcessesPage() {
     });
   }, [data?.processes, search, sortBy]);
 
-  const handleSignal = (pid: number, command: string, signal: 'SIGTERM' | 'SIGKILL') => {
-    if (!window.confirm(`Enviar ${signal} para PID ${pid} (${command.slice(0, 60)})?`)) return;
+  const handleSignal = async (pid: number, command: string, signal: 'SIGTERM' | 'SIGKILL') => {
+    if (
+      !(await confirm({
+        title: `Enviar ${signal} para PID ${pid}?`,
+        description: command.slice(0, 120),
+        confirmLabel: `Enviar ${signal}`,
+      }))
+    ) {
+      return;
+    }
     signalMutation.mutate({ pid, signal });
   };
 

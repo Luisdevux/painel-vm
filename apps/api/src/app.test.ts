@@ -556,4 +556,41 @@ describe('API Integration (Fase 1)', () => {
     expect(savedCf.json().configured).toBe(true);
     expect(savedCf.body).not.toContain('cf-super-secret-token-xyz');
   });
+
+  it('suporta operações em lote da Mini-IDE (copy, zip, delete protegido por PIN)', async () => {
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/write',
+      payload: { path: '/batch-a.txt', rootMode: false, content: 'alpha' },
+    });
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/mkdir',
+      payload: { path: '/dest-lote', rootMode: false },
+    });
+
+    const copied = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/batch',
+      payload: { action: 'copy', paths: ['/batch-a.txt'], destinationDir: '/dest-lote', rootMode: false },
+    });
+    expect(copied.statusCode).toBe(200);
+    expect(copied.json()).toMatchObject({ action: 'copy', processed: 1, errors: [] });
+
+    const zipped = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/batch/zip',
+      payload: { paths: ['/batch-a.txt'], rootMode: false },
+    });
+    expect(zipped.statusCode).toBe(200);
+    expect(zipped.headers['content-type']).toContain('application/zip');
+
+    const blockedDelete = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/files/batch',
+      payload: { action: 'delete', paths: ['/batch-a.txt'], rootMode: false },
+    });
+    expect(blockedDelete.statusCode).toBe(403);
+    expect(blockedDelete.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });

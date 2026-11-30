@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AlertChannelType, AlertMetricType, AlertSeverity } from '@vmcontrol/shared';
+import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -38,6 +39,7 @@ const CHANNEL_LABELS: Record<AlertChannelType, string> = {
 };
 
 export function AlertsPanel() {
+  const confirm = useConfirm();
   const { data, isLoading } = useAlertsOverview();
   const {
     evaluate,
@@ -270,8 +272,8 @@ export function AlertsPanel() {
                       variant="ghost"
                       className="h-7 w-7 text-rose-500"
                       disabled={deleteChannel.isPending}
-                      onClick={() => {
-                        if (window.confirm(`Remover canal "${ch.name}"?`)) {
+                      onClick={async () => {
+                        if (await confirm(`Remover canal "${ch.name}"?`)) {
                           deleteChannel.mutate(ch.id);
                         }
                       }}
@@ -408,8 +410,8 @@ export function AlertsPanel() {
                     variant="ghost"
                     className="h-7 w-7 text-muted-foreground hover:text-destructive"
                     disabled={deleteRule.isPending}
-                    onClick={() => {
-                      if (window.confirm(`Remover regra "${rule.name}"?`)) {
+                    onClick={async () => {
+                      if (await confirm(`Remover regra "${rule.name}"?`)) {
                         deleteRule.mutate(rule.id);
                       }
                     }}
