@@ -266,6 +266,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       configNet: k8sConfigNet,
       yaml: k8sYaml,
       audit,
+      repoRoot: env.repoRoot,
+      kubeconfigPath: env.KUBECONFIG_PATH,
     });
     await registerDockerRoutes(protectedApp, {
       docker: dockerService,

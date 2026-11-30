@@ -6,8 +6,9 @@ import type {
   DockerStack,
   DockerStackAction,
   DockerStackFilesResponse,
+  DockerStackTemplate,
 } from '@vmcontrol/shared';
-import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import {
   assertSafeComposeYaml,
   assertValidStackName,
@@ -270,5 +271,104 @@ export class DockerComposeService {
     });
     const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
     return { ok: true, output: combined || `docker compose ${action} concluído.` };
+  }
+
+  async deleteStack(rawName: string): Promise<void> {
+    const name = assertValidStackName(rawName);
+    const diskStacks = await this.scanComposeDirectories();
+    const found = diskStacks.get(name);
+    if (!found) {
+      throw new NotFoundError(`Stack "${name}" não encontrada em disco.`);
+    }
+    const realStacksBase = fs.existsSync(this.defaultStacksDir)
+      ? fs.realpathSync(this.defaultStacksDir)
+      : path.resolve(this.defaultStacksDir);
+    const realTarget = fs.realpathSync(found.dirPath);
+    if (!realTarget.startsWith(realStacksBase + path.sep)) {
+      throw new ForbiddenError(
+        'Por segurança, apenas stacks criadas dentro de docker-stacks/ podem ser excluídas pela UI.',
+      );
+    }
+
+    // Tenta derrubar containers antes de remover os arquivos
+    await this.runAction(name, 'down').catch(() => undefined);
+    await fsp.rm(realTarget, { recursive: true, force: true });
+  }
+
+  listTemplates(): DockerStackTemplate[] {
+    return [
+      {
+        id: 'postgres',
+        name: 'PostgreSQL 16',
+        category: 'Banco de Dados',
+        description: 'PostgreSQL 16 Alpine com volume persistente e healthcheck.',
+        defaultStackName: 'postgres',
+        composeYaml: `services:\n  postgres:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: \${POSTGRES_USER:-admin}\n      POSTGRES_PASSWORD: \${POSTGRES_PASSWORD:-troque_esta_senha}\n      POSTGRES_DB: \${POSTGRES_DB:-app}\n    ports:\n      - "\${PG_PORT:-5432}:5432"\n    volumes:\n      - pgdata:/var/lib/postgresql/data\nvolumes:\n  pgdata:\n`,
+        defaultEnv: 'POSTGRES_USER=admin\nPOSTGRES_PASSWORD=troque_esta_senha\nPOSTGRES_DB=app\nPG_PORT=5432\n',
+      },
+      {
+        id: 'redis',
+        name: 'Redis 7',
+        category: 'Cache / Fila',
+        description: 'Redis 7 com persistência AOF e autenticação por senha.',
+        defaultStackName: 'redis',
+        composeYaml: `services:\n  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    command: ["redis-server", "--appendonly", "yes", "--requirepass", "\${REDIS_PASSWORD:-troque_esta_senha}"]\n    ports:\n      - "\${REDIS_PORT:-6379}:6379"\n    volumes:\n      - redisdata:/data\nvolumes:\n  redisdata:\n`,
+        defaultEnv: 'REDIS_PASSWORD=troque_esta_senha\nREDIS_PORT=6379\n',
+      },
+      {
+        id: 'mongodb',
+        name: 'MongoDB 7',
+        category: 'Banco de Dados',
+        description: 'MongoDB 7 com usuário root e armazenamento persistente.',
+        defaultStackName: 'mongodb',
+        composeYaml: `services:\n  mongodb:\n    image: mongo:7\n    restart: unless-stopped\n    environment:\n      MONGO_INITDB_ROOT_USERNAME: \${MONGO_USER:-root}\n      MONGO_INITDB_ROOT_PASSWORD: \${MONGO_PASSWORD:-troque_esta_senha}\n    ports:\n      - "\${MONGO_PORT:-27017}:27017"\n    volumes:\n      - mongodata:/data/db\nvolumes:\n  mongodata:\n`,
+        defaultEnv: 'MONGO_USER=root\nMONGO_PASSWORD=troque_esta_senha\nMONGO_PORT=27017\n',
+      },
+      {
+        id: 'n8n',
+        name: 'n8n Automação',
+        category: 'Automação',
+        description: 'Plataforma de automação de workflows self-hosted.',
+        defaultStackName: 'n8n',
+        composeYaml: `services:\n  n8n:\n    image: n8nio/n8n:latest\n    restart: unless-stopped\n    ports:\n      - "\${N8N_PORT:-5678}:5678"\n    environment:\n      GENERIC_TIMEZONE: America/Sao_Paulo\n      TZ: America/Sao_Paulo\n    volumes:\n      - n8n_data:/home/node/.n8n\nvolumes:\n  n8n_data:\n`,
+        defaultEnv: 'N8N_PORT=5678\n',
+      },
+      {
+        id: 'uptime-kuma',
+        name: 'Uptime Kuma',
+        category: 'Monitoramento',
+        description: 'Status page e monitoramento complementar de serviços.',
+        defaultStackName: 'uptime-kuma',
+        composeYaml: `services:\n  uptime-kuma:\n    image: louislam/uptime-kuma:1\n    restart: unless-stopped\n    ports:\n      - "\${KUMA_PORT:-3001}:3001"\n    volumes:\n      - kuma_data:/app/data\nvolumes:\n  kuma_data:\n`,
+        defaultEnv: 'KUMA_PORT=3001\n',
+      },
+      {
+        id: 'minio',
+        name: 'MinIO S3',
+        category: 'Storage S3',
+        description: 'Object Storage compatível com S3 local para backups e mídia.',
+        defaultStackName: 'minio',
+        composeYaml: `services:\n  minio:\n    image: minio/minio:latest\n    restart: unless-stopped\n    command: server /data --console-address ":9001"\n    environment:\n      MINIO_ROOT_USER: \${MINIO_USER:-minioadmin}\n      MINIO_ROOT_PASSWORD: \${MINIO_PASSWORD:-troque_esta_senha}\n    ports:\n      - "9000:9000"\n      - "9001:9001"\n    volumes:\n      - minio_data:/data\nvolumes:\n  minio_data:\n`,
+        defaultEnv: 'MINIO_USER=minioadmin\nMINIO_PASSWORD=troque_esta_senha\n',
+      },
+      {
+        id: 'grafana',
+        name: 'Grafana OSS',
+        category: 'Observabilidade',
+        description: 'Dashboards avançados Grafana com volume persistente.',
+        defaultStackName: 'grafana',
+        composeYaml: `services:\n  grafana:\n    image: grafana/grafana-oss:latest\n    restart: unless-stopped\n    ports:\n      - "\${GRAFANA_PORT:-3100}:3000"\n    volumes:\n      - grafana_data:/var/lib/grafana\nvolumes:\n  grafana_data:\n`,
+        defaultEnv: 'GRAFANA_PORT=3100\n',
+      },
+      {
+        id: 'adminer',
+        name: 'Adminer',
+        category: 'Banco de Dados',
+        description: 'Interface web ultraleve para gerenciar PostgreSQL, MySQL e SQLite.',
+        defaultStackName: 'adminer',
+        composeYaml: `services:\n  adminer:\n    image: adminer:latest\n    restart: unless-stopped\n    ports:\n      - "\${ADMINER_PORT:-8088}:8080"\n`,
+        defaultEnv: 'ADMINER_PORT=8088\n',
+      },
+    ];
   }
 }

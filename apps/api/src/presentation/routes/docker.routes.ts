@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import {
   DockerContainerActionSchema,
+  DockerCreateContainerBodySchema,
   DockerCreateNetworkBodySchema,
   DockerCreateVolumeBodySchema,
   DockerPruneBodySchema,
   DockerPullImageBodySchema,
+  DockerRegistryLoginBodySchema,
   DockerSaveStackBodySchema,
   DockerStackActionSchema,
 } from '@vmcontrol/shared';
@@ -28,6 +30,26 @@ export async function registerDockerRoutes(
 
   // Containers
   app.get('/api/docker/containers', async () => deps.docker.listContainers(true));
+
+  app.post(
+    '/api/docker/containers/create',
+    { preHandler: requireSudoMiddleware },
+    async (request, reply) => {
+      const body = DockerCreateContainerBodySchema.parse(request.body);
+      const created = await deps.docker.createContainer(body);
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'docker.container.create',
+        resource: 'docker-container',
+        target: created.name,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { image: body.image, startNow: body.startNow },
+      });
+      return reply.status(201).send(created);
+    },
+  );
 
   app.get('/api/docker/containers/:id/inspect', async (request) => {
     const { id } = request.params as { id: string };
@@ -191,7 +213,30 @@ export async function registerDockerRoutes(
     return res;
   });
 
-  // Compose Stacks
+  // Registries
+  app.post(
+    '/api/docker/registries/login',
+    { preHandler: requireSudoMiddleware },
+    async (request) => {
+      const body = DockerRegistryLoginBodySchema.parse(request.body);
+      const res = await deps.docker.registryLogin(body);
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'docker.registry.login',
+        resource: 'docker-registry',
+        target: body.server,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { username: body.username },
+      });
+      return res;
+    },
+  );
+
+  // Compose Stacks & Templates
+  app.get('/api/docker/templates', async () => deps.compose.listTemplates());
+
   app.get('/api/docker/stacks', async () => deps.compose.listStacks());
 
   app.get(
@@ -235,6 +280,25 @@ export async function registerDockerRoutes(
         ip: request.ip,
       });
       return res;
+    },
+  );
+
+  app.delete(
+    '/api/docker/stacks/:name',
+    { preHandler: requireSudoMiddleware },
+    async (request) => {
+      const { name } = request.params as { name: string };
+      await deps.compose.deleteStack(name);
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'docker.stack.delete',
+        resource: 'docker-stack',
+        target: name,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
     },
   );
 }

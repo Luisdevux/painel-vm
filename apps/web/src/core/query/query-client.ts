@@ -48,8 +48,10 @@ export const queryKeys = {
   },
   k8s: {
     overview: ['k8s', 'overview'] as const,
+    insights: ['k8s', 'insights'] as const,
     events: (ns: string) => ['k8s', 'events', ns] as const,
     workloads: (ns: string) => ['k8s', 'workloads', ns] as const,
+    jobs: (ns: string) => ['k8s', 'jobs', ns] as const,
     revisions: (ns: string, name: string) => ['k8s', 'revisions', ns, name] as const,
     pods: (ns: string) => ['k8s', 'pods', ns] as const,
     podDescribe: (ns: string, name: string) => ['k8s', 'pod-describe', ns, name] as const,
@@ -67,6 +69,7 @@ export const queryKeys = {
     volumes: ['docker', 'volumes'] as const,
     networks: ['docker', 'networks'] as const,
     stacks: ['docker', 'stacks'] as const,
+    templates: ['docker', 'templates'] as const,
   },
   files: {
     list: (path: string, rootMode: boolean) => ['files', 'list', path, rootMode] as const,

@@ -1,7 +1,9 @@
+import { spawn } from 'node:child_process';
 import type {
   DockerContainer,
   DockerContainerAction,
   DockerContainerInspect,
+  DockerCreateContainerBody,
   DockerCreateNetworkBody,
   DockerCreateVolumeBody,
   DockerImage,
@@ -9,6 +11,7 @@ import type {
   DockerOverview,
   DockerPruneResult,
   DockerPruneTarget,
+  DockerRegistryLoginBody,
   DockerVolume,
 } from '@vmcontrol/shared';
 import {
@@ -375,6 +378,102 @@ export class DockerService {
       path: `/containers/${encodeURIComponent(safeId)}?force=${force ? '1' : '0'}`,
       timeoutMs: 30_000,
     });
+  }
+
+  async createContainer(body: DockerCreateContainerBody): Promise<{ id: string; name: string }> {
+    const safeName = assertValidDockerId(body.name, 'container');
+    const safeImage = assertValidDockerImageTarget(body.image);
+
+    const exposedPorts: Record<string, Record<string, never>> = {};
+    const portBindings: Record<string, Array<{ HostPort: string }>> = {};
+    for (const p of body.ports) {
+      const key = `${p.containerPort}/${p.protocol}`;
+      exposedPorts[key] = {};
+      portBindings[key] = [{ HostPort: String(p.hostPort) }];
+    }
+
+    const binds = body.volumes.map((v) => `${v.source}:${v.target}`);
+    const env = body.env.map((e) => `${e.key}=${e.value}`);
+
+    // Garante imagem disponível se ainda não existir localmente
+    const createPayload = {
+      Image: safeImage,
+      Env: env,
+      ExposedPorts: exposedPorts,
+      HostConfig: {
+        PortBindings: portBindings,
+        Binds: binds,
+        RestartPolicy: {
+          Name: body.restartPolicy,
+          ...(body.restartPolicy === 'on-failure' ? { MaximumRetryCount: 5 } : {}),
+        },
+        ...(body.network?.trim() ? { NetworkMode: assertValidDockerId(body.network, 'rede') } : {}),
+      },
+    };
+
+    let created: { Id: string };
+    try {
+      created = await this.client.requestJson<{ Id: string }>({
+        method: 'POST',
+        path: `/containers/create?name=${encodeURIComponent(safeName)}`,
+        body: createPayload,
+        timeoutMs: 30_000,
+      });
+    } catch {
+      // Faz pull da imagem e tenta criar novamente
+      await this.pullImage(safeImage);
+      created = await this.client.requestJson<{ Id: string }>({
+        method: 'POST',
+        path: `/containers/create?name=${encodeURIComponent(safeName)}`,
+        body: createPayload,
+        timeoutMs: 30_000,
+      });
+    }
+
+    if (body.startNow) {
+      await this.containerAction(created.Id, 'start');
+    }
+
+    return { id: created.Id, name: safeName };
+  }
+
+  async registryLogin(body: DockerRegistryLoginBody): Promise<{ ok: boolean; message: string }> {
+    const server = body.server.trim();
+    if (/[\r\n\0\s]/.test(server) || server.startsWith('-')) {
+      throw new Error('Endereço de registry inválido.');
+    }
+    // Autentica via Docker Engine API + persiste credencial via docker login --password-stdin
+    await this.client.requestJson({
+      method: 'POST',
+      path: '/auth',
+      body: {
+        serveraddress: server,
+        username: body.username,
+        password: body.password,
+      },
+      timeoutMs: 15_000,
+    });
+
+    if (process.platform === 'linux') {
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn('docker', ['login', server, '-u', body.username, '--password-stdin'], {
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stderr = '';
+        child.stderr?.on('data', (c: Buffer) => {
+          stderr += c.toString('utf8');
+        });
+        child.on('error', () => resolve()); // best-effort se CLI docker não existir
+        child.stdin?.on('error', () => undefined);
+        child.on('exit', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(stderr.trim() || `docker login falhou (exit ${code})`));
+        });
+        child.stdin?.end(`${body.password}\n`);
+      });
+    }
+
+    return { ok: true, message: `Autenticado com sucesso em ${server} como ${body.username}.` };
   }
 
   async listImages(): Promise<DockerImage[]> {

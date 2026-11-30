@@ -128,6 +128,17 @@ export function ConfigsNetworkPage() {
   const [ingServicePort, setIngServicePort] = useState('80');
   const [ingClass, setIngClass] = useState('traefik');
 
+  // Create ConfigMap / Secret / PullSecret dialogs
+  const [createKvKind, setCreateKvKind] = useState<'configmap' | 'secret' | null>(null);
+  const [createKvName, setCreateKvName] = useState('');
+  const [createKvText, setCreateKvText] = useState('');
+  const [pullSecOpen, setPullSecOpen] = useState(false);
+  const [pullSecName, setPullSecName] = useState('');
+  const [pullSecServer, setPullSecServer] = useState('ghcr.io');
+  const [pullSecUser, setPullSecUser] = useState('');
+  const [pullSecPass, setPullSecPass] = useState('');
+  const [pullSecEmail, setPullSecEmail] = useState('');
+
   const overviewQuery = useQuery({
     queryKey: queryKeys.k8s.overview,
     queryFn: k8sApi.getOverview,
@@ -273,6 +284,76 @@ export function ConfigsNetworkPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover Ingress.'),
   });
 
+  const deleteServiceMutation = useMutation({
+    mutationFn: ({ ns, name }: { ns: string; name: string }) => k8sApi.deleteService(ns, name),
+    onSuccess: (_, { ns, name }) => {
+      toast.success(`Service ${ns}/${name} removido.`);
+      void qc.invalidateQueries({ queryKey: ['k8s', 'services'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.overview });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover Service.'),
+  });
+
+  const createKvMutation = useMutation({
+    mutationFn: async (): Promise<unknown> => {
+      const data = parseDotEnv(createKvText);
+      const body = { name: createKvName.trim().toLowerCase(), data };
+      if (createKvKind === 'secret') {
+        return k8sApi.createSecret(activeSingleNs, body);
+      }
+      return k8sApi.createConfigMap(activeSingleNs, body);
+    },
+    onSuccess: () => {
+      toast.success(
+        `${createKvKind === 'secret' ? 'Secret' : 'ConfigMap'} "${createKvName.trim()}" criado em ${activeSingleNs}.`,
+      );
+      setCreateKvKind(null);
+      setCreateKvName('');
+      setCreateKvText('');
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar recurso.'),
+  });
+
+  const deleteCmMutation = useMutation({
+    mutationFn: ({ ns, name }: { ns: string; name: string }) => k8sApi.deleteConfigMap(ns, name),
+    onSuccess: (_, { ns, name }) => {
+      toast.success(`ConfigMap ${ns}/${name} removido.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.configMaps(ns) });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir ConfigMap.'),
+  });
+
+  const deleteSecretMutation = useMutation({
+    mutationFn: ({ ns, name }: { ns: string; name: string }) => k8sApi.deleteSecret(ns, name),
+    onSuccess: (_, { ns, name }) => {
+      toast.success(`Secret ${ns}/${name} removido.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.secrets(ns) });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir Secret.'),
+  });
+
+  const createPullSecretMutation = useMutation({
+    mutationFn: () =>
+      k8sApi.createPullSecret(activeSingleNs, {
+        name: pullSecName.trim().toLowerCase(),
+        server: pullSecServer.trim(),
+        username: pullSecUser.trim(),
+        password: pullSecPass,
+        email: pullSecEmail.trim() || undefined,
+      }),
+    onSuccess: (created) => {
+      toast.success(`ImagePullSecret "${created.name}" criado em ${activeSingleNs}.`);
+      setPullSecOpen(false);
+      setPullSecName('');
+      setPullSecUser('');
+      setPullSecPass('');
+      setPullSecEmail('');
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.secrets(activeSingleNs) });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar Registry Secret.'),
+  });
+
   const openEditConfigMap = (cm: K8sConfigMap) => {
     setEditingCm(cm);
     setCmEntries(recordToEntries(cm.data, true));
@@ -358,10 +439,20 @@ export function ConfigsNetworkPage() {
 
         {/* CONFIGMAPS */}
         <TabsContent value="configmaps" className="space-y-3">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
               Namespace ativo: <strong className="font-mono text-foreground">{activeSingleNs}</strong>
             </span>
+            <Button
+              size="sm"
+              onClick={() => {
+                setCreateKvKind('configmap');
+                setCreateKvName('');
+                setCreateKvText('');
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" /> Novo ConfigMap (PIN)
+            </Button>
           </div>
 
           {configMapsQuery.isLoading ? (
@@ -397,6 +488,20 @@ export function ConfigsNetworkPage() {
                             >
                               <FileCode2 className="h-3 w-3" />
                             </Link>
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-rose-500"
+                            title="Excluir ConfigMap (PIN)"
+                            disabled={deleteCmMutation.isPending}
+                            onClick={() => {
+                              if (window.confirm(`Excluir ConfigMap ${cm.namespace}/${cm.name}?`)) {
+                                deleteCmMutation.mutate({ ns: cm.namespace, name: cm.name });
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3 w-3" />
                           </Button>
                         </div>
                       </div>
@@ -439,6 +544,28 @@ export function ConfigsNetworkPage() {
             <span className="font-mono">ns: {activeSingleNs}</span>
           </div>
 
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setPullSecOpen(true);
+              }}
+            >
+              <KeyRound className="h-3.5 w-3.5" /> Registry Secret (imagePullSecret)
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                setCreateKvKind('secret');
+                setCreateKvName('');
+                setCreateKvText('');
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" /> Novo Secret (PIN)
+            </Button>
+          </div>
+
           {secretsQuery.isLoading ? (
             <Skeleton className="h-56 w-full" />
           ) : !secretsQuery.data?.length ? (
@@ -477,14 +604,30 @@ export function ConfigsNetworkPage() {
                         )}
                       </div>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={revealSecretMutation.isPending}
-                      onClick={() => revealSecretMutation.mutate(secret)}
-                    >
-                      <Eye className="h-3.5 w-3.5" /> Revelar / Editar (PIN)
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={revealSecretMutation.isPending}
+                        onClick={() => revealSecretMutation.mutate(secret)}
+                      >
+                        <Eye className="h-3.5 w-3.5" /> Revelar / Editar (PIN)
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-8 w-8 text-rose-500"
+                        title="Excluir Secret (PIN)"
+                        disabled={deleteSecretMutation.isPending}
+                        onClick={() => {
+                          if (window.confirm(`Excluir Secret ${secret.namespace}/${secret.name}?`)) {
+                            deleteSecretMutation.mutate({ ns: secret.namespace, name: secret.name });
+                          }
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </CardContent>
                 </Card>
               ))}
@@ -653,14 +796,32 @@ export function ConfigsNetworkPage() {
                               ))}
                             </div>
                           </td>
-                          <td className="px-4 py-2.5 text-right">
-                            <Button size="sm" variant="ghost" className="h-7 px-2" asChild>
-                              <Link
-                                to={`/k8s/yaml?kind=Service&namespace=${encodeURIComponent(svc.namespace)}&name=${encodeURIComponent(svc.name)}`}
-                              >
-                                <FileCode2 className="h-3.5 w-3.5" />
-                              </Link>
-                            </Button>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                            <div className="inline-flex gap-1">
+                              <Button size="sm" variant="ghost" className="h-7 px-2" asChild>
+                                <Link
+                                  to={`/k8s/yaml?kind=Service&namespace=${encodeURIComponent(svc.namespace)}&name=${encodeURIComponent(svc.name)}`}
+                                >
+                                  <FileCode2 className="h-3.5 w-3.5" />
+                                </Link>
+                              </Button>
+                              {svc.name !== 'kubernetes' && (
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7 text-rose-500"
+                                  title="Excluir Service (PIN)"
+                                  disabled={deleteServiceMutation.isPending}
+                                  onClick={() => {
+                                    if (window.confirm(`Excluir Service ${svc.namespace}/${svc.name}?`)) {
+                                      deleteServiceMutation.mutate({ ns: svc.namespace, name: svc.name });
+                                    }
+                                  }}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1049,6 +1210,136 @@ export function ConfigsNetworkPage() {
               onClick={() => createIngressMutation.mutate()}
             >
               Criar Ingress
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* DIALOG CRIAR CONFIGMAP / SECRET */}
+      <Dialog open={Boolean(createKvKind)} onOpenChange={(o) => !o && setCreateKvKind(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">
+              Novo {createKvKind === 'secret' ? 'Secret (Opaque)' : 'ConfigMap'} em {activeSingleNs}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Informe o nome (RFC-1123) e os pares CHAVE=VALOR (um por linha). Exige PIN Sudo.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Nome</label>
+              <Input
+                value={createKvName}
+                onChange={(e) => setCreateKvName(e.target.value)}
+                placeholder={createKvKind === 'secret' ? 'app-secrets' : 'app-config'}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Chaves (.env)</label>
+              <textarea
+                value={createKvText}
+                onChange={(e) => setCreateKvText(e.target.value)}
+                rows={6}
+                placeholder={'NODE_ENV=production\nAPI_URL=https://api.exemplo.com'}
+                className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateKvKind(null)}>
+              Cancelar
+            </Button>
+            <Button
+              disabled={!createKvName.trim() || createKvMutation.isPending}
+              onClick={() => createKvMutation.mutate()}
+            >
+              Criar (PIN)
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* DIALOG CRIAR REGISTRY SECRET (imagePullSecret) */}
+      <Dialog open={pullSecOpen} onOpenChange={setPullSecOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">
+              Novo Registry Secret (imagePullSecret) em {activeSingleNs}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Cria um Secret <code>kubernetes.io/dockerconfigjson</code> para pull de imagens privadas (GHCR, Docker Hub,
+              GitLab).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Nome do Secret</label>
+                <Input
+                  value={pullSecName}
+                  onChange={(e) => setPullSecName(e.target.value)}
+                  placeholder="ghcr-secret"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Servidor Registry</label>
+                <Input
+                  value={pullSecServer}
+                  onChange={(e) => setPullSecServer(e.target.value)}
+                  placeholder="ghcr.io"
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Usuário</label>
+                <Input
+                  value={pullSecUser}
+                  onChange={(e) => setPullSecUser(e.target.value)}
+                  placeholder="usuario"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Token / Senha</label>
+                <Input
+                  type="password"
+                  value={pullSecPass}
+                  onChange={(e) => setPullSecPass(e.target.value)}
+                  placeholder="ghp_..."
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">E-mail (opcional)</label>
+              <Input
+                value={pullSecEmail}
+                onChange={(e) => setPullSecEmail(e.target.value)}
+                placeholder="dev@exemplo.com"
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPullSecOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              disabled={
+                !pullSecName.trim() ||
+                !pullSecServer.trim() ||
+                !pullSecUser.trim() ||
+                !pullSecPass ||
+                createPullSecretMutation.isPending
+              }
+              onClick={() => createPullSecretMutation.mutate()}
+            >
+              Criar ImagePullSecret (PIN)
             </Button>
           </DialogFooter>
         </DialogContent>

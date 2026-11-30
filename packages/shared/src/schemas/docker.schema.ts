@@ -171,6 +171,41 @@ export const DockerPruneResultSchema = z.object({
   messages: z.array(z.string()),
 });
 
+export const DockerCreateContainerBodySchema = z.object({
+  name: z.string().trim().min(1).max(128),
+  image: z.string().trim().min(1).max(256),
+  ports: z
+    .array(
+      z.object({
+        hostPort: z.number().int().min(1).max(65535),
+        containerPort: z.number().int().min(1).max(65535),
+        protocol: z.enum(['tcp', 'udp']).default('tcp'),
+      }),
+    )
+    .default([]),
+  env: z.array(z.object({ key: z.string().min(1), value: z.string() })).default([]),
+  volumes: z.array(z.object({ source: z.string().min(1), target: z.string().min(1) })).default([]),
+  network: z.string().trim().max(128).optional(),
+  restartPolicy: z.enum(['no', 'always', 'unless-stopped', 'on-failure']).default('unless-stopped'),
+  startNow: z.boolean().default(true),
+});
+
+export const DockerRegistryLoginBodySchema = z.object({
+  server: z.string().trim().min(1).max(253).default('https://index.docker.io/v1/'),
+  username: z.string().trim().min(1).max(128),
+  password: z.string().min(1).max(1024),
+});
+
+export const DockerStackTemplateSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  category: z.string(),
+  description: z.string(),
+  defaultStackName: z.string(),
+  composeYaml: z.string(),
+  defaultEnv: z.string(),
+});
+
 export type DockerOverview = z.infer<typeof DockerOverviewSchema>;
 export type DockerPortMapping = z.infer<typeof DockerPortMappingSchema>;
 export type DockerContainer = z.infer<typeof DockerContainerSchema>;
@@ -188,3 +223,6 @@ export type DockerSaveStackBody = z.infer<typeof DockerSaveStackBodySchema>;
 export type DockerStackAction = z.infer<typeof DockerStackActionSchema>;
 export type DockerPruneTarget = z.infer<typeof DockerPruneTargetSchema>;
 export type DockerPruneResult = z.infer<typeof DockerPruneResultSchema>;
+export type DockerCreateContainerBody = z.infer<typeof DockerCreateContainerBodySchema>;
+export type DockerRegistryLoginBody = z.infer<typeof DockerRegistryLoginBodySchema>;
+export type DockerStackTemplate = z.infer<typeof DockerStackTemplateSchema>;

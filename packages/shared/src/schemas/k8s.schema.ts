@@ -265,6 +265,91 @@ export const K8sYamlQuerySchema = z.object({
   name: z.string().min(1).max(63),
 });
 
+export const K8sJobSchema = z.object({
+  namespace: z.string(),
+  name: z.string(),
+  status: z.enum(['Active', 'Succeeded', 'Failed']),
+  completions: z.number().int().nullable(),
+  succeeded: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  active: z.number().int().nonnegative(),
+  ownerCronJob: z.string().nullable(),
+  startTime: z.string().nullable(),
+  completionTime: z.string().nullable(),
+});
+
+export const CronJobSuspendBodySchema = z.object({
+  suspended: z.boolean(),
+});
+
+export const K8sNodeAllocationSchema = z.object({
+  nodeName: z.string(),
+  cpuCapacityMillis: z.number().nonnegative(),
+  cpuRequestedMillis: z.number().nonnegative(),
+  cpuLimitMillis: z.number().nonnegative(),
+  memCapacityBytes: z.number().nonnegative(),
+  memRequestedBytes: z.number().nonnegative(),
+  memLimitBytes: z.number().nonnegative(),
+  podCount: z.number().int().nonnegative(),
+});
+
+export const K8sHelmReleaseSchema = z.object({
+  namespace: z.string(),
+  name: z.string(),
+  revision: z.number().int().positive(),
+  status: z.string(),
+  chart: z.string(),
+  appVersion: z.string().nullable(),
+  updated: z.string().nullable(),
+});
+
+export const K8sTlsCertificateSchema = z.object({
+  namespace: z.string(),
+  secretName: z.string(),
+  subject: z.string(),
+  issuer: z.string(),
+  sans: z.array(z.string()),
+  notBefore: z.string(),
+  notAfter: z.string(),
+  daysRemaining: z.number().int(),
+  expired: z.boolean(),
+});
+
+export const K8sClusterInsightsSchema = z.object({
+  allocations: z.array(K8sNodeAllocationSchema),
+  helmReleases: z.array(K8sHelmReleaseSchema),
+  tlsCertificates: z.array(K8sTlsCertificateSchema),
+  k3sDbAvailable: z.boolean(),
+  k3sDbSizeBytes: z.number().nonnegative(),
+});
+
+export const K8sCreateKeyValueResourceBodySchema = z.object({
+  name: z.string().trim().min(1).max(63),
+  data: z.record(z.string()).default({}),
+});
+
+export const K8sCreatePullSecretBodySchema = z.object({
+  name: z.string().trim().min(1).max(63),
+  server: z.string().trim().min(3).max(253),
+  username: z.string().trim().min(1).max(128),
+  password: z.string().min(1).max(1024),
+  email: z.string().trim().max(180).optional(),
+});
+
+export const K8sYamlDiffItemSchema = z.object({
+  apiVersion: z.string(),
+  kind: z.string(),
+  namespace: z.string().nullable(),
+  name: z.string(),
+  exists: z.boolean(),
+  currentYaml: z.string(),
+  proposedYaml: z.string(),
+});
+
+export const K8sYamlDiffResponseSchema = z.object({
+  items: z.array(K8sYamlDiffItemSchema),
+});
+
 export type K8sWorkloadKind = z.infer<typeof K8sWorkloadKindSchema>;
 export type K8sNodeSummary = z.infer<typeof K8sNodeSummarySchema>;
 export type K8sNamespaceSummary = z.infer<typeof K8sNamespaceSummarySchema>;
@@ -289,3 +374,13 @@ export type CreateIngressBody = z.infer<typeof CreateIngressBodySchema>;
 export type ApplyYamlBody = z.infer<typeof ApplyYamlBodySchema>;
 export type ApplyYamlResult = z.infer<typeof ApplyYamlResultSchema>;
 export type K8sYamlQuery = z.infer<typeof K8sYamlQuerySchema>;
+export type K8sJob = z.infer<typeof K8sJobSchema>;
+export type CronJobSuspendBody = z.infer<typeof CronJobSuspendBodySchema>;
+export type K8sNodeAllocation = z.infer<typeof K8sNodeAllocationSchema>;
+export type K8sHelmRelease = z.infer<typeof K8sHelmReleaseSchema>;
+export type K8sTlsCertificate = z.infer<typeof K8sTlsCertificateSchema>;
+export type K8sClusterInsights = z.infer<typeof K8sClusterInsightsSchema>;
+export type K8sCreateKeyValueResourceBody = z.infer<typeof K8sCreateKeyValueResourceBodySchema>;
+export type K8sCreatePullSecretBody = z.infer<typeof K8sCreatePullSecretBodySchema>;
+export type K8sYamlDiffItem = z.infer<typeof K8sYamlDiffItemSchema>;
+export type K8sYamlDiffResponse = z.infer<typeof K8sYamlDiffResponseSchema>;

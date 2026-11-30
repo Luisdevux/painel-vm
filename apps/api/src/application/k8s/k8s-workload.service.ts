@@ -1,5 +1,6 @@
 import { PatchStrategy, setHeaderOptions, type V1Container } from '@kubernetes/client-node';
 import type {
+  K8sJob,
   K8sPod,
   K8sPodDescribe,
   K8sWorkload,
@@ -479,6 +480,7 @@ export class K8sWorkloadService {
     container?: string,
     tailLines = 200,
     timestamps = true,
+    previous = false,
   ): Promise<string> {
     const ns = assertValidK8sName(namespace, 'namespace');
     const safeName = assertValidK8sName(name, 'pod');
@@ -493,9 +495,121 @@ export class K8sWorkloadService {
         container: safeContainer,
         tailLines: boundedTail,
         timestamps,
+        previous,
       });
     } catch (err) {
       throw normalizeK8sError(err, `Falha ao ler logs de ${ns}/${safeName}`);
+    }
+  }
+
+  async deleteWorkload(kind: K8sWorkloadKind, namespace: string, name: string): Promise<void> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(name, kind);
+    const { apps, batch } = this.provider.requireClients();
+    try {
+      if (kind === 'deployment') {
+        await apps.deleteNamespacedDeployment({ namespace: ns, name: safeName });
+      } else if (kind === 'statefulset') {
+        await apps.deleteNamespacedStatefulSet({ namespace: ns, name: safeName });
+      } else if (kind === 'daemonset') {
+        await apps.deleteNamespacedDaemonSet({ namespace: ns, name: safeName });
+      } else {
+        await batch.deleteNamespacedCronJob({ namespace: ns, name: safeName });
+      }
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao excluir ${kind}/${ns}/${safeName}`);
+    }
+  }
+
+  async listJobs(namespace?: string): Promise<K8sJob[]> {
+    if (!this.provider.isAvailable()) return [];
+    const { batch } = this.provider.requireClients();
+    const ns = namespace ? assertValidK8sName(namespace, 'namespace') : undefined;
+    try {
+      const res = ns
+        ? await batch.listNamespacedJob({ namespace: ns })
+        : await batch.listJobForAllNamespaces();
+
+      return (res.items ?? [])
+        .map((j) => {
+          const active = j.status?.active ?? 0;
+          const succeeded = j.status?.succeeded ?? 0;
+          const failed = j.status?.failed ?? 0;
+          const status: K8sJob['status'] =
+            active > 0 ? 'Active' : succeeded > 0 ? 'Succeeded' : failed > 0 ? 'Failed' : 'Active';
+          const ownerCron = j.metadata?.ownerReferences?.find((r) => r.kind === 'CronJob')?.name ?? null;
+          return {
+            namespace: j.metadata?.namespace ?? 'default',
+            name: j.metadata?.name ?? 'unknown',
+            status,
+            completions: j.spec?.completions ?? null,
+            succeeded,
+            failed,
+            active,
+            ownerCronJob: ownerCron,
+            startTime: toIso(j.status?.startTime ?? j.metadata?.creationTimestamp),
+            completionTime: toIso(j.status?.completionTime),
+          };
+        })
+        .sort((a, b) => (b.startTime ?? '').localeCompare(a.startTime ?? ''));
+    } catch (err) {
+      throw normalizeK8sError(err, 'Falha ao listar Jobs');
+    }
+  }
+
+  async triggerCronJob(namespace: string, name: string): Promise<{ jobName: string }> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(name, 'cronjob');
+    const { batch } = this.provider.requireClients();
+    try {
+      const cj = await batch.readNamespacedCronJob({ namespace: ns, name: safeName });
+      if (!cj.spec?.jobTemplate?.spec) {
+        throw new NotFoundError(`jobTemplate ausente no CronJob ${ns}/${safeName}.`);
+      }
+      const suffix = Math.floor(Date.now() / 1000).toString(36);
+      const jobName = `${safeName.slice(0, 48)}-manual-${suffix}`;
+      await batch.createNamespacedJob({
+        namespace: ns,
+        body: {
+          apiVersion: 'batch/v1',
+          kind: 'Job',
+          metadata: {
+            name: jobName,
+            namespace: ns,
+            annotations: { 'cronjob.kubernetes.io/instantiate': 'manual' },
+          },
+          spec: structuredClone(cj.spec.jobTemplate.spec),
+        },
+      });
+      return { jobName };
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao disparar CronJob ${ns}/${safeName}`);
+    }
+  }
+
+  async toggleCronJobSuspend(namespace: string, name: string, suspended: boolean): Promise<void> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(name, 'cronjob');
+    const { batch } = this.provider.requireClients();
+    const opts = setHeaderOptions('Content-Type', PatchStrategy.MergePatch);
+    try {
+      await batch.patchNamespacedCronJob(
+        { namespace: ns, name: safeName, body: { spec: { suspend: suspended } } },
+        opts,
+      );
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao atualizar suspend em CronJob ${ns}/${safeName}`);
+    }
+  }
+
+  async deleteJob(namespace: string, name: string): Promise<void> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(name, 'job');
+    const { batch } = this.provider.requireClients();
+    try {
+      await batch.deleteNamespacedJob({ namespace: ns, name: safeName, propagationPolicy: 'Background' });
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao excluir Job ${ns}/${safeName}`);
     }
   }
 }

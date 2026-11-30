@@ -11,19 +11,31 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+
+export interface WorkloadLogsTarget {
+  kind: 'deployment' | 'statefulset' | 'daemonset';
+  namespace: string;
+  name: string;
+}
 
 interface PodLogsDialogProps {
   pod: K8sPod | null;
+  workloadTarget?: WorkloadLogsTarget | null;
   onClose: () => void;
 }
 
-export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
+export function PodLogsDialog({ pod, workloadTarget, onClose }: PodLogsDialogProps) {
   const [selectedContainer, setSelectedContainer] = useState('');
+  const [previous, setPrevious] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
   const [connected, setConnected] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const isOpen = Boolean(pod || workloadTarget);
+  const isWorkloadMode = Boolean(!pod && workloadTarget);
 
   const effectiveContainer = pod
     ? pod.containers.some((c) => c.name === selectedContainer)
@@ -32,7 +44,7 @@ export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
     : '';
 
   useEffect(() => {
-    if (!pod) return;
+    if (!pod && !workloadTarget) return;
     let active = true;
     let partialLine = '';
     setLines([]);
@@ -41,8 +53,21 @@ export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
     setConnected(false);
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const q = new URLSearchParams({ ns: pod.namespace, pod: pod.name, tailLines: '250', timestamps: 'true' });
-    if (effectiveContainer) q.set('container', effectiveContainer);
+    const q = new URLSearchParams({ timestamps: 'true' });
+
+    if (pod) {
+      q.set('ns', pod.namespace);
+      q.set('pod', pod.name);
+      q.set('tailLines', '250');
+      if (effectiveContainer) q.set('container', effectiveContainer);
+      if (previous) q.set('previous', 'true');
+    } else if (workloadTarget) {
+      q.set('mode', 'workload');
+      q.set('ns', workloadTarget.namespace);
+      q.set('kind', workloadTarget.kind);
+      q.set('name', workloadTarget.name);
+      q.set('tailLines', '100');
+    }
 
     const ws = new WebSocket(`${proto}//${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
 
@@ -89,7 +114,7 @@ export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
       ws.onclose = null;
       ws.close();
     };
-  }, [pod, effectiveContainer]);
+  }, [pod, workloadTarget, effectiveContainer, previous]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -102,29 +127,49 @@ export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
   }, [lines, filter]);
 
   const downloadLog = () => {
-    if (!pod) return;
+    const name = pod
+      ? `${pod.namespace}-${pod.name}${previous ? '-previous' : ''}`
+      : workloadTarget
+        ? `${workloadTarget.namespace}-${workloadTarget.kind}-${workloadTarget.name}`
+        : 'k8s';
     const blob = new Blob([filteredLines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${pod.namespace}-${pod.name}.log`;
+    a.download = `${name}.log`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
-    <Dialog open={Boolean(pod)} onOpenChange={(o) => !o && onClose()}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(o) => {
+        if (!o) {
+          setPrevious(false);
+          onClose();
+        }
+      }}
+    >
       <DialogContent className="flex h-[82vh] max-w-5xl flex-col gap-3">
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2 pr-6">
             <DialogTitle className="font-mono text-sm">
-              Logs: {pod?.namespace}/{pod?.name}
+              {pod
+                ? `Logs: ${pod.namespace}/${pod.name}`
+                : workloadTarget
+                  ? `Logs Multi-Pod: ${workloadTarget.kind}/${workloadTarget.namespace}/${workloadTarget.name}`
+                  : 'Logs'}
             </DialogTitle>
             <Badge variant={connected ? 'success' : 'secondary'}>
-              {connected ? 'Streaming ao vivo' : 'Encerrado'}
+              {previous ? 'Container anterior (--previous)' : connected ? 'Streaming ao vivo' : 'Encerrado'}
             </Badge>
           </div>
-          <DialogDescription>Stream nativo da API Kubernetes (@kubernetes/client-node Log)</DialogDescription>
+          <DialogDescription>
+            {isWorkloadMode
+              ? 'Agregando logs ao vivo de todas as réplicas (até 8 pods) com prefixo [pod]'
+              : 'Stream nativo da API Kubernetes (@kubernetes/client-node Log)'}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -140,6 +185,15 @@ export function PodLogsDialog({ pod, onClose }: PodLogsDialogProps) {
                 </option>
               ))}
             </select>
+          )}
+          {pod && (
+            <label
+              className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs"
+              title="Exibe logs do container anterior após CrashLoopBackOff ou reinício"
+            >
+              <Switch checked={previous} onCheckedChange={setPrevious} />
+              <span className="font-mono text-[11px]">--previous</span>
+            </label>
           )}
           <div className="relative flex-1">
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />

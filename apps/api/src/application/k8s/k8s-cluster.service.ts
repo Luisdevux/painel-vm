@@ -1,15 +1,57 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
 import type {
+  K8sClusterInsights,
   K8sClusterOverview,
   K8sEvent,
+  K8sHelmRelease,
   K8sNamespaceSummary,
+  K8sNodeAllocation,
   K8sNodeSummary,
+  K8sTlsCertificate,
 } from '@vmcontrol/shared';
+import { NotFoundError } from '../../domain/errors/app-error.js';
 import {
   assertNotProtectedNamespace,
   assertValidK8sName,
   PROTECTED_SYSTEM_NAMESPACES,
 } from '../../domain/policies/k8s-validators.js';
 import { normalizeK8sError, type K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
+
+const K3S_SQLITE_PATH = '/var/lib/rancher/k3s/server/db/state.db';
+
+function parseCpuToMillis(raw?: string): number {
+  if (!raw) return 0;
+  const s = raw.trim();
+  if (s.endsWith('m')) return Number.parseFloat(s.slice(0, -1)) || 0;
+  if (s.endsWith('n')) return (Number.parseFloat(s.slice(0, -1)) || 0) / 1_000_000;
+  return Math.round((Number.parseFloat(s) || 0) * 1000);
+}
+
+function parseMemToBytes(raw?: string): number {
+  if (!raw) return 0;
+  const m = raw.trim().match(/^([\d.]+)\s*([a-zA-Z]+)?$/);
+  if (!m) return 0;
+  const num = Number.parseFloat(m[1] ?? '0') || 0;
+  const unit = (m[2] ?? '').toLowerCase();
+  const mult: Record<string, number> = {
+    '': 1,
+    b: 1,
+    k: 1000,
+    ki: 1024,
+    m: 1000 ** 2,
+    mi: 1024 ** 2,
+    g: 1000 ** 3,
+    gi: 1024 ** 3,
+    t: 1000 ** 4,
+    ti: 1024 ** 4,
+  };
+  return Math.round(num * (mult[unit] ?? 1));
+}
 
 function toIso(date?: Date | string): string | null {
   if (!date) return null;
@@ -215,5 +257,197 @@ export class K8sClusterService {
     } catch (err) {
       throw normalizeK8sError(err, `Falha ao excluir namespace ${valid}`);
     }
+  }
+
+  async getClusterInsights(): Promise<K8sClusterInsights> {
+    let k3sDbAvailable = false;
+    let k3sDbSizeBytes = 0;
+    try {
+      const stat = fs.statSync(K3S_SQLITE_PATH);
+      k3sDbAvailable = stat.isFile();
+      k3sDbSizeBytes = stat.size;
+    } catch {
+      // K3s db path pode exigir root (0700) — checa diretório pai ou marca disponível no Linux com K3s conectado
+      k3sDbAvailable = process.platform === 'linux' && this.provider.isAvailable();
+    }
+
+    if (!this.provider.isAvailable()) {
+      return {
+        allocations: [],
+        helmReleases: [],
+        tlsCertificates: [],
+        k3sDbAvailable,
+        k3sDbSizeBytes,
+      };
+    }
+
+    const { core } = this.provider.requireClients();
+    try {
+      const [nodesRes, podsRes, helmSecretsRes, tlsSecretsRes] = await Promise.all([
+        core.listNode(),
+        core.listPodForAllNamespaces(),
+        core
+          .listSecretForAllNamespaces({ fieldSelector: 'type=helm.sh/release.v1' })
+          .catch(() => ({ items: [] })),
+        core
+          .listSecretForAllNamespaces({ fieldSelector: 'type=kubernetes.io/tls' })
+          .catch(() => ({ items: [] })),
+      ]);
+
+      // 1. Alocação Requests / Limits por Nó
+      const allocMap = new Map<string, K8sNodeAllocation>();
+      for (const node of nodesRes.items ?? []) {
+        const nodeName = node.metadata?.name ?? 'unknown';
+        allocMap.set(nodeName, {
+          nodeName,
+          cpuCapacityMillis: parseCpuToMillis(node.status?.allocatable?.cpu ?? node.status?.capacity?.cpu),
+          cpuRequestedMillis: 0,
+          cpuLimitMillis: 0,
+          memCapacityBytes: parseMemToBytes(
+            node.status?.allocatable?.memory ?? node.status?.capacity?.memory,
+          ),
+          memRequestedBytes: 0,
+          memLimitBytes: 0,
+          podCount: 0,
+        });
+      }
+
+      for (const pod of podsRes.items ?? []) {
+        const phase = pod.status?.phase ?? '';
+        if (phase === 'Succeeded' || phase === 'Failed') continue;
+        const nodeName = pod.spec?.nodeName;
+        if (!nodeName) continue;
+        const alloc = allocMap.get(nodeName);
+        if (!alloc) continue;
+        alloc.podCount += 1;
+        for (const c of pod.spec?.containers ?? []) {
+          alloc.cpuRequestedMillis += parseCpuToMillis(c.resources?.requests?.cpu);
+          alloc.cpuLimitMillis += parseCpuToMillis(c.resources?.limits?.cpu);
+          alloc.memRequestedBytes += parseMemToBytes(c.resources?.requests?.memory);
+          alloc.memLimitBytes += parseMemToBytes(c.resources?.limits?.memory);
+        }
+      }
+
+      // 2. Helm v3 Releases (decodificação nativa de Secret helm.sh/release.v1 sem precisar de CLI helm)
+      const latestHelmMap = new Map<string, K8sHelmRelease>();
+      for (const sec of helmSecretsRes.items ?? []) {
+        const rawB64 = sec.data?.release;
+        if (!rawB64) continue;
+        try {
+          const step1 = Buffer.from(rawB64, 'base64').toString('utf8');
+          const gzBuf = Buffer.from(step1, 'base64');
+          const jsonStr = zlib.gunzipSync(gzBuf).toString('utf8');
+          const rel = JSON.parse(jsonStr) as {
+            name?: string;
+            namespace?: string;
+            version?: number;
+            info?: { status?: string; last_deployed?: string };
+            chart?: { metadata?: { name?: string; version?: string; appVersion?: string } };
+          };
+          const ns = rel.namespace ?? sec.metadata?.namespace ?? 'default';
+          const name = rel.name ?? sec.metadata?.name ?? 'unknown';
+          const rev = rel.version ?? 1;
+          const key = `${ns}/${name}`;
+          const prev = latestHelmMap.get(key);
+          if (!prev || rev > prev.revision) {
+            const chartMeta = rel.chart?.metadata;
+            latestHelmMap.set(key, {
+              namespace: ns,
+              name,
+              revision: rev,
+              status: rel.info?.status ?? 'unknown',
+              chart: chartMeta?.name
+                ? `${chartMeta.name}-${chartMeta.version ?? ''}`.replace(/-$/, '')
+                : 'unknown',
+              appVersion: chartMeta?.appVersion ?? null,
+              updated: rel.info?.last_deployed ?? null,
+            });
+          }
+        } catch {
+          // Ignora secret Helm malformado
+        }
+      }
+
+      // 3. Certificados TLS (parse nativo com Node crypto.X509Certificate)
+      const tlsCertificates: K8sTlsCertificate[] = [];
+      const nowMs = Date.now();
+      for (const sec of tlsSecretsRes.items ?? []) {
+        const crtB64 = sec.data?.['tls.crt'];
+        if (!crtB64) continue;
+        try {
+          const pem = Buffer.from(crtB64, 'base64');
+          const x509 = new crypto.X509Certificate(pem);
+          const notBefore = new Date(x509.validFrom).toISOString();
+          const notAfterDate = new Date(x509.validTo);
+          const daysRemaining = Math.floor((notAfterDate.getTime() - nowMs) / (1000 * 60 * 60 * 24));
+          const sans = (x509.subjectAltName ?? '')
+            .split(',')
+            .map((s) => s.trim().replace(/^DNS:/, ''))
+            .filter(Boolean);
+          tlsCertificates.push({
+            namespace: sec.metadata?.namespace ?? 'default',
+            secretName: sec.metadata?.name ?? 'unknown',
+            subject: x509.subject.replace(/\n/g, ', '),
+            issuer: x509.issuer.replace(/\n/g, ', '),
+            sans,
+            notBefore,
+            notAfter: notAfterDate.toISOString(),
+            daysRemaining,
+            expired: daysRemaining < 0,
+          });
+        } catch {
+          // Ignora cert não-PEM
+        }
+      }
+
+      return {
+        allocations: Array.from(allocMap.values()),
+        helmReleases: Array.from(latestHelmMap.values()).sort(
+          (a, b) => a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name),
+        ),
+        tlsCertificates: tlsCertificates.sort((a, b) => a.daysRemaining - b.daysRemaining),
+        k3sDbAvailable,
+        k3sDbSizeBytes,
+      };
+    } catch (err) {
+      throw normalizeK8sError(err, 'Falha ao coletar insights do cluster K3s');
+    }
+  }
+
+  async createK3sDbBackupFile(repoRoot: string): Promise<{ filePath: string; fileName: string }> {
+    if (process.platform !== 'linux') {
+      throw new NotFoundError('Backup do datastore SQLite do K3s só está disponível no host Linux.');
+    }
+    const helperPath = path.resolve(repoRoot, 'apps/api/src/infrastructure/k8s/k3s-sqlite-backup.py');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fileName = `k3s-state-backup-${stamp}.db`;
+    const filePath = path.join(os.tmpdir(), fileName);
+
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn('sudo', ['-n', '--', '/usr/bin/python3', helperPath, K3S_SQLITE_PATH, filePath], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr?.on('data', (c: Buffer) => {
+        stderr += c.toString('utf8');
+      });
+      child.on('error', (err) => reject(err));
+      child.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || `Backup SQLite K3s falhou (exit ${code})`));
+      });
+    });
+
+    return { filePath, fileName };
+  }
+
+  readKubeconfigRaw(kubeconfigPath: string): string {
+    const resolved = kubeconfigPath.startsWith('~/')
+      ? path.join(os.homedir(), kubeconfigPath.slice(2))
+      : kubeconfigPath;
+    if (!fs.existsSync(resolved)) {
+      throw new NotFoundError(`Kubeconfig não encontrado em ${resolved}.`);
+    }
+    return fs.readFileSync(resolved, 'utf8');
   }
 }

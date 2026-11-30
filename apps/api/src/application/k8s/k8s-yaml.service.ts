@@ -1,6 +1,6 @@
 import { PatchStrategy, type KubernetesObject } from '@kubernetes/client-node';
 import { CORE_SCHEMA, dump as dumpYaml, loadAll as loadAllYaml } from 'js-yaml';
-import type { ApplyYamlResult, K8sYamlQuery } from '@vmcontrol/shared';
+import type { ApplyYamlResult, K8sYamlDiffResponse, K8sYamlQuery } from '@vmcontrol/shared';
 import { ValidationError } from '../../domain/errors/app-error.js';
 import { assertSafeYamlKind, assertValidK8sName } from '../../domain/policies/k8s-validators.js';
 import { normalizeK8sError, type K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
@@ -184,5 +184,55 @@ export class K8sYamlService {
     }
 
     return { dryRun, applied };
+  }
+
+  async diffYaml(yamlText: string): Promise<K8sYamlDiffResponse> {
+    const manifests = parseAndValidateYamlManifests(yamlText);
+    const { objects } = this.provider.requireClients();
+    const items: K8sYamlDiffResponse['items'] = [];
+
+    for (const spec of manifests) {
+      const ns = spec.kind === 'Namespace' ? null : (spec.metadata.namespace ?? 'default');
+      let exists = false;
+      let currentYaml = '';
+
+      try {
+        const live = await objects.read({
+          apiVersion: spec.apiVersion,
+          kind: spec.kind,
+          metadata: {
+            name: spec.metadata.name,
+            ...(ns ? { namespace: ns } : {}),
+          },
+        });
+        const clean = structuredClone(live) as Record<string, unknown>;
+        delete clean.status;
+        const meta = clean.metadata as Record<string, unknown> | undefined;
+        if (meta) {
+          delete meta.managedFields;
+          delete meta.resourceVersion;
+          delete meta.uid;
+          delete meta.generation;
+          delete meta.creationTimestamp;
+        }
+        exists = true;
+        currentYaml = dumpYaml(clean, { noRefs: true, lineWidth: 120 });
+      } catch {
+        exists = false;
+        currentYaml = '';
+      }
+
+      items.push({
+        apiVersion: spec.apiVersion,
+        kind: spec.kind,
+        namespace: ns,
+        name: spec.metadata.name,
+        exists,
+        currentYaml,
+        proposedYaml: dumpYaml(spec, { noRefs: true, lineWidth: 120 }),
+      });
+    }
+
+    return { items };
   }
 }

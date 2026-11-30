@@ -2,6 +2,8 @@ import { PatchStrategy, setHeaderOptions } from '@kubernetes/client-node';
 import type {
   CreateIngressBody,
   K8sConfigMap,
+  K8sCreateKeyValueResourceBody,
+  K8sCreatePullSecretBody,
   K8sIngress,
   K8sPvc,
   K8sSecretRevealed,
@@ -351,6 +353,139 @@ export class K8sConfigNetworkService {
       await core.deleteNamespacedPersistentVolumeClaim({ namespace: ns, name: safeName });
     } catch (err) {
       throw normalizeK8sError(err, `Falha ao excluir PVC ${ns}/${safeName}`);
+    }
+  }
+
+  async deleteService(namespace: string, name: string): Promise<void> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(name, 'service');
+    const { core } = this.provider.requireClients();
+    try {
+      await core.deleteNamespacedService({ namespace: ns, name: safeName });
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao excluir Service ${ns}/${safeName}`);
+    }
+  }
+
+  async createConfigMap(namespace: string, body: K8sCreateKeyValueResourceBody): Promise<K8sConfigMap> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(body.name, 'configmap');
+    for (const key of Object.keys(body.data)) assertValidConfigKey(key);
+    const { core } = this.provider.requireClients();
+    try {
+      const created = await core.createNamespacedConfigMap({
+        namespace: ns,
+        body: { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: safeName, namespace: ns }, data: body.data },
+      });
+      const data = created.data ?? body.data;
+      return {
+        namespace: ns,
+        name: created.metadata?.name ?? safeName,
+        data,
+        keysCount: Object.keys(data).length,
+        createdAt: toIso(created.metadata?.creationTimestamp),
+      };
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao criar ConfigMap ${ns}/${safeName}`);
+    }
+  }
+
+  async deleteConfigMap(namespace: string, name: string): Promise<void> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(name, 'configmap');
+    const { core } = this.provider.requireClients();
+    try {
+      await core.deleteNamespacedConfigMap({ namespace: ns, name: safeName });
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao excluir ConfigMap ${ns}/${safeName}`);
+    }
+  }
+
+  async createSecret(namespace: string, body: K8sCreateKeyValueResourceBody): Promise<K8sSecretSummary> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(body.name, 'secret');
+    const encoded: Record<string, string> = {};
+    for (const [k, v] of Object.entries(body.data)) {
+      assertValidConfigKey(k);
+      encoded[k] = Buffer.from(v, 'utf8').toString('base64');
+    }
+    const { core } = this.provider.requireClients();
+    try {
+      const created = await core.createNamespacedSecret({
+        namespace: ns,
+        body: {
+          apiVersion: 'v1',
+          kind: 'Secret',
+          type: 'Opaque',
+          metadata: { name: safeName, namespace: ns },
+          data: encoded,
+        },
+      });
+      return {
+        namespace: ns,
+        name: created.metadata?.name ?? safeName,
+        type: created.type ?? 'Opaque',
+        keys: Object.entries(body.data).map(([key, val]) => ({
+          key,
+          sizeBytes: Buffer.byteLength(val, 'utf8'),
+        })),
+        createdAt: toIso(created.metadata?.creationTimestamp),
+      };
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao criar Secret ${ns}/${safeName}`);
+    }
+  }
+
+  async createImagePullSecret(
+    namespace: string,
+    body: K8sCreatePullSecretBody,
+  ): Promise<K8sSecretSummary> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(body.name, 'secret');
+    const authToken = Buffer.from(`${body.username}:${body.password}`, 'utf8').toString('base64');
+    const dockerConfig = JSON.stringify({
+      auths: {
+        [body.server]: {
+          username: body.username,
+          password: body.password,
+          ...(body.email ? { email: body.email } : {}),
+          auth: authToken,
+        },
+      },
+    });
+    const b64Config = Buffer.from(dockerConfig, 'utf8').toString('base64');
+    const { core } = this.provider.requireClients();
+    try {
+      const created = await core.createNamespacedSecret({
+        namespace: ns,
+        body: {
+          apiVersion: 'v1',
+          kind: 'Secret',
+          type: 'kubernetes.io/dockerconfigjson',
+          metadata: { name: safeName, namespace: ns },
+          data: { '.dockerconfigjson': b64Config },
+        },
+      });
+      return {
+        namespace: ns,
+        name: created.metadata?.name ?? safeName,
+        type: 'kubernetes.io/dockerconfigjson',
+        keys: [{ key: '.dockerconfigjson', sizeBytes: Buffer.byteLength(dockerConfig, 'utf8') }],
+        createdAt: toIso(created.metadata?.creationTimestamp),
+      };
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao criar imagePullSecret ${ns}/${safeName}`);
+    }
+  }
+
+  async deleteSecret(namespace: string, name: string): Promise<void> {
+    const ns = assertValidK8sName(namespace, 'namespace');
+    const safeName = assertValidK8sName(name, 'secret');
+    const { core } = this.provider.requireClients();
+    try {
+      await core.deleteNamespacedSecret({ namespace: ns, name: safeName });
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao excluir Secret ${ns}/${safeName}`);
     }
   }
 

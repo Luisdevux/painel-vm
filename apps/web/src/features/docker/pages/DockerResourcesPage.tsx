@@ -4,6 +4,7 @@ import {
   Container,
   Download,
   HardDrive,
+  KeyRound,
   Lock,
   Network,
   Plus,
@@ -16,7 +17,7 @@ import type { DockerPruneTarget } from '@vmcontrol/shared';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
@@ -34,6 +35,11 @@ export function DockerResourcesPage() {
   const [netName, setNetName] = useState('');
   const [netDriver, setNetDriver] = useState<'bridge' | 'overlay' | 'macvlan' | 'ipvlan'>('bridge');
   const [netInternal, setNetInternal] = useState(false);
+
+  // Registry Login
+  const [regServer, setRegServer] = useState('ghcr.io');
+  const [regUser, setRegUser] = useState('');
+  const [regPass, setRegPass] = useState('');
 
   const overviewQuery = useQuery({
     queryKey: queryKeys.docker.overview,
@@ -140,6 +146,20 @@ export function DockerResourcesPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no prune.'),
   });
 
+  const registryLoginMutation = useMutation({
+    mutationFn: () =>
+      dockerApi.registryLogin({
+        server: regServer.trim(),
+        username: regUser.trim(),
+        password: regPass,
+      }),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      setRegPass('');
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Falha na autenticação do registry.'),
+  });
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -183,6 +203,9 @@ export function DockerResourcesPage() {
             </TabsTrigger>
             <TabsTrigger value="networks" className="gap-1.5">
               <Network className="h-3.5 w-3.5" /> Redes ({networksQuery.data?.length ?? 0})
+            </TabsTrigger>
+            <TabsTrigger value="registries" className="gap-1.5">
+              <KeyRound className="h-3.5 w-3.5" /> Registries Privados
             </TabsTrigger>
           </TabsList>
 
@@ -448,6 +471,83 @@ export function DockerResourcesPage() {
                     ))}
                   </div>
                 )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* REGISTRIES PRIVADOS */}
+          <TabsContent value="registries">
+            <Card className="max-w-xl">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <KeyRound className="h-4 w-4 text-primary" /> Login em Registry Privado (Docker Engine)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Autentique o Docker Engine em Docker Hub, GitHub Container Registry (ghcr.io), GitLab Registry ou
+                  registry privado para pull de imagens privadas (PIN).
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form
+                  className="space-y-3 text-xs"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (regServer.trim() && regUser.trim() && regPass) registryLoginMutation.mutate();
+                  }}
+                >
+                  <div className="space-y-1">
+                    <label className="font-medium text-muted-foreground">Servidor</label>
+                    <div className="flex flex-wrap gap-1.5 pb-1">
+                      {['ghcr.io', 'https://index.docker.io/v1/', 'registry.gitlab.com'].map((preset) => (
+                        <Button
+                          key={preset}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 font-mono text-[11px]"
+                          onClick={() => setRegServer(preset)}
+                        >
+                          {preset}
+                        </Button>
+                      ))}
+                    </div>
+                    <Input
+                      value={regServer}
+                      onChange={(e) => setRegServer(e.target.value)}
+                      placeholder="ghcr.io"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label className="font-medium text-muted-foreground">Usuário</label>
+                      <Input
+                        value={regUser}
+                        onChange={(e) => setRegUser(e.target.value)}
+                        placeholder="usuario"
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-medium text-muted-foreground">Personal Access Token / Senha</label>
+                      <Input
+                        type="password"
+                        value={regPass}
+                        onChange={(e) => setRegPass(e.target.value)}
+                        placeholder="ghp_... / dckr_pat_..."
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!regServer.trim() || !regUser.trim() || !regPass || registryLoginMutation.isPending}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {registryLoginMutation.isPending ? 'Autenticando...' : 'Autenticar Registry (PIN)'}
+                  </Button>
+                </form>
               </CardContent>
             </Card>
           </TabsContent>

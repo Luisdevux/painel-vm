@@ -441,4 +441,44 @@ describe('API Integration (Fase 1)', () => {
     expect(blockedUnit.statusCode).toBe(403);
     expect(blockedUnit.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
+
+  it('expõe K8s avançado (insights, jobs) e Docker templates protegendo novas mutações com PIN', async () => {
+    const insights = await ctx.app.inject({ method: 'GET', url: '/api/k8s/insights' });
+    expect(insights.statusCode).toBe(200);
+    expect(insights.json()).toHaveProperty('allocations');
+    expect(insights.json()).toHaveProperty('helmReleases');
+    expect(insights.json()).toHaveProperty('tlsCertificates');
+
+    const jobs = await ctx.app.inject({ method: 'GET', url: '/api/k8s/jobs' });
+    expect(jobs.statusCode).toBe(200);
+    expect(Array.isArray(jobs.json())).toBe(true);
+
+    const templates = await ctx.app.inject({ method: 'GET', url: '/api/docker/templates' });
+    expect(templates.statusCode).toBe(200);
+    expect(templates.json().length).toBeGreaterThanOrEqual(8);
+
+    const blockedKubeconfig = await ctx.app.inject({ method: 'GET', url: '/api/k8s/kubeconfig' });
+    expect(blockedKubeconfig.statusCode).toBe(403);
+    expect(blockedKubeconfig.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedSqlite = await ctx.app.inject({ method: 'GET', url: '/api/k8s/backup/sqlite' });
+    expect(blockedSqlite.statusCode).toBe(403);
+    expect(blockedSqlite.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedCreateContainer = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/docker/containers/create',
+      payload: { name: 'demo', image: 'nginx:alpine' },
+    });
+    expect(blockedCreateContainer.statusCode).toBe(403);
+    expect(blockedCreateContainer.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedRegistry = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/docker/registries/login',
+      payload: { server: 'ghcr.io', username: 'user', password: 'secret' },
+    });
+    expect(blockedRegistry.statusCode).toBe(403);
+    expect(blockedRegistry.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });

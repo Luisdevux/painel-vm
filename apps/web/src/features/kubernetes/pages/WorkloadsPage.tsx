@@ -2,21 +2,25 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Box,
+  Clock,
   FileCode2,
   FileText,
   History,
   Info,
   Minus,
+  Pause,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
+  Rocket,
   RotateCw,
   Terminal,
   Trash2,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
-import type { K8sPod, K8sWorkload } from '@vmcontrol/shared';
+import type { K8sJob, K8sPod, K8sWorkload } from '@vmcontrol/shared';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -38,9 +42,10 @@ import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
 import { k8sApi } from '../api/k8s.api';
+import { DeployWizardDialog } from '../components/DeployWizardDialog';
 import { PodDescribeDialog } from '../components/PodDescribeDialog';
 import { PodExecDialog } from '../components/PodExecDialog';
-import { PodLogsDialog } from '../components/PodLogsDialog';
+import { PodLogsDialog, type WorkloadLogsTarget } from '../components/PodLogsDialog';
 
 const YAML_KIND_MAP: Record<K8sWorkload['kind'], string> = {
   deployment: 'Deployment',
@@ -56,8 +61,10 @@ export function WorkloadsPage() {
   const [selectedNs, setSelectedNs] = useState('all');
 
   const [logsPod, setLogsPod] = useState<K8sPod | null>(null);
+  const [logsWorkload, setLogsWorkload] = useState<WorkloadLogsTarget | null>(null);
   const [execPod, setExecPod] = useState<K8sPod | null>(null);
   const [describePod, setDescribePod] = useState<K8sPod | null>(null);
+  const [deployOpen, setDeployOpen] = useState(false);
 
   const [imageTarget, setImageTarget] = useState<{
     workload: K8sWorkload;
@@ -83,6 +90,12 @@ export function WorkloadsPage() {
     refetchInterval: 10_000,
   });
 
+  const jobsQuery = useQuery({
+    queryKey: queryKeys.k8s.jobs(selectedNs),
+    queryFn: () => k8sApi.getJobs(selectedNs),
+    refetchInterval: 15_000,
+  });
+
   const revisionsQuery = useQuery({
     queryKey: rollbackTarget
       ? queryKeys.k8s.revisions(rollbackTarget.namespace, rollbackTarget.name)
@@ -95,6 +108,7 @@ export function WorkloadsPage() {
     void qc.invalidateQueries({ queryKey: queryKeys.k8s.overview });
     void qc.invalidateQueries({ queryKey: queryKeys.k8s.workloads(selectedNs) });
     void qc.invalidateQueries({ queryKey: queryKeys.k8s.pods(selectedNs) });
+    void qc.invalidateQueries({ queryKey: queryKeys.k8s.jobs(selectedNs) });
     void qc.invalidateQueries({ queryKey: ['k8s', 'revisions'] });
   };
 
@@ -154,6 +168,43 @@ export function WorkloadsPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao deletar pod.'),
   });
 
+  const deleteWorkloadMutation = useMutation({
+    mutationFn: (w: K8sWorkload) => k8sApi.deleteWorkload(w.kind, w.namespace, w.name),
+    onSuccess: (_, w) => {
+      toast.success(`${w.kind}/${w.name} removido.`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover workload.'),
+  });
+
+  const triggerCronMutation = useMutation({
+    mutationFn: (w: K8sWorkload) => k8sApi.triggerCronJob(w.namespace, w.name),
+    onSuccess: (res) => {
+      toast.success(`Job manual criado: ${res.jobName}`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao disparar CronJob.'),
+  });
+
+  const suspendCronMutation = useMutation({
+    mutationFn: ({ w, suspended }: { w: K8sWorkload; suspended: boolean }) =>
+      k8sApi.toggleCronJobSuspend(w.namespace, w.name, suspended),
+    onSuccess: (_, { w, suspended }) => {
+      toast.success(`CronJob ${w.name} ${suspended ? 'pausado' : 'retomado'}.`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao atualizar CronJob.'),
+  });
+
+  const deleteJobMutation = useMutation({
+    mutationFn: (j: K8sJob) => k8sApi.deleteJob(j.namespace, j.name),
+    onSuccess: (_, j) => {
+      toast.success(`Job ${j.name} removido.`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir Job.'),
+  });
+
   const handleOpenExec = async (pod: K8sPod) => {
     if (!session?.sudoActive) {
       const ok = await requestSudo();
@@ -170,7 +221,7 @@ export function WorkloadsPage() {
         title="Workloads & Pods"
         description="Controle granular por workload (escala, restart, imagem, rollback) e inspeção viva de Pods."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedNs}
               onChange={(e) => setSelectedNs(e.target.value)}
@@ -183,6 +234,9 @@ export function WorkloadsPage() {
                 </option>
               ))}
             </select>
+            <Button size="sm" onClick={() => setDeployOpen(true)}>
+              <Rocket className="h-3.5 w-3.5" /> Novo Deploy
+            </Button>
             <Button size="sm" variant="outline" onClick={invalidateAll}>
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
@@ -197,6 +251,9 @@ export function WorkloadsPage() {
           </TabsTrigger>
           <TabsTrigger value="pods" className="gap-1.5">
             <Terminal className="h-3.5 w-3.5" /> Pods ({podsQuery.data?.length ?? 0})
+          </TabsTrigger>
+          <TabsTrigger value="jobs" className="gap-1.5">
+            <Clock className="h-3.5 w-3.5" /> Jobs ({jobsQuery.data?.length ?? 0})
           </TabsTrigger>
         </TabsList>
 
@@ -224,18 +281,33 @@ export function WorkloadsPage() {
                           </Badge>
                           <span className="font-mono text-xs text-muted-foreground">{w.namespace} /</span>
                           <span className="font-mono text-sm font-semibold">{w.name}</span>
-                          <Badge
-                            variant={
-                              w.desiredReplicas === 0
-                                ? 'secondary'
-                                : w.readyReplicas >= w.desiredReplicas
-                                  ? 'success'
-                                  : 'warning'
-                            }
-                            className="font-mono"
-                          >
-                            {w.readyReplicas}/{w.desiredReplicas} ready
-                          </Badge>
+                          {w.kind === 'cronjob' ? (
+                            <>
+                              {w.schedule && (
+                                <Badge variant="secondary" className="font-mono text-[10px]">
+                                  {w.schedule}
+                                </Badge>
+                              )}
+                              {w.suspended && (
+                                <Badge variant="warning" className="font-mono text-[10px]">
+                                  Pausado
+                                </Badge>
+                              )}
+                            </>
+                          ) : (
+                            <Badge
+                              variant={
+                                w.desiredReplicas === 0
+                                  ? 'secondary'
+                                  : w.readyReplicas >= w.desiredReplicas
+                                    ? 'success'
+                                    : 'warning'
+                              }
+                              className="font-mono"
+                            >
+                              {w.readyReplicas}/{w.desiredReplicas} ready
+                            </Badge>
+                          )}
                           {w.revision && (
                             <span className="font-mono text-[11px] text-muted-foreground">rev #{w.revision}</span>
                           )}
@@ -301,6 +373,55 @@ export function WorkloadsPage() {
                           </Button>
                         )}
 
+                        {w.kind !== 'cronjob' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() =>
+                              setLogsWorkload({
+                                kind: w.kind as 'deployment' | 'statefulset' | 'daemonset',
+                                namespace: w.namespace,
+                                name: w.name,
+                              })
+                            }
+                            title="Logs agregados de todos os pods deste workload"
+                          >
+                            <FileText className="h-3 w-3" /> Logs
+                          </Button>
+                        )}
+
+                        {w.kind === 'cronjob' && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs"
+                              disabled={triggerCronMutation.isPending}
+                              onClick={() => triggerCronMutation.mutate(w)}
+                            >
+                              <Play className="h-3 w-3 text-emerald-500" /> Executar Agora
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs"
+                              disabled={suspendCronMutation.isPending}
+                              onClick={() => suspendCronMutation.mutate({ w, suspended: !w.suspended })}
+                            >
+                              {w.suspended ? (
+                                <>
+                                  <Play className="h-3 w-3" /> Retomar
+                                </>
+                              ) : (
+                                <>
+                                  <Pause className="h-3 w-3" /> Pausar
+                                </>
+                              )}
+                            </Button>
+                          </>
+                        )}
+
                         {w.kind === 'deployment' && (
                           <Button
                             size="sm"
@@ -318,6 +439,21 @@ export function WorkloadsPage() {
                           >
                             <FileCode2 className="h-3 w-3" /> YAML
                           </Link>
+                        </Button>
+
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-500"
+                          title="Excluir workload (PIN)"
+                          disabled={deleteWorkloadMutation.isPending}
+                          onClick={() => {
+                            if (window.confirm(`EXCLUIR permanentemente ${w.kind} ${w.namespace}/${w.name}?`)) {
+                              deleteWorkloadMutation.mutate(w);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </CardContent>
@@ -403,12 +539,102 @@ export function WorkloadsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        <TabsContent value="jobs">
+          <Card>
+            <CardContent className="p-0">
+              {jobsQuery.isLoading ? (
+                <div className="p-5">
+                  <Skeleton className="h-48 w-full" />
+                </div>
+              ) : !jobsQuery.data?.length ? (
+                <p className="py-12 text-center text-sm text-muted-foreground">Nenhum Job encontrado.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b bg-muted/40 font-mono uppercase tracking-wider text-muted-foreground">
+                        <th className="px-4 py-2.5">Namespace / Job</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5">Progresso</th>
+                        <th className="px-4 py-2.5">Origem / Início</th>
+                        <th className="px-4 py-2.5 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y font-mono tabular-nums">
+                      {jobsQuery.data.map((j) => (
+                        <tr key={`${j.namespace}-${j.name}`} className="hover:bg-muted/30">
+                          <td className="px-4 py-2.5">
+                            <div className="text-[11px] text-muted-foreground">{j.namespace}</div>
+                            <div className="font-semibold">{j.name}</div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <Badge
+                              variant={
+                                j.status === 'Succeeded'
+                                  ? 'success'
+                                  : j.status === 'Failed'
+                                    ? 'destructive'
+                                    : 'warning'
+                              }
+                            >
+                              {j.status}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-2.5 text-muted-foreground">
+                            {j.succeeded}/{j.completions ?? 1} ok · {j.active} ativo · {j.failed} falha
+                          </td>
+                          <td className="px-4 py-2.5 text-muted-foreground">
+                            <div>{j.ownerCronJob ? `CronJob: ${j.ownerCronJob}` : 'Manual / Standalone'}</div>
+                            <div className="text-[11px]">
+                              {j.startTime ? formatDateTime(j.startTime) : '—'}
+                              {j.completionTime ? ` → ${formatDateTime(j.completionTime)}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-rose-500"
+                              title="Excluir Job (PIN)"
+                              disabled={deleteJobMutation.isPending}
+                              onClick={() => {
+                                if (window.confirm(`Excluir Job ${j.namespace}/${j.name}?`)) {
+                                  deleteJobMutation.mutate(j);
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
       </Tabs>
 
       {/* Modais */}
-      <PodLogsDialog pod={logsPod} onClose={() => setLogsPod(null)} />
+      <PodLogsDialog
+        pod={logsPod}
+        workloadTarget={logsWorkload}
+        onClose={() => {
+          setLogsPod(null);
+          setLogsWorkload(null);
+        }}
+      />
       <PodExecDialog pod={execPod} onClose={() => setExecPod(null)} />
       <PodDescribeDialog pod={describePod} onClose={() => setDescribePod(null)} />
+      <DeployWizardDialog
+        open={deployOpen}
+        onOpenChange={setDeployOpen}
+        namespaces={namespaces}
+        defaultNamespace={selectedNs !== 'all' ? selectedNs : undefined}
+      />
 
       {/* Dialog Trocar Imagem */}
       <Dialog open={Boolean(imageTarget)} onOpenChange={(o) => !o && setImageTarget(null)}>

@@ -11,7 +11,9 @@ import {
   RefreshCw,
   RotateCw,
   Save,
+  Sparkles,
   Square,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { DockerStackAction } from '@vmcontrol/shared';
@@ -55,6 +57,28 @@ export function DockerStacksPage() {
     queryKey: queryKeys.docker.stacks,
     queryFn: dockerApi.getStacks,
     refetchInterval: 15_000,
+  });
+
+  const templatesQuery = useQuery({
+    queryKey: queryKeys.docker.templates,
+    queryFn: dockerApi.getTemplates,
+    staleTime: 60_000,
+  });
+
+  const deleteStackMutation = useMutation({
+    mutationFn: (name: string) => dockerApi.deleteStack(name),
+    onSuccess: (_, name) => {
+      toast.success(`Stack "${name}" removida.`);
+      if (stackName === name) {
+        setStackName('');
+        setComposeYaml(STARTER_COMPOSE);
+        setEnvContent('');
+      }
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.overview });
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.stacks });
+      void qc.invalidateQueries({ queryKey: queryKeys.docker.containers });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir stack.'),
   });
 
   const loadFilesMutation = useMutation({
@@ -132,6 +156,46 @@ export function DockerStacksPage() {
       />
 
       {!overviewQuery.isLoading && !available && <DockerUnavailableCard overview={overviewQuery.data} />}
+
+      {/* Catálogo de Templates 1-Clique */}
+      {templatesQuery.data && templatesQuery.data.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Sparkles className="h-4 w-4 text-primary" /> Templates 1-Clique (App Catalog)
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Clique para preencher automaticamente <code>compose.yml</code> e <code>.env</code> no editor abaixo.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {templatesQuery.data.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => {
+                    setStackName(tpl.defaultStackName);
+                    setComposeYaml(tpl.composeYaml);
+                    setEnvContent(tpl.defaultEnv);
+                    setLastOutput(null);
+                    toast.success(`Template "${tpl.name}" carregado. Revise a senha no .env e salve!`);
+                  }}
+                  className="flex flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition-colors hover:border-primary hover:bg-muted/40"
+                >
+                  <div className="flex w-full items-center justify-between gap-1">
+                    <span className="font-mono text-xs font-semibold">{tpl.name}</span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {tpl.category}
+                    </Badge>
+                  </div>
+                  <p className="line-clamp-2 text-[11px] text-muted-foreground">{tpl.description}</p>
+                </button>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.3fr)]">
         {/* Lista de Stacks */}
@@ -225,6 +289,26 @@ export function DockerStacksPage() {
                       >
                         <Square className="h-3 w-3" /> Down
                       </Button>
+                      {st.dirPath?.includes('docker-stacks') && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-500"
+                          title="Excluir arquivos da Stack (PIN)"
+                          disabled={deleteStackMutation.isPending}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `EXCLUIR permanentemente a stack "${st.name}" e seus arquivos em docker-stacks/?`,
+                              )
+                            ) {
+                              deleteStackMutation.mutate(st.name);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>

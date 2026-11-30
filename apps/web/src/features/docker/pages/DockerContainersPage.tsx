@@ -6,6 +6,7 @@ import {
   Info,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   RotateCw,
   Search,
@@ -21,8 +22,17 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
@@ -41,6 +51,17 @@ export function DockerContainersPage() {
   const [logsTarget, setLogsTarget] = useState<DockerContainer | null>(null);
   const [execTarget, setExecTarget] = useState<DockerContainer | null>(null);
   const [inspectTarget, setInspectTarget] = useState<DockerContainer | null>(null);
+
+  // Create container dialog
+  const [createOpen, setCreateOpen] = useState(false);
+  const [cName, setCName] = useState('');
+  const [cImage, setCImage] = useState('');
+  const [cPortsText, setCPortsText] = useState('');
+  const [cEnvText, setCEnvText] = useState('');
+  const [cVolumesText, setCVolumesText] = useState('');
+  const [cNetwork, setCNetwork] = useState('');
+  const [cRestart, setCRestart] = useState<'no' | 'always' | 'unless-stopped' | 'on-failure'>('unless-stopped');
+  const [cStartNow, setCStartNow] = useState(true);
 
   const overviewQuery = useQuery({
     queryKey: queryKeys.docker.overview,
@@ -90,6 +111,66 @@ export function DockerContainersPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no prune.'),
   });
 
+  const createContainerMutation = useMutation({
+    mutationFn: () => {
+      const ports = cPortsText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [mapping, protoRaw] = line.split('/');
+          const [hostStr, contStr] = (mapping ?? '').split(':');
+          return {
+            hostPort: Number(hostStr),
+            containerPort: Number(contStr ?? hostStr),
+            protocol: (protoRaw === 'udp' ? 'udp' : 'tcp') as 'tcp' | 'udp',
+          };
+        })
+        .filter((p) => Number.isFinite(p.hostPort) && p.hostPort > 0 && Number.isFinite(p.containerPort) && p.containerPort > 0);
+
+      const env = cEnvText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#') && l.includes('='))
+        .map((line) => {
+          const idx = line.indexOf('=');
+          return { key: line.slice(0, idx).trim(), value: line.slice(idx + 1) };
+        });
+
+      const volumes = cVolumesText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.includes(':'))
+        .map((line) => {
+          const idx = line.indexOf(':');
+          return { source: line.slice(0, idx).trim(), target: line.slice(idx + 1).trim() };
+        });
+
+      return dockerApi.createContainer({
+        name: cName.trim(),
+        image: cImage.trim(),
+        ports,
+        env,
+        volumes,
+        network: cNetwork.trim() || undefined,
+        restartPolicy: cRestart,
+        startNow: cStartNow,
+      });
+    },
+    onSuccess: (res) => {
+      toast.success(`Container "${res.name}" criado${cStartNow ? ' e iniciado' : ''}.`);
+      setCreateOpen(false);
+      setCName('');
+      setCImage('');
+      setCPortsText('');
+      setCEnvText('');
+      setCVolumesText('');
+      setCNetwork('');
+      refreshAll();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar container.'),
+  });
+
   const handleOpenExec = async (c: DockerContainer) => {
     if (!session?.sudoActive) {
       const ok = await requestSudo();
@@ -117,18 +198,23 @@ export function DockerContainersPage() {
         title="Docker Containers"
         description="Gestão completa via Docker Engine API (/var/run/docker.sock): ciclo de vida, CPU/RAM, Inspect, Logs e Exec TTY."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {available && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={pruneMutation.isPending}
-                onClick={() => {
-                  if (window.confirm('Remover todos os containers parados?')) pruneMutation.mutate();
-                }}
-              >
-                <Sparkles className="h-3.5 w-3.5" /> Prune Parados (PIN)
-              </Button>
+              <>
+                <Button size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" /> Novo Container (PIN)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pruneMutation.isPending}
+                  onClick={() => {
+                    if (window.confirm('Remover todos os containers parados?')) pruneMutation.mutate();
+                  }}
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> Prune Parados (PIN)
+                </Button>
+              </>
             )}
             <Button size="sm" variant="outline" onClick={refreshAll}>
               <RefreshCw className="h-3.5 w-3.5" />
@@ -375,6 +461,109 @@ export function DockerContainersPage() {
       <DockerLogsDialog container={logsTarget} onClose={() => setLogsTarget(null)} />
       <DockerExecDialog container={execTarget} onClose={() => setExecTarget(null)} />
       <DockerInspectDialog container={inspectTarget} onClose={() => setInspectTarget(null)} />
+
+      {/* Dialog Novo Container */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="flex max-h-[86vh] max-w-xl flex-col">
+          <DialogHeader>
+            <DialogTitle className="text-sm">Criar Container Docker (PIN)</DialogTitle>
+            <DialogDescription className="text-xs">
+              Cria e inicia um container via Docker Engine API (faz pull automático se a imagem não existir).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Nome do Container</label>
+                <Input
+                  value={cName}
+                  onChange={(e) => setCName(e.target.value)}
+                  placeholder="meu-servico"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Imagem</label>
+                <Input
+                  value={cImage}
+                  onChange={(e) => setCImage(e.target.value)}
+                  placeholder="nginx:alpine"
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Política de Restart</label>
+                <select
+                  value={cRestart}
+                  onChange={(e) => setCRestart(e.target.value as typeof cRestart)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs"
+                >
+                  <option value="unless-stopped">unless-stopped</option>
+                  <option value="always">always</option>
+                  <option value="on-failure">on-failure</option>
+                  <option value="no">no</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-muted-foreground">Rede (opcional)</label>
+                <Input
+                  value={cNetwork}
+                  onChange={(e) => setCNetwork(e.target.value)}
+                  placeholder="bridge"
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Portas (host:container[/tcp|udp] por linha)</label>
+              <textarea
+                value={cPortsText}
+                onChange={(e) => setCPortsText(e.target.value)}
+                rows={2}
+                placeholder={'8080:80\n8443:443/tcp'}
+                className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Volumes (origem:destino por linha)</label>
+              <textarea
+                value={cVolumesText}
+                onChange={(e) => setCVolumesText(e.target.value)}
+                rows={2}
+                placeholder="meu-volume:/data"
+                className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Variáveis de Ambiente (CHAVE=VALOR por linha)</label>
+              <textarea
+                value={cEnvText}
+                onChange={(e) => setCEnvText(e.target.value)}
+                rows={3}
+                placeholder={'TZ=America/Sao_Paulo\nNODE_ENV=production'}
+                className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-md border px-3 py-2">
+              <span>Iniciar container imediatamente após criar</span>
+              <Switch checked={cStartNow} onCheckedChange={setCStartNow} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              disabled={!cName.trim() || !cImage.trim() || createContainerMutation.isPending}
+              onClick={() => createContainerMutation.mutate()}
+            >
+              {createContainerMutation.isPending ? 'Criando...' : 'Criar Container (PIN)'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

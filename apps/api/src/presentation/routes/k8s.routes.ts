@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -6,10 +8,15 @@ import {
   ApplyYamlResultSchema,
   CreateIngressBodySchema,
   CreateNamespaceBodySchema,
+  CronJobSuspendBodySchema,
+  K8sClusterInsightsSchema,
   K8sClusterOverviewSchema,
   K8sConfigMapSchema,
+  K8sCreateKeyValueResourceBodySchema,
+  K8sCreatePullSecretBodySchema,
   K8sEventSchema,
   K8sIngressSchema,
+  K8sJobSchema,
   K8sNamespaceSummarySchema,
   K8sPodDescribeSchema,
   K8sPodSchema,
@@ -20,6 +27,7 @@ import {
   K8sWorkloadKindSchema,
   K8sWorkloadRevisionSchema,
   K8sWorkloadSchema,
+  K8sYamlDiffResponseSchema,
   K8sYamlQuerySchema,
   RollbackWorkloadBodySchema,
   ScaleWorkloadBodySchema,
@@ -39,6 +47,8 @@ export interface K8sRoutesDeps {
   configNet: K8sConfigNetworkService;
   yaml: K8sYamlService;
   audit: AuditService;
+  repoRoot: string;
+  kubeconfigPath: string;
 }
 
 export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDeps): Promise<void> {
@@ -49,6 +59,58 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
     '/api/k8s/overview',
     { schema: { response: { 200: K8sClusterOverviewSchema } } },
     async () => deps.cluster.getOverview(),
+  );
+
+  typed.get(
+    '/api/k8s/insights',
+    { schema: { response: { 200: K8sClusterInsightsSchema } } },
+    async () => deps.cluster.getClusterInsights(),
+  );
+
+  app.get(
+    '/api/k8s/backup/sqlite',
+    { preHandler: [requireSudoMiddleware] },
+    async (request, reply) => {
+      const { filePath, fileName } = await deps.cluster.createK3sDbBackupFile(deps.repoRoot);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.backup.sqlite',
+        resource: 'k3s-datastore',
+        target: fileName,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      const stream = fs.createReadStream(filePath);
+      const cleanup = () => {
+        void fsp.unlink(filePath).catch(() => undefined);
+      };
+      stream.once('close', cleanup);
+      stream.once('error', cleanup);
+      reply.header('Content-Type', 'application/octet-stream');
+      reply.header('Content-Disposition', `attachment; filename="${fileName}"`);
+      return reply.send(stream);
+    },
+  );
+
+  app.get(
+    '/api/k8s/kubeconfig',
+    { preHandler: [requireSudoMiddleware] },
+    async (request, reply) => {
+      const content = deps.cluster.readKubeconfigRaw(deps.kubeconfigPath);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.kubeconfig.download',
+        resource: 'k3s-kubeconfig',
+        target: 'kubeconfig.yaml',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      reply.header('Content-Type', 'application/yaml; charset=utf-8');
+      reply.header('Content-Disposition', 'attachment; filename="kubeconfig.yaml"');
+      return reply.send(content);
+    },
   );
 
   typed.get(
@@ -256,6 +318,122 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
     },
   );
 
+  typed.delete(
+    '/api/k8s/workloads/:kind/:ns/:name',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({
+          kind: K8sWorkloadKindSchema,
+          ns: z.string().min(1).max(63),
+          name: z.string().min(1).max(63),
+        }),
+      },
+    },
+    async (request) => {
+      const { kind, ns, name } = request.params;
+      await deps.workloads.deleteWorkload(kind, ns, name);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.workload.delete',
+        resource: kind,
+        target: `${ns}/${name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  // --- JOBS & CRONJOBS ---
+  typed.get(
+    '/api/k8s/jobs',
+    {
+      schema: {
+        querystring: z.object({ ns: z.string().max(63).optional() }),
+        response: { 200: z.array(K8sJobSchema) },
+      },
+    },
+    async (request) => deps.workloads.listJobs(request.query.ns || undefined),
+  );
+
+  typed.post(
+    '/api/k8s/cronjobs/:ns/:name/trigger',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63), name: z.string().min(1).max(63) }),
+      },
+    },
+    async (request) => {
+      const res = await deps.workloads.triggerCronJob(request.params.ns, request.params.name);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.cronjob.trigger',
+        resource: 'cronjob',
+        target: `${request.params.ns}/${request.params.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: res,
+      });
+      return res;
+    },
+  );
+
+  typed.post(
+    '/api/k8s/cronjobs/:ns/:name/suspend',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63), name: z.string().min(1).max(63) }),
+        body: CronJobSuspendBodySchema,
+      },
+    },
+    async (request) => {
+      await deps.workloads.toggleCronJobSuspend(
+        request.params.ns,
+        request.params.name,
+        request.body.suspended,
+      );
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.cronjob.suspend',
+        resource: 'cronjob',
+        target: `${request.params.ns}/${request.params.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { suspended: request.body.suspended },
+      });
+      return { ok: true };
+    },
+  );
+
+  typed.delete(
+    '/api/k8s/jobs/:ns/:name',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63), name: z.string().min(1).max(63) }),
+      },
+    },
+    async (request) => {
+      await deps.workloads.deleteJob(request.params.ns, request.params.name);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.job.delete',
+        resource: 'job',
+        target: `${request.params.ns}/${request.params.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
   // --- PODS ---
   typed.get(
     '/api/k8s/pods',
@@ -291,6 +469,10 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
             .enum(['true', 'false'])
             .default('true')
             .transform((v) => v === 'true'),
+          previous: z
+            .enum(['true', 'false'])
+            .default('false')
+            .transform((v) => v === 'true'),
         }),
       },
     },
@@ -301,6 +483,7 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
         request.query.container || undefined,
         request.query.tailLines,
         request.query.timestamps,
+        request.query.previous,
       );
       return { content };
     },
@@ -339,6 +522,29 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
       },
     },
     async (request) => deps.configNet.listServices(request.query.ns || undefined),
+  );
+
+  typed.delete(
+    '/api/k8s/namespaces/:ns/services/:name',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63), name: z.string().min(1).max(63) }),
+      },
+    },
+    async (request) => {
+      await deps.configNet.deleteService(request.params.ns, request.params.name);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.service.delete',
+        resource: 'service',
+        target: `${request.params.ns}/${request.params.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
   );
 
   typed.get(
@@ -413,6 +619,54 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
     async (request) => deps.configNet.listConfigMaps(request.params.ns),
   );
 
+  typed.post(
+    '/api/k8s/namespaces/:ns/configmaps',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63) }),
+        body: K8sCreateKeyValueResourceBodySchema,
+        response: { 201: K8sConfigMapSchema },
+      },
+    },
+    async (request, reply) => {
+      const created = await deps.configNet.createConfigMap(request.params.ns, request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.configmap.create',
+        resource: 'configmap',
+        target: `${request.params.ns}/${created.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return reply.status(201).send(created);
+    },
+  );
+
+  typed.delete(
+    '/api/k8s/namespaces/:ns/configmaps/:name',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63), name: z.string().min(1).max(63) }),
+      },
+    },
+    async (request) => {
+      await deps.configNet.deleteConfigMap(request.params.ns, request.params.name);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.configmap.delete',
+        resource: 'configmap',
+        target: `${request.params.ns}/${request.params.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
   typed.put(
     '/api/k8s/namespaces/:ns/configmaps/:name',
     {
@@ -452,6 +706,80 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
       },
     },
     async (request) => deps.configNet.listSecretsMasked(request.params.ns),
+  );
+
+  typed.post(
+    '/api/k8s/namespaces/:ns/secrets',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63) }),
+        body: K8sCreateKeyValueResourceBodySchema,
+        response: { 201: K8sSecretSummarySchema },
+      },
+    },
+    async (request, reply) => {
+      const created = await deps.configNet.createSecret(request.params.ns, request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.secret.create',
+        resource: 'secret',
+        target: `${request.params.ns}/${created.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return reply.status(201).send(created);
+    },
+  );
+
+  typed.post(
+    '/api/k8s/namespaces/:ns/pull-secrets',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63) }),
+        body: K8sCreatePullSecretBodySchema,
+        response: { 201: K8sSecretSummarySchema },
+      },
+    },
+    async (request, reply) => {
+      const created = await deps.configNet.createImagePullSecret(request.params.ns, request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.pullsecret.create',
+        resource: 'secret',
+        target: `${request.params.ns}/${created.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { server: request.body.server, username: request.body.username },
+      });
+      return reply.status(201).send(created);
+    },
+  );
+
+  typed.delete(
+    '/api/k8s/namespaces/:ns/secrets/:name',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ ns: z.string().min(1).max(63), name: z.string().min(1).max(63) }),
+      },
+    },
+    async (request) => {
+      await deps.configNet.deleteSecret(request.params.ns, request.params.name);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'k8s.secret.delete',
+        resource: 'secret',
+        target: `${request.params.ns}/${request.params.name}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
   );
 
   typed.post(
@@ -574,6 +902,17 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
       const content = await deps.yaml.getResourceYaml(request.query);
       return { yaml: content };
     },
+  );
+
+  typed.post(
+    '/api/k8s/yaml/diff',
+    {
+      schema: {
+        body: z.object({ yaml: z.string().min(10).max(200_000) }),
+        response: { 200: K8sYamlDiffResponseSchema },
+      },
+    },
+    async (request) => deps.yaml.diffYaml(request.body.yaml),
   );
 
   typed.post(

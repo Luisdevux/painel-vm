@@ -9,21 +9,31 @@ import {
   Download,
   FileCode2,
   FolderOpen,
+  GitCompareArrows,
   Play,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import type { ApplyYamlResult, K8sYamlQuery } from '@vmcontrol/shared';
+import type { ApplyYamlResult, K8sYamlDiffResponse, K8sYamlQuery } from '@vmcontrol/shared';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
+import { computeLcsLineDiff } from '@/core/utils/diff';
 import { k8sApi } from '../api/k8s.api';
 
 const RESOURCE_KINDS: K8sYamlQuery['kind'][] = [
@@ -142,6 +152,7 @@ export function YamlEditorPage() {
   const [yamlText, setYamlText] = useState<string>(STARTER_TEMPLATES.deployment.yaml);
   const [lastResult, setLastResult] = useState<ApplyYamlResult | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [diffResult, setDiffResult] = useState<K8sYamlDiffResponse | null>(null);
 
   const overviewQuery = useQuery({
     queryKey: queryKeys.k8s.overview,
@@ -222,6 +233,19 @@ export function YamlEditorPage() {
     },
   });
 
+  const diffMutation = useMutation({
+    mutationFn: () => k8sApi.diffYaml(yamlText),
+    onSuccess: (res) => {
+      setDiffResult(res);
+      setLastError(null);
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiClientError ? err.message : 'Falha ao gerar diff contra o cluster.';
+      setLastError(msg);
+      toast.error(msg);
+    },
+  });
+
   const applyMutation = useMutation({
     mutationFn: (dryRun: boolean) => k8sApi.applyYaml({ yaml: yamlText, dryRun }),
     onSuccess: (res) => {
@@ -279,6 +303,14 @@ export function YamlEditorPage() {
         description="Carregue manifestos vivos do K3s ou crie recursos multi-documento com Dry-Run e validação de segurança."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={diffMutation.isPending || yamlText.trim().length < 10}
+              onClick={() => diffMutation.mutate()}
+            >
+              <GitCompareArrows className="h-3.5 w-3.5" /> Comparar Diff
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -474,6 +506,86 @@ export function YamlEditorPage() {
           </CardContent>
         </Card>
       )}
+
+      {/* Modal Diff contra o Cluster */}
+      <Dialog open={Boolean(diffResult)} onOpenChange={(o) => !o && setDiffResult(null)}>
+        <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-sm">
+              <GitCompareArrows className="h-4 w-4 text-primary" />
+              Diff com Estado Vivo do Cluster ({diffResult?.items.length ?? 0} recurso(s))
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Revise exatamente o que será criado ou alterado antes de aplicar no K3s.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 space-y-4 overflow-auto pr-1">
+            {(diffResult?.items ?? []).map((item, idx) => {
+              const lines = computeLcsLineDiff(item.currentYaml, item.proposedYaml);
+              const added = lines.filter((l) => l.type === 'added').length;
+              const removed = lines.filter((l) => l.type === 'removed').length;
+              return (
+                <div key={`${item.kind}-${item.name}-${idx}`} className="space-y-1.5 rounded-lg border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
+                    <div>
+                      <strong>{item.kind}</strong> {item.namespace ? `${item.namespace}/` : ''}
+                      {item.name}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={item.exists ? 'secondary' : 'success'}>
+                        {item.exists ? 'Atualização' : 'Novo Recurso'}
+                      </Badge>
+                      <Badge variant="outline" className="text-emerald-500">
+                        +{added}
+                      </Badge>
+                      <Badge variant="outline" className="text-rose-500">
+                        -{removed}
+                      </Badge>
+                    </div>
+                  </div>
+                  <div className="max-h-72 overflow-auto rounded-md border bg-[#09090b] p-2 font-mono text-[11px] leading-relaxed">
+                    {added === 0 && removed === 0 ? (
+                      <p className="p-2 text-zinc-400">Nenhuma diferença detectada em relação ao estado atual.</p>
+                    ) : (
+                      lines.map((l, li) => (
+                        <div
+                          key={li}
+                          className={
+                            l.type === 'added'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : l.type === 'removed'
+                                ? 'bg-rose-500/15 text-rose-300'
+                                : 'text-zinc-400'
+                          }
+                        >
+                          <span className="inline-block w-4 select-none opacity-60">
+                            {l.type === 'added' ? '+' : l.type === 'removed' ? '-' : ' '}
+                          </span>
+                          {l.text}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDiffResult(null)}>
+              Fechar
+            </Button>
+            <Button
+              disabled={applyMutation.isPending}
+              onClick={() => {
+                setDiffResult(null);
+                applyMutation.mutate(false);
+              }}
+            >
+              <Play className="h-3.5 w-3.5" /> Confirmar e Aplicar (PIN)
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

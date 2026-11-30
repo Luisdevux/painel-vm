@@ -2,6 +2,7 @@ import type {
   DockerContainer,
   DockerContainerAction,
   DockerContainerInspect,
+  DockerCreateContainerBody,
   DockerCreateNetworkBody,
   DockerCreateVolumeBody,
   DockerImage,
@@ -9,10 +10,12 @@ import type {
   DockerOverview,
   DockerPruneResult,
   DockerPruneTarget,
+  DockerRegistryLoginBody,
   DockerSaveStackBody,
   DockerStack,
   DockerStackAction,
   DockerStackFilesResponse,
+  DockerStackTemplate,
   DockerVolume,
 } from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
@@ -21,6 +24,8 @@ export const dockerApi = {
   getOverview: () => apiClient.get<DockerOverview>('/api/docker/overview'),
 
   getContainers: () => apiClient.get<DockerContainer[]>('/api/docker/containers'),
+  createContainer: (body: DockerCreateContainerBody) =>
+    apiClient.post<{ id: string; name: string }>('/api/docker/containers/create', body),
   inspectContainer: (id: string) =>
     apiClient.get<DockerContainerInspect>(`/api/docker/containers/${encodeURIComponent(id)}/inspect`),
   containerAction: (id: string, action: DockerContainerAction) =>
@@ -40,6 +45,9 @@ export const dockerApi = {
       `/api/docker/images/${encodeURIComponent(id)}?force=${force ? 'true' : 'false'}`,
     ),
 
+  registryLogin: (body: DockerRegistryLoginBody) =>
+    apiClient.post<{ ok: boolean; message: string }>('/api/docker/registries/login', body),
+
   getVolumes: () => apiClient.get<DockerVolume[]>('/api/docker/volumes'),
   createVolume: (body: DockerCreateVolumeBody) =>
     apiClient.post<DockerVolume>('/api/docker/volumes', body),
@@ -55,6 +63,7 @@ export const dockerApi = {
   prune: (target: DockerPruneTarget) =>
     apiClient.post<DockerPruneResult>('/api/docker/prune', { target }),
 
+  getTemplates: () => apiClient.get<DockerStackTemplate[]>('/api/docker/templates'),
   getStacks: () => apiClient.get<DockerStack[]>('/api/docker/stacks'),
   getStackFiles: (name: string) =>
     apiClient.get<DockerStackFilesResponse>(`/api/docker/stacks/${encodeURIComponent(name)}/files`),
@@ -64,4 +73,6 @@ export const dockerApi = {
     apiClient.post<{ ok: boolean; output: string }>(
       `/api/docker/stacks/${encodeURIComponent(name)}/${action}`,
     ),
+  deleteStack: (name: string) =>
+    apiClient.delete<{ ok: boolean }>(`/api/docker/stacks/${encodeURIComponent(name)}`),
 };
