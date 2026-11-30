@@ -1,10 +1,12 @@
 import os from 'node:os';
 import type {
   AptPackage,
+  AptSearchItem,
   AptStatusResponse,
   CommandOutputResponse,
 } from '@vmcontrol/shared';
 import { ValidationError } from '../../domain/errors/app-error.js';
+import { assertSafeAptPackageName } from '../../domain/policies/host-validators.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
 export function parseAptUpgradable(stdout: string): AptPackage[] {
@@ -91,6 +93,106 @@ export class PackagesPowerService {
     return {
       ok: true,
       output: [stdout, stderr].filter(Boolean).join('\n').trim() || `apt-get ${action} concluído.`,
+      durationMs: Math.round(performance.now() - started),
+    };
+  }
+
+  async searchPackages(query: string): Promise<AptSearchItem[]> {
+    const q = query.trim();
+    if (q.length < 2 || q.length > 64 || !/^[a-zA-Z0-9._+-]+$/.test(q)) {
+      throw new ValidationError('Termo de busca APT inválido (mín. 2 caracteres alfanuméricos).');
+    }
+    if (process.platform !== 'linux') {
+      return [
+        { name: q.toLowerCase(), description: `[dev] Pacote simulado para "${q}"`, installed: false },
+      ];
+    }
+
+    const { stdout } = await this.runner.run('apt-cache', ['search', '--names-only', q], {
+      timeoutMs: 10_000,
+      allowNonZeroExit: true,
+    });
+    const rawItems = stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 40)
+      .map((line) => {
+        const sepIdx = line.indexOf(' - ');
+        return {
+          name: sepIdx > 0 ? line.slice(0, sepIdx).trim() : line,
+          description: sepIdx > 0 ? line.slice(sepIdx + 3).trim() : '',
+        };
+      });
+
+    if (rawItems.length === 0) return [];
+
+    // Verifica quais pacotes estão instalados via dpkg-query
+    const installedSet = new Set<string>();
+    try {
+      const { stdout: dpkgOut } = await this.runner.run(
+        'dpkg-query',
+        ['-W', '-f=${Package}\t${db:Status-Abbrev}\n', ...rawItems.map((i) => i.name)],
+        { timeoutMs: 8000, allowNonZeroExit: true },
+      );
+      for (const line of dpkgOut.split('\n')) {
+        const [pkg, st] = line.trim().split('\t');
+        if (pkg && st?.startsWith('ii')) installedSet.add(pkg);
+      }
+    } catch {
+      // noop
+    }
+
+    return rawItems.map((item) => ({
+      ...item,
+      installed: installedSet.has(item.name),
+    }));
+  }
+
+  async installPackages(packages: string[]): Promise<CommandOutputResponse> {
+    const safePkgs = packages.map((p) => assertSafeAptPackageName(p, 'install'));
+    const started = performance.now();
+    if (process.platform !== 'linux') {
+      return { ok: true, output: `[dev] apt-get install ${safePkgs.join(' ')}`, durationMs: 10 };
+    }
+    const { stdout, stderr } = await this.runner.run(
+      'apt-get',
+      [
+        'install',
+        '-y',
+        '-o',
+        'Dpkg::Options::=--force-confdef',
+        '-o',
+        'Dpkg::Options::=--force-confold',
+        ...safePkgs,
+      ],
+      {
+        useSudo: true,
+        timeoutMs: 240_000,
+        extraEnv: { DEBIAN_FRONTEND: 'noninteractive', NEEDRESTART_MODE: 'l' },
+      },
+    );
+    return {
+      ok: true,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim() || 'Instalação concluída.',
+      durationMs: Math.round(performance.now() - started),
+    };
+  }
+
+  async removePackages(packages: string[]): Promise<CommandOutputResponse> {
+    const safePkgs = packages.map((p) => assertSafeAptPackageName(p, 'remove'));
+    const started = performance.now();
+    if (process.platform !== 'linux') {
+      return { ok: true, output: `[dev] apt-get remove ${safePkgs.join(' ')}`, durationMs: 10 };
+    }
+    const { stdout, stderr } = await this.runner.run('apt-get', ['remove', '-y', ...safePkgs], {
+      useSudo: true,
+      timeoutMs: 180_000,
+      extraEnv: { DEBIAN_FRONTEND: 'noninteractive', NEEDRESTART_MODE: 'l' },
+    });
+    return {
+      ok: true,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim() || 'Remoção concluída.',
       durationMs: Math.round(performance.now() - started),
     };
   }

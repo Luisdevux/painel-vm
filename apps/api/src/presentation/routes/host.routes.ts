@@ -5,26 +5,43 @@ import {
   AddSshKeyBodySchema,
   AddUfwRuleBodySchema,
   AptActionBodySchema,
+  AptPackagesBodySchema,
+  AptSearchItemSchema,
   AptStatusResponseSchema,
   CommandOutputResponseSchema,
   CreateCronJobBodySchema,
   CronListResponseSchema,
   CronRunResultSchema,
+  DmesgResponseSchema,
+  Fail2BanUnbanBodySchema,
+  HostSystemInfoResponseSchema,
   JournalQuerySchema,
   JournalResponseSchema,
+  KeepAliveActionBodySchema,
   NetworkDiagnosticBodySchema,
   NetworkOverviewResponseSchema,
+  OracleKeepAliveControlSchema,
   ProcessListResponseSchema,
   RebootHostBodySchema,
+  ResizeSwapBodySchema,
+  SaveSystemdUnitBodySchema,
+  SecurityIntrusionsResponseSchema,
   SignalProcessBodySchema,
   SshAuthorizedKeySchema,
   SystemdActionBodySchema,
+  SystemdUnitFileResponseSchema,
   SystemdUnitSchema,
   ToggleCronJobBodySchema,
+  UfwBanIpBodySchema,
   UfwStatusSchema,
+  UfwToggleBodySchema,
+  UpdateHostnameBodySchema,
+  UpdateHostsFileBodySchema,
+  UpdateTimezoneBodySchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import type { CronService } from '../../application/host/cron.service.js';
+import type { HostSystemService } from '../../application/host/host-system.service.js';
 import type { NetworkSecurityService } from '../../application/host/network-security.service.js';
 import type { PackagesPowerService } from '../../application/host/packages-power.service.js';
 import type { ProcessService } from '../../application/host/process.service.js';
@@ -37,6 +54,7 @@ export interface HostRoutesDeps {
   cron: CronService;
   packagesPower: PackagesPowerService;
   networkSecurity: NetworkSecurityService;
+  hostSystem: HostSystemService;
   audit: AuditService;
 }
 
@@ -121,6 +139,62 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
       },
     },
     async (request) => deps.systemd.readJournal(request.query),
+  );
+
+  typed.get(
+    '/api/host/services/:unit/file',
+    {
+      schema: {
+        params: z.object({ unit: z.string().min(1).max(128) }),
+        response: { 200: SystemdUnitFileResponseSchema },
+      },
+    },
+    async (request) => deps.systemd.getUnitFile(request.params.unit),
+  );
+
+  typed.put(
+    '/api/host/services/file',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: SaveSystemdUnitBodySchema,
+        response: { 200: SystemdUnitFileResponseSchema },
+      },
+    },
+    async (request) => {
+      const saved = await deps.systemd.saveUnitFile(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.systemd.unit.save',
+        resource: 'systemd',
+        target: saved.name,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return saved;
+    },
+  );
+
+  typed.delete(
+    '/api/host/services/:unit/file',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { params: z.object({ unit: z.string().min(1).max(128) }) },
+    },
+    async (request) => {
+      await deps.systemd.deleteUnitFile(request.params.unit);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.systemd.unit.delete',
+        resource: 'systemd',
+        target: request.params.unit,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
   );
 
   // --- CRON ---
@@ -397,5 +471,274 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
       },
     },
     async (request) => deps.networkSecurity.runDiagnostic(request.body.tool, request.body.target),
+  );
+
+  // --- APT SEARCH / INSTALL / REMOVE ---
+  typed.get(
+    '/api/host/packages/search',
+    {
+      schema: {
+        querystring: z.object({ q: z.string().min(2).max(64) }),
+        response: { 200: z.array(AptSearchItemSchema) },
+      },
+    },
+    async (request) => deps.packagesPower.searchPackages(request.query.q),
+  );
+
+  typed.post(
+    '/api/host/packages/install',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: AptPackagesBodySchema,
+        response: { 200: CommandOutputResponseSchema },
+      },
+    },
+    async (request) => {
+      const res = await deps.packagesPower.installPackages(request.body.packages);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.apt.install',
+        resource: 'apt',
+        target: request.body.packages.join(','),
+        elevated: true,
+        status: res.ok ? 'success' : 'error',
+        ip: request.ip,
+      });
+      return res;
+    },
+  );
+
+  typed.post(
+    '/api/host/packages/remove',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: AptPackagesBodySchema,
+        response: { 200: CommandOutputResponseSchema },
+      },
+    },
+    async (request) => {
+      const res = await deps.packagesPower.removePackages(request.body.packages);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.apt.remove',
+        resource: 'apt',
+        target: request.body.packages.join(','),
+        elevated: true,
+        status: res.ok ? 'success' : 'error',
+        ip: request.ip,
+      });
+      return res;
+    },
+  );
+
+  // --- UFW TOGGLE, BAN IP & INTRUSÕES SSH / FAIL2BAN ---
+  typed.post(
+    '/api/host/network/ufw/toggle',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: UfwToggleBodySchema,
+        response: { 200: UfwStatusSchema },
+      },
+    },
+    async (request) => {
+      const status = await deps.networkSecurity.toggleUfw(request.body.enabled);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: request.body.enabled ? 'host.ufw.enable' : 'host.ufw.disable',
+        resource: 'ufw',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return status;
+    },
+  );
+
+  typed.post(
+    '/api/host/network/ufw/ban-ip',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: UfwBanIpBodySchema,
+        response: { 200: UfwStatusSchema },
+      },
+    },
+    async (request) => {
+      const status = await deps.networkSecurity.banIpUfw(request.body.ip, request.body.comment);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.ufw.ban_ip',
+        resource: 'ufw',
+        target: request.body.ip,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return status;
+    },
+  );
+
+  typed.get(
+    '/api/host/network/intrusions',
+    {
+      schema: { response: { 200: SecurityIntrusionsResponseSchema } },
+    },
+    async () => deps.networkSecurity.getSecurityIntrusions(),
+  );
+
+  typed.post(
+    '/api/host/network/fail2ban/unban',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { body: Fail2BanUnbanBodySchema },
+    },
+    async (request) => {
+      await deps.networkSecurity.unbanFail2banIp(request.body.jail, request.body.ip);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.fail2ban.unban',
+        resource: 'fail2ban',
+        target: `${request.body.jail}:${request.body.ip}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  // --- SISTEMA, KERNEL (DMESG), SWAP, /ETC/HOSTS & ORACLE KEEP-ALIVE ---
+  typed.get(
+    '/api/host/system-info',
+    {
+      schema: { response: { 200: HostSystemInfoResponseSchema } },
+    },
+    async () => deps.hostSystem.getSystemInfo(),
+  );
+
+  typed.get(
+    '/api/host/dmesg',
+    {
+      schema: {
+        querystring: z.object({
+          onlyErrors: z.enum(['true', 'false']).optional(),
+          lines: z.coerce.number().int().min(20).max(500).default(200),
+        }),
+        response: { 200: DmesgResponseSchema },
+      },
+    },
+    async (request) =>
+      deps.hostSystem.getDmesg(request.query.onlyErrors === 'true', request.query.lines),
+  );
+
+  typed.put(
+    '/api/host/system/hostname',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { body: UpdateHostnameBodySchema },
+    },
+    async (request) => {
+      await deps.hostSystem.setHostname(request.body.hostname);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.system.hostname',
+        resource: 'host',
+        target: request.body.hostname,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  typed.put(
+    '/api/host/system/timezone',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { body: UpdateTimezoneBodySchema },
+    },
+    async (request) => {
+      await deps.hostSystem.setTimezone(request.body.timezone);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.system.timezone',
+        resource: 'host',
+        target: request.body.timezone,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  typed.put(
+    '/api/host/system/hosts',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { body: UpdateHostsFileBodySchema },
+    },
+    async (request) => {
+      await deps.hostSystem.saveHostsFile(request.body.content);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.system.hosts',
+        resource: 'host',
+        target: '/etc/hosts',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  typed.post(
+    '/api/host/system/swap',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { body: ResizeSwapBodySchema },
+    },
+    async (request) => {
+      const message = await deps.hostSystem.resizeSwap(request.body.sizeGb);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.system.swap',
+        resource: 'host',
+        target: `${request.body.sizeGb}GB`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true, message };
+    },
+  );
+
+  typed.post(
+    '/api/host/system/keepalive',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: KeepAliveActionBodySchema,
+        response: { 200: OracleKeepAliveControlSchema },
+      },
+    },
+    async (request) => {
+      const updated = await deps.hostSystem.controlKeepAlive(request.body.action);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: `host.keepalive.${request.body.action}`,
+        resource: 'keepalive',
+        target: 'kube-system/oracle-keepalive',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return updated;
+    },
   );
 }

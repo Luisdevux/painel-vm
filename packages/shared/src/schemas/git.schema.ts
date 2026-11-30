@@ -1,0 +1,82 @@
+import { z } from 'zod';
+
+export const GitCommitSchema = z.object({
+  hash: z.string(),
+  shortHash: z.string(),
+  author: z.string(),
+  date: z.string(),
+  subject: z.string(),
+});
+
+export const GitRepoSummarySchema = z.object({
+  name: z.string(),
+  relativePath: z.string(),
+  branch: z.string(),
+  remoteUrl: z.string().nullable(),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  dirtyCount: z.number().int().nonnegative(),
+  modifiedFiles: z.array(z.string()),
+  lastCommit: GitCommitSchema.nullable(),
+  isSelfPanel: z.boolean(),
+});
+
+export const GitRepoDetailsResponseSchema = z.object({
+  repo: GitRepoSummarySchema,
+  branches: z.array(z.string()),
+  commits: z.array(GitCommitSchema),
+  diff: z.string(),
+});
+
+export const CloneGitRepoBodySchema = z.object({
+  url: z.string().trim().min(5).max(300),
+  folderName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .regex(/^[a-zA-Z0-9._-]+$/, 'Nome da pasta inválido'),
+  branch: z.string().trim().max(80).optional(),
+});
+
+export const CheckoutGitBranchBodySchema = z.object({
+  branch: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[a-zA-Z0-9._/-]+$/, 'Nome de branch inválido'),
+});
+
+export const SelfUpdateStatusResponseSchema = z.object({
+  branch: z.string(),
+  currentHash: z.string(),
+  currentShortHash: z.string(),
+  currentSubject: z.string(),
+  remoteHash: z.string().nullable(),
+  behindCount: z.number().int().nonnegative(),
+  pendingCommits: z.array(GitCommitSchema),
+  recentCommits: z.array(GitCommitSchema),
+  updateRunning: z.boolean(),
+  lastLog: z.string(),
+  checkedAt: z.string().datetime(),
+});
+
+export const SelfUpdateTriggerResponseSchema = z.object({
+  started: z.boolean(),
+  unitName: z.string(),
+  message: z.string(),
+});
+
+export const SelfUpdateRollbackBodySchema = z.object({
+  targetCommit: z.string().trim().regex(/^[0-9a-f]{7,40}$/i, 'Hash de commit inválido'),
+});
+
+export type GitCommit = z.infer<typeof GitCommitSchema>;
+export type GitRepoSummary = z.infer<typeof GitRepoSummarySchema>;
+export type GitRepoDetailsResponse = z.infer<typeof GitRepoDetailsResponseSchema>;
+export type CloneGitRepoBody = z.infer<typeof CloneGitRepoBodySchema>;
+export type CheckoutGitBranchBody = z.infer<typeof CheckoutGitBranchBodySchema>;
+export type SelfUpdateStatusResponse = z.infer<typeof SelfUpdateStatusResponseSchema>;
+export type SelfUpdateTriggerResponse = z.infer<typeof SelfUpdateTriggerResponseSchema>;
+export type SelfUpdateRollbackBody = z.infer<typeof SelfUpdateRollbackBodySchema>;

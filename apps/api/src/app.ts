@@ -19,6 +19,8 @@ import { DockerComposeService } from './application/docker/docker-compose.servic
 import { DockerService } from './application/docker/docker.service.js';
 import { FileManagerService } from './application/files/file-manager.service.js';
 import { CronService } from './application/host/cron.service.js';
+import { GitReposService } from './application/host/git-repos.service.js';
+import { HostSystemService } from './application/host/host-system.service.js';
 import { NetworkSecurityService } from './application/host/network-security.service.js';
 import { PackagesPowerService } from './application/host/packages-power.service.js';
 import { ProcessService } from './application/host/process.service.js';
@@ -54,6 +56,7 @@ import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerDockerRoutes } from './presentation/routes/docker.routes.js';
 import { registerFilesRoutes } from './presentation/routes/files.routes.js';
+import { registerGitRoutes } from './presentation/routes/git.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
 import { registerHostRoutes } from './presentation/routes/host.routes.js';
 import { registerK8sRoutes } from './presentation/routes/k8s.routes.js';
@@ -63,6 +66,8 @@ import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js
 import { registerSystemRoutes } from './presentation/routes/system.routes.js';
 import { registerDockerExecWs } from './presentation/ws/docker-exec.ws.js';
 import { registerDockerLogsWs } from './presentation/ws/docker-logs.ws.js';
+import { registerHostJournalWs } from './presentation/ws/host-journal.ws.js';
+import { registerHostPackagesWs } from './presentation/ws/host-packages.ws.js';
 import { registerHostTerminalWs } from './presentation/ws/host-terminal.ws.js';
 import { registerK8sExecWs } from './presentation/ws/k8s-exec.ws.js';
 import { registerK8sLogsWs } from './presentation/ws/k8s-logs.ws.js';
@@ -176,6 +181,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const cronService = new CronService(runner);
   const packagesPowerService = new PackagesPowerService(runner);
   const networkSecurityService = new NetworkSecurityService(runner);
+  const hostSystemService = new HostSystemService(runner, k8sProvider);
+  const gitReposService = new GitReposService(env.APLICACOES_ROOT, env.repoRoot, runner);
   const k8sCluster = new K8sClusterService(k8sProvider);
   const k8sWorkloads = new K8sWorkloadService(k8sProvider);
   const k8sConfigNet = new K8sConfigNetworkService(k8sProvider, runner);
@@ -244,8 +251,15 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       cron: cronService,
       packagesPower: packagesPowerService,
       networkSecurity: networkSecurityService,
+      hostSystem: hostSystemService,
       audit,
     });
+    await registerGitRoutes(protectedApp, {
+      gitRepos: gitReposService,
+      audit,
+    });
+    await registerHostJournalWs(protectedApp);
+    await registerHostPackagesWs(protectedApp, { audit });
     await registerK8sRoutes(protectedApp, {
       cluster: k8sCluster,
       workloads: k8sWorkloads,

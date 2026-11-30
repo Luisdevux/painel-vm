@@ -1,6 +1,17 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Network, Play, Plus, RefreshCw, Shield, TerminalSquare, Trash2 } from 'lucide-react';
+import {
+  Ban,
+  KeyRound,
+  Network,
+  Play,
+  Plus,
+  RefreshCw,
+  Shield,
+  ShieldAlert,
+  TerminalSquare,
+  Trash2,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import type { NetworkOverviewResponse } from '@vmcontrol/shared';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -25,7 +36,13 @@ export function NetworkSecurityPage() {
   const [ufwAction, setUfwAction] = useState<'allow' | 'deny' | 'limit'>('allow');
   const [ufwPort, setUfwPort] = useState('');
   const [ufwProto, setUfwProto] = useState<'tcp' | 'udp' | 'any'>('tcp');
+  const [ufwFromIp, setUfwFromIp] = useState('');
   const [ufwComment, setUfwComment] = useState('');
+
+  const intrusionsQuery = useQuery({
+    queryKey: queryKeys.host.intrusions,
+    queryFn: hostApi.getIntrusions,
+  });
 
   // SSH Key form
   const [sshKey, setSshKey] = useState('');
@@ -39,6 +56,7 @@ export function NetworkSecurityPage() {
     mutationFn: hostApi.addUfwRule,
     onSuccess: (ufw) => {
       setUfwPort('');
+      setUfwFromIp('');
       setUfwComment('');
       toast.success('Regra UFW adicionada.');
       qc.setQueryData<NetworkOverviewResponse>(queryKeys.host.network, (prev) =>
@@ -47,6 +65,40 @@ export function NetworkSecurityPage() {
       void qc.invalidateQueries({ queryKey: queryKeys.host.network });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao adicionar regra UFW.'),
+  });
+
+  const toggleUfw = useMutation({
+    mutationFn: (enabled: boolean) => hostApi.toggleUfw({ enabled }),
+    onSuccess: (ufw) => {
+      toast.success(ufw.active ? 'UFW ativado (porta SSH 22 protegida).' : 'UFW desativado.');
+      qc.setQueryData<NetworkOverviewResponse>(queryKeys.host.network, (prev) =>
+        prev ? { ...prev, ufw } : prev,
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.host.network });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao alternar UFW.'),
+  });
+
+  const banIpMutation = useMutation({
+    mutationFn: (ip: string) => hostApi.banIpUfw({ ip, comment: 'Banido via Monitor SSH' }),
+    onSuccess: (ufw, ip) => {
+      toast.success(`IP ${ip} banido no topo das regras UFW.`);
+      qc.setQueryData<NetworkOverviewResponse>(queryKeys.host.network, (prev) =>
+        prev ? { ...prev, ufw } : prev,
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.host.network });
+      void qc.invalidateQueries({ queryKey: queryKeys.host.intrusions });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao banir IP.'),
+  });
+
+  const unbanF2bMutation = useMutation({
+    mutationFn: ({ jail, ip }: { jail: string; ip: string }) => hostApi.unbanFail2ban({ jail, ip }),
+    onSuccess: (_, { ip }) => {
+      toast.success(`IP ${ip} desbanido do Fail2Ban.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.host.intrusions });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao desbanir IP.'),
   });
 
   const delUfw = useMutation({
@@ -99,6 +151,7 @@ export function NetworkSecurityPage() {
       action: ufwAction,
       port: ufwPort.trim(),
       protocol: ufwProto,
+      fromIp: ufwFromIp.trim() || undefined,
       comment: ufwComment.trim() || undefined,
     });
   };
@@ -141,6 +194,14 @@ export function NetworkSecurityPage() {
             </TabsTrigger>
             <TabsTrigger value="ssh" className="gap-1.5">
               <KeyRound className="h-3.5 w-3.5" /> Chaves SSH & Logins
+            </TabsTrigger>
+            <TabsTrigger value="intrusions" className="gap-1.5">
+              <ShieldAlert className="h-3.5 w-3.5" /> Intrusões SSH & Fail2Ban
+              {(intrusionsQuery.data?.sshFailedAttempts.length ?? 0) > 0 && (
+                <Badge variant="warning" className="ml-1 h-4 px-1 font-mono text-[10px]">
+                  {intrusionsQuery.data?.sshFailedAttempts.length}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="diag" className="gap-1.5">
               <TerminalSquare className="h-3.5 w-3.5" /> Diagnóstico
@@ -224,12 +285,38 @@ export function NetworkSecurityPage() {
                     Lembre-se que a Oracle Cloud também aplica Security Lists na VCN.
                   </CardDescription>
                 </div>
-                <Badge variant={data?.ufw.active ? 'success' : 'secondary'}>
-                  {data?.ufw.active ? 'UFW Ativo' : 'UFW Inativo'}
-                </Badge>
+                <div className="flex items-center gap-2">
+                  <Badge variant={data?.ufw.active ? 'success' : 'secondary'}>
+                    {data?.ufw.active ? 'UFW Ativo' : 'UFW Inativo'}
+                  </Badge>
+                  {data?.ufw.available && (
+                    <Button
+                      size="sm"
+                      variant={data.ufw.active ? 'outline' : 'default'}
+                      disabled={toggleUfw.isPending}
+                      onClick={() => {
+                        const next = !data.ufw.active;
+                        if (
+                          window.confirm(
+                            next
+                              ? 'Ativar firewall UFW? (A porta 22/tcp será garantida antes para evitar lockout SSH)'
+                              : 'Desativar o firewall UFW?',
+                          )
+                        ) {
+                          toggleUfw.mutate(next);
+                        }
+                      }}
+                    >
+                      {data.ufw.active ? 'Desativar' : 'Ativar UFW'}
+                    </Button>
+                  )}
+                </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                <form onSubmit={handleUfwSubmit} className="grid gap-2 sm:grid-cols-[110px_130px_100px_1fr_auto]">
+                <form
+                  onSubmit={handleUfwSubmit}
+                  className="grid gap-2 sm:grid-cols-[105px_120px_95px_160px_1fr_auto]"
+                >
                   <select
                     value={ufwAction}
                     onChange={(e) => setUfwAction(e.target.value as typeof ufwAction)}
@@ -240,7 +327,7 @@ export function NetworkSecurityPage() {
                     <option value="limit">LIMIT</option>
                   </select>
                   <Input
-                    placeholder="Porta (ex: 25565)"
+                    placeholder="Porta (25565)"
                     value={ufwPort}
                     onChange={(e) => setUfwPort(e.target.value)}
                     className="font-mono text-xs"
@@ -254,6 +341,12 @@ export function NetworkSecurityPage() {
                     <option value="udp">UDP</option>
                     <option value="any">TCP/UDP</option>
                   </select>
+                  <Input
+                    placeholder="Origem IP/CIDR (opc.)"
+                    value={ufwFromIp}
+                    onChange={(e) => setUfwFromIp(e.target.value)}
+                    className="font-mono text-xs"
+                  />
                   <Input
                     placeholder="Comentário opcional"
                     value={ufwComment}
@@ -374,6 +467,119 @@ export function NetworkSecurityPage() {
                         <strong>{l.user}</strong> · {l.tty} ·{' '}
                         <span className="text-sky-400">{l.host}</span> ·{' '}
                         <span className="text-muted-foreground">{l.startedAt}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="intrusions" className="space-y-4">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <ShieldAlert className="h-4 w-4 text-amber-500" />
+                    Tentativas de Brute-Force SSH (/var/log/auth.log)
+                  </CardTitle>
+                  <CardDescription>
+                    IPs com falhas de autenticação SSH recentes. Bloqueie qualquer IP direto no UFW com 1 clique.
+                  </CardDescription>
+                </div>
+                <Button size="sm" variant="outline" onClick={() => void intrusionsQuery.refetch()}>
+                  <RefreshCw className="h-3.5 w-3.5" /> Atualizar
+                </Button>
+              </CardHeader>
+              <CardContent>
+                {intrusionsQuery.isLoading ? (
+                  <Skeleton className="h-40 w-full" />
+                ) : !intrusionsQuery.data?.sshFailedAttempts.length ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    Nenhuma tentativa suspeita recente encontrada em /var/log/auth.log.
+                  </p>
+                ) : (
+                  <div className="max-h-96 space-y-1.5 overflow-auto font-mono text-xs">
+                    {intrusionsQuery.data.sshFailedAttempts.map((item) => (
+                      <div
+                        key={item.ip}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold">{item.ip}</span>
+                            <Badge variant={item.attempts >= 10 ? 'destructive' : 'warning'}>
+                              {item.attempts} tentativa(s)
+                            </Badge>
+                            {item.banned && <Badge variant="secondary">Banido no UFW</Badge>}
+                          </div>
+                          <div className="truncate text-[11px] text-muted-foreground">
+                            Usuários: {item.users.join(', ')} · Última: {item.lastSeen}
+                          </div>
+                        </div>
+                        {!item.banned && (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            className="h-7 px-2 text-xs"
+                            disabled={banIpMutation.isPending}
+                            onClick={() => {
+                              if (window.confirm(`Bloquear todo tráfego do IP ${item.ip} no UFW?`)) {
+                                banIpMutation.mutate(item.ip);
+                              }
+                            }}
+                          >
+                            <Ban className="h-3 w-3" /> Banir IP (PIN)
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center justify-between text-sm">
+                  <span>Fail2Ban Jails</span>
+                  <Badge variant={intrusionsQuery.data?.fail2banInstalled ? 'success' : 'secondary'}>
+                    {intrusionsQuery.data?.fail2banInstalled ? 'Instalado' : 'Não instalado'}
+                  </Badge>
+                </CardTitle>
+                <CardDescription>
+                  Você pode instalar o pacote <code>fail2ban</code> em Pacotes APT se desejar bloqueio automático adicional.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {!intrusionsQuery.data?.fail2banJails.length ? (
+                  <p className="py-4 text-center text-xs text-muted-foreground">
+                    Nenhuma jail Fail2Ban ativa neste host.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {intrusionsQuery.data.fail2banJails.map((jail) => (
+                      <div key={jail.name} className="space-y-2 rounded-lg border p-3 font-mono text-xs">
+                        <div className="flex items-center justify-between">
+                          <strong>{jail.name}</strong>
+                          <span className="text-muted-foreground">
+                            Banidos agora: {jail.currentlyBanned} · Total: {jail.totalBanned}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {jail.bannedIps.map((ip) => (
+                            <Button
+                              key={ip}
+                              size="sm"
+                              variant="outline"
+                              className="h-6 px-2 text-[11px]"
+                              disabled={unbanF2bMutation.isPending}
+                              onClick={() => unbanF2bMutation.mutate({ jail: jail.name, ip })}
+                            >
+                              {ip} ×
+                            </Button>
+                          ))}
+                        </div>
                       </div>
                     ))}
                   </div>

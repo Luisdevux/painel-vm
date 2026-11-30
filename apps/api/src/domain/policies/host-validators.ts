@@ -5,6 +5,23 @@ const CRON_MACRO_RE = /^@(reboot|yearly|annually|monthly|weekly|daily|midnight|h
 const CRON_FIELD_RE = /^[0-9*,/-]+$/;
 const HOSTNAME_OR_IP_RE = /^[a-zA-Z0-9.:-]{1,253}$/;
 const UFW_PORT_RE = /^(\d{1,5})(:(\d{1,5}))?$/;
+const IP_OR_CIDR_RE = /^([0-9a-fA-F:.]+)(\/(\d{1,3}))?$/;
+const APT_PACKAGE_RE = /^[a-z0-9][a-z0-9+.-]{0,127}$/;
+const PROTECTED_APT_PACKAGES = new Set([
+  'openssh-server',
+  'openssh-client',
+  'systemd',
+  'sudo',
+  'libc6',
+  'apt',
+  'dpkg',
+  'bash',
+  'coreutils',
+  'nodejs',
+  'python3',
+  'ufw',
+  'cloud-init',
+]);
 const SSH_KEY_PREFIX_RE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com)\s+[A-Za-z0-9+/=]{20,}(\s+[^\r\n]*)?$/;
 
 export function assertSafeSystemdUnit(unit: string): string {
@@ -77,6 +94,36 @@ export function assertSafeSshPublicKey(publicKey: string): string {
     throw new ValidationError(
       'Chave pública SSH inválida. Deve ser uma linha começando com ssh-ed25519, ssh-rsa ou ecdsa-sha2-*.',
     );
+  }
+  return trimmed;
+}
+
+export function assertSafeIpOrCidr(value: string): string {
+  const trimmed = value.trim();
+  if (!IP_OR_CIDR_RE.test(trimmed) || trimmed.includes('..') || trimmed.startsWith('-')) {
+    throw new ValidationError(`Endereço IP ou CIDR inválido: ${value}`);
+  }
+  const [addr, maskRaw] = trimmed.split('/');
+  if (!addr || (!addr.includes('.') && !addr.includes(':'))) {
+    throw new ValidationError(`Endereço IP ou CIDR inválido: ${value}`);
+  }
+  if (maskRaw !== undefined) {
+    const mask = Number.parseInt(maskRaw, 10);
+    const maxMask = addr.includes(':') ? 128 : 32;
+    if (!Number.isInteger(mask) || mask < 0 || mask > maxMask) {
+      throw new ValidationError(`Máscara CIDR inválida: /${maskRaw}`);
+    }
+  }
+  return trimmed;
+}
+
+export function assertSafeAptPackageName(pkg: string, mode: 'install' | 'remove' = 'install'): string {
+  const trimmed = pkg.trim().toLowerCase();
+  if (!APT_PACKAGE_RE.test(trimmed)) {
+    throw new ValidationError(`Nome de pacote APT inválido: ${pkg}`);
+  }
+  if (mode === 'remove' && PROTECTED_APT_PACKAGES.has(trimmed)) {
+    throw new ValidationError(`Pacote crítico do sistema protegido contra remoção: ${trimmed}`);
   }
   return trimmed;
 }

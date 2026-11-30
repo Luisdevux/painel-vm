@@ -10,3 +10,4 @@ export * from './schemas/files.schema.js';
 export * from './schemas/apps.schema.js';
 export * from './schemas/docker.schema.js';
 export * from './schemas/alerts.schema.js';
+export * from './schemas/git.schema.js';

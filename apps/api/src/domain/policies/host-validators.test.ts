@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ValidationError } from '../errors/app-error.js';
 import {
+  assertSafeAptPackageName,
   assertSafeCronCommand,
   assertSafeCronSchedule,
+  assertSafeIpOrCidr,
   assertSafeNetworkTarget,
   assertSafePid,
   assertSafeSshPublicKey,
@@ -43,5 +45,17 @@ describe('Host security validators', () => {
     const validKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl luis@vm';
     expect(assertSafeSshPublicKey(validKey)).toBe(validKey);
     expect(() => assertSafeSshPublicKey('not-a-key')).toThrow(ValidationError);
+  });
+
+  it('valida IP/CIDR e protege pacotes críticos contra remoção no APT', () => {
+    expect(assertSafeIpOrCidr('192.168.1.10')).toBe('192.168.1.10');
+    expect(assertSafeIpOrCidr('10.0.0.0/24')).toBe('10.0.0.0/24');
+    expect(() => assertSafeIpOrCidr('10.0.0.0/99')).toThrow(ValidationError);
+    expect(() => assertSafeIpOrCidr('invalid')).toThrow(ValidationError);
+
+    expect(assertSafeAptPackageName('htop', 'install')).toBe('htop');
+    expect(assertSafeAptPackageName('fail2ban', 'remove')).toBe('fail2ban');
+    expect(() => assertSafeAptPackageName('openssh-server', 'remove')).toThrow(ValidationError);
+    expect(() => assertSafeAptPackageName('htop; rm -rf /', 'install')).toThrow(ValidationError);
   });
 });

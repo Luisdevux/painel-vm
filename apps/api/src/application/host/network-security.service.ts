@@ -4,16 +4,20 @@ import path from 'node:path';
 import type {
   AddUfwRuleBody,
   CommandOutputResponse,
+  Fail2BanJail,
   ListeningPort,
   LoginHistoryEntry,
   NetworkInterfaceInfo,
   NetworkOverviewResponse,
+  SecurityIntrusionsResponse,
   SshAuthorizedKey,
+  SshIntrusionEntry,
   UfwRule,
   UfwStatus,
 } from '@vmcontrol/shared';
 import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import {
+  assertSafeIpOrCidr,
   assertSafeNetworkTarget,
   assertSafeSshPublicKey,
   assertSafeUfwPort,
@@ -190,6 +194,7 @@ export class NetworkSecurityService {
 
   async addUfwRule(body: AddUfwRuleBody): Promise<UfwStatus> {
     const port = assertSafeUfwPort(body.port);
+    const fromIp = body.fromIp?.trim() ? assertSafeIpOrCidr(body.fromIp) : null;
     if (port.includes(':') && body.protocol === 'any') {
       throw new ValidationError(
         'Faixas de portas no UFW (ex.: 8000:8010) exigem especificar o protocolo "tcp" ou "udp".',
@@ -197,13 +202,167 @@ export class NetworkSecurityService {
     }
     if (process.platform !== 'linux') return this.readUfw();
 
-    const spec = body.protocol === 'any' ? port : `${port}/${body.protocol}`;
-    const args = [body.action, spec];
+    let args: string[];
+    if (fromIp) {
+      args = [body.action, 'from', fromIp, 'to', 'any', 'port', port];
+      if (body.protocol !== 'any') {
+        args.push('proto', body.protocol);
+      }
+    } else {
+      const spec = body.protocol === 'any' ? port : `${port}/${body.protocol}`;
+      args = [body.action, spec];
+    }
     if (body.comment?.trim()) {
       args.push('comment', body.comment.trim().replace(/[\r\n"']/g, ''));
     }
     await this.runner.run('ufw', args, { useSudo: true, timeoutMs: 10_000 });
     return this.readUfw();
+  }
+
+  async toggleUfw(enabled: boolean): Promise<UfwStatus> {
+    if (process.platform !== 'linux') return this.readUfw();
+    if (enabled) {
+      // Anti-lockout: garante porta SSH 22 liberada antes de ativar o firewall
+      await this.runner
+        .run('ufw', ['allow', '22/tcp', 'comment', 'SSH-anti-lockout'], {
+          useSudo: true,
+          timeoutMs: 10_000,
+          allowNonZeroExit: true,
+        })
+        .catch(() => undefined);
+      await this.runner.run('ufw', ['--force', 'enable'], { useSudo: true, timeoutMs: 10_000 });
+    } else {
+      await this.runner.run('ufw', ['disable'], { useSudo: true, timeoutMs: 10_000 });
+    }
+    return this.readUfw();
+  }
+
+  async banIpUfw(ip: string, comment?: string): Promise<UfwStatus> {
+    const safeIp = assertSafeIpOrCidr(ip);
+    if (process.platform !== 'linux') return this.readUfw();
+    const args = ['insert', '1', 'deny', 'from', safeIp, 'to', 'any'];
+    if (comment?.trim()) {
+      args.push('comment', comment.trim().replace(/[\r\n"']/g, ''));
+    }
+    await this.runner.run('ufw', args, { useSudo: true, timeoutMs: 10_000 });
+    return this.readUfw();
+  }
+
+  async getSecurityIntrusions(): Promise<SecurityIntrusionsResponse> {
+    const checkedAt = new Date().toISOString();
+    if (process.platform !== 'linux') {
+      return { sshFailedAttempts: [], fail2banInstalled: false, fail2banJails: [], checkedAt };
+    }
+
+    const ufw = await this.readUfw();
+    const bannedInUfw = new Set(
+      ufw.rules
+        .filter((r) => r.action === 'DENY' || r.action === 'REJECT')
+        .map((r) => r.from.trim()),
+    );
+
+    // Lê últimas 1200 linhas do /var/log/auth.log ou journalctl ssh
+    let logText = '';
+    try {
+      const { stdout } = await this.runner.run('tail', ['-n', '1200', '/var/log/auth.log'], {
+        useSudo: true,
+        timeoutMs: 6000,
+        allowNonZeroExit: true,
+      });
+      logText = stdout;
+    } catch {
+      // fallback via journalctl
+      const { stdout } = await this.runner
+        .run('journalctl', ['-u', 'ssh', '-u', 'sshd', '-n', '800', '--no-pager'], {
+          useSudo: true,
+          timeoutMs: 6000,
+          allowNonZeroExit: true,
+        })
+        .catch(() => ({ stdout: '' }));
+      logText = stdout;
+    }
+
+    const byIp = new Map<string, { attempts: number; users: Set<string>; lastSeen: string }>();
+    const failedRe =
+      /(?:Failed password for (?:invalid user )?(\S+)|Invalid user (\S+)|Connection closed by authenticating user (\S+))\s+from\s+([0-9a-fA-F:.]+)/;
+
+    for (const line of logText.split('\n')) {
+      const m = line.match(failedRe);
+      if (!m) continue;
+      const user = m[1] || m[2] || m[3] || 'unknown';
+      const ip = m[4]!;
+      const tsPrefix = line.slice(0, 24).trim();
+      const rec = byIp.get(ip) ?? { attempts: 0, users: new Set<string>(), lastSeen: tsPrefix };
+      rec.attempts += 1;
+      rec.users.add(user);
+      rec.lastSeen = tsPrefix;
+      byIp.set(ip, rec);
+    }
+
+    const sshFailedAttempts: SshIntrusionEntry[] = Array.from(byIp.entries())
+      .map(([ip, info]) => ({
+        ip,
+        attempts: info.attempts,
+        users: Array.from(info.users).slice(0, 8),
+        lastSeen: info.lastSeen,
+        banned: bannedInUfw.has(ip),
+      }))
+      .sort((a, b) => b.attempts - a.attempts)
+      .slice(0, 40);
+
+    // Verifica Fail2Ban se instalado
+    let fail2banInstalled = false;
+    const fail2banJails: Fail2BanJail[] = [];
+    try {
+      const { stdout, exitCode } = await this.runner.run('fail2ban-client', ['status'], {
+        useSudo: true,
+        timeoutMs: 5000,
+        allowNonZeroExit: true,
+      });
+      if ((exitCode ?? 1) === 0) {
+        fail2banInstalled = true;
+        const jailMatch = stdout.match(/Jail list:\s*(.+)/i);
+        const jailNames = (jailMatch?.[1] ?? '')
+          .split(',')
+          .map((j) => j.trim())
+          .filter(Boolean);
+        for (const jail of jailNames.slice(0, 10)) {
+          const { stdout: jOut } = await this.runner
+            .run('fail2ban-client', ['status', jail], {
+              useSudo: true,
+              timeoutMs: 5000,
+              allowNonZeroExit: true,
+            })
+            .catch(() => ({ stdout: '' }));
+          const num = (re: RegExp) => Number.parseInt(jOut.match(re)?.[1] ?? '0', 10) || 0;
+          const ipsRaw = jOut.match(/Banned IP list:\s*(.*)/i)?.[1]?.trim() ?? '';
+          fail2banJails.push({
+            name: jail,
+            currentlyFailed: num(/Currently failed:\s*(\d+)/i),
+            totalFailed: num(/Total failed:\s*(\d+)/i),
+            currentlyBanned: num(/Currently banned:\s*(\d+)/i),
+            totalBanned: num(/Total banned:\s*(\d+)/i),
+            bannedIps: ipsRaw ? ipsRaw.split(/\s+/).filter(Boolean) : [],
+          });
+        }
+      }
+    } catch {
+      // Fail2Ban não instalado
+    }
+
+    return { sshFailedAttempts, fail2banInstalled, fail2banJails, checkedAt };
+  }
+
+  async unbanFail2banIp(jail: string, ip: string): Promise<void> {
+    const safeIp = assertSafeIpOrCidr(ip);
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(jail)) {
+      throw new ValidationError('Nome de jail Fail2Ban inválido.');
+    }
+    if (process.platform !== 'linux') return;
+    await this.runner.run('fail2ban-client', ['set', jail, 'unbanip', safeIp], {
+      useSudo: true,
+      timeoutMs: 8000,
+    });
   }
 
   async deleteUfwRule(ruleNumber: number): Promise<UfwStatus> {

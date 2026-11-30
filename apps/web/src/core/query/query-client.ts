@@ -39,6 +39,12 @@ export const queryKeys = {
     cron: ['host', 'cron'] as const,
     packages: ['host', 'packages'] as const,
     network: ['host', 'network'] as const,
+    intrusions: ['host', 'intrusions'] as const,
+    systemInfo: ['host', 'system-info'] as const,
+    dmesg: (onlyErrors: boolean) => ['host', 'dmesg', onlyErrors] as const,
+    gitRepos: ['host', 'git', 'repos'] as const,
+    gitRepoDetails: (name: string) => ['host', 'git', 'repo', name] as const,
+    selfUpdate: ['host', 'self-update'] as const,
   },
   k8s: {
     overview: ['k8s', 'overview'] as const,

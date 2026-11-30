@@ -26,6 +26,9 @@ const PackagesPowerPage = lazy(() =>
 const NetworkSecurityPage = lazy(() =>
   import('@/features/host/pages/NetworkSecurityPage').then((m) => ({ default: m.NetworkSecurityPage })),
 );
+const GitDeployPage = lazy(() =>
+  import('@/features/host/pages/GitDeployPage').then((m) => ({ default: m.GitDeployPage })),
+);
 const ClusterPage = lazy(() =>
   import('@/features/kubernetes/pages/ClusterPage').then((m) => ({ default: m.ClusterPage })),
 );
@@ -100,6 +103,7 @@ export function AppRouter() {
               <Route path="/host/cron" element={<CronPage />} />
               <Route path="/host/packages" element={<PackagesPowerPage />} />
               <Route path="/host/network" element={<NetworkSecurityPage />} />
+              <Route path="/host/git" element={<GitDeployPage />} />
               <Route path="/k8s/cluster" element={<ClusterPage />} />
               <Route path="/k8s/workloads" element={<WorkloadsPage />} />
               <Route path="/k8s/configs" element={<ConfigsNetworkPage />} />

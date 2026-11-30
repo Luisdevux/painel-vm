@@ -1,19 +1,58 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Play, RefreshCw, RotateCw, Search, Server, Square } from 'lucide-react';
+import {
+  FileCode2,
+  FileText,
+  Play,
+  Plus,
+  Power,
+  Radio,
+  RefreshCw,
+  RotateCw,
+  Save,
+  Search,
+  Server,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import type { SystemdAction } from '@vmcontrol/shared';
+import type { JournalEntry, SystemdAction } from '@vmcontrol/shared';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
 import { hostApi } from '../api/host.api';
+
+const NEW_UNIT_TEMPLATE = `[Unit]
+Description=Meu Serviço Customizado
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/aplicacoes
+ExecStart=/usr/bin/node /home/ubuntu/aplicacoes/app/index.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`;
 
 export function ServicesPage() {
   const qc = useQueryClient();
@@ -25,6 +64,18 @@ export function ServicesPage() {
   const [debouncedJournalUnit, setDebouncedJournalUnit] = useState('');
   const [journalPriority, setJournalPriority] = useState<'all' | 'err' | 'warning' | 'info'>('all');
   const [journalLines, setJournalLines] = useState(200);
+  const [liveJournal, setLiveJournal] = useState(false);
+  const [liveEntries, setLiveEntries] = useState<JournalEntry[]>([]);
+  const [liveConnected, setLiveConnected] = useState(false);
+  const journalEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Unit file editor dialog
+  const [unitDialogOpen, setUnitDialogOpen] = useState(false);
+  const [unitFileName, setUnitFileName] = useState('');
+  const [unitFileContent, setUnitFileContent] = useState('');
+  const [unitFileIsCustom, setUnitFileIsCustom] = useState(false);
+  const [unitFileEditable, setUnitFileEditable] = useState(true);
+  const [unitEnableNow, setUnitEnableNow] = useState(false);
 
   useEffect(() => {
     const trimmed = journalUnit.trim();
@@ -48,8 +99,57 @@ export function ServicesPage() {
         priority: journalPriority,
         lines: journalLines,
       }),
-    enabled: activeTab === 'journal',
+    enabled: activeTab === 'journal' && !liveJournal,
   });
+
+  // WebSocket journalctl -f ao vivo
+  useEffect(() => {
+    if (activeTab !== 'journal' || !liveJournal) {
+      setLiveConnected(false);
+      return;
+    }
+
+    let active = true;
+    setLiveEntries([]);
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const q = new URLSearchParams({ priority: journalPriority, lines: String(Math.min(200, journalLines)) });
+    if (debouncedJournalUnit) q.set('unit', debouncedJournalUnit);
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/host/journal/stream?${q.toString()}`);
+
+    ws.onopen = () => {
+      if (active) setLiveConnected(true);
+    };
+    ws.onmessage = (ev) => {
+      if (!active) return;
+      try {
+        const msg = JSON.parse(String(ev.data)) as { type?: string; data?: JournalEntry; message?: string };
+        if (msg.type === 'entry' && msg.data) {
+          setLiveEntries((prev) => [...prev.slice(-499), msg.data!]);
+        } else if (msg.type === 'error' && msg.message) {
+          toast.error(msg.message);
+        }
+      } catch {
+        // noop
+      }
+    };
+    ws.onclose = () => {
+      if (active) setLiveConnected(false);
+    };
+    ws.onerror = () => {
+      if (active) setLiveConnected(false);
+    };
+
+    return () => {
+      active = false;
+      ws.close();
+    };
+  }, [activeTab, liveJournal, debouncedJournalUnit, journalPriority, journalLines]);
+
+  useEffect(() => {
+    if (liveJournal) {
+      journalEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [liveEntries.length, liveJournal]);
 
   const actionMutation = useMutation({
     mutationFn: ({ unit, action }: { unit: string; action: SystemdAction }) =>
@@ -61,6 +161,47 @@ export function ServicesPage() {
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao controlar serviço.');
     },
+  });
+
+  const loadUnitFileMutation = useMutation({
+    mutationFn: (unit: string) => hostApi.getUnitFile(unit),
+    onSuccess: (res) => {
+      setUnitFileName(res.name);
+      setUnitFileContent(res.content);
+      setUnitFileIsCustom(res.isCustom);
+      setUnitFileEditable(res.editable);
+      setUnitEnableNow(false);
+      setUnitDialogOpen(true);
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao abrir arquivo da unit.'),
+  });
+
+  const saveUnitFileMutation = useMutation({
+    mutationFn: () =>
+      hostApi.saveUnitFile({
+        name: unitFileName.trim(),
+        content: unitFileContent,
+        enableNow: unitEnableNow,
+      }),
+    onSuccess: (res) => {
+      toast.success(`Unit ${res.name} salva em /etc/systemd/system/ e daemon-reload aplicado.`);
+      setUnitDialogOpen(false);
+      void qc.invalidateQueries({ queryKey: queryKeys.host.services });
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar unit file.'),
+  });
+
+  const deleteUnitFileMutation = useMutation({
+    mutationFn: (unit: string) => hostApi.deleteUnitFile(unit),
+    onSuccess: (_, unit) => {
+      toast.success(`Unit customizada ${unit} removida.`);
+      setUnitDialogOpen(false);
+      void qc.invalidateQueries({ queryKey: queryKeys.host.services });
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir unit file.'),
   });
 
   const filteredUnits = useMemo(() => {
@@ -78,11 +219,27 @@ export function ServicesPage() {
     setActiveTab('journal');
   };
 
+  const openNewUnitDialog = () => {
+    setUnitFileName('meu-servico.service');
+    setUnitFileContent(NEW_UNIT_TEMPLATE);
+    setUnitFileIsCustom(false);
+    setUnitFileEditable(true);
+    setUnitEnableNow(true);
+    setUnitDialogOpen(true);
+  };
+
+  const displayedJournalEntries = liveJournal ? liveEntries : (journalQuery.data?.entries ?? []);
+
   return (
     <div>
       <PageHeader
         title="Systemd & Journalctl"
-        description="Gerencie serviços nativos do Ubuntu (k3s, ssh, cron, cloudflared) e inspecione logs do journald."
+        description="Gerencie serviços nativos (start/stop/enable/unit files) e acompanhe logs ao vivo via journalctl -f."
+        actions={
+          <Button size="sm" onClick={openNewUnitDialog}>
+            <Plus className="h-3.5 w-3.5" /> Nova Unit (.service / .timer)
+          </Button>
+        }
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
@@ -94,6 +251,11 @@ export function ServicesPage() {
           <TabsTrigger value="journal" className="gap-1.5">
             <FileText className="h-3.5 w-3.5" />
             Logs (journalctl)
+            {liveJournal && liveConnected && (
+              <Badge variant="success" className="ml-1 h-4 px-1 text-[9px]">
+                LIVE
+              </Badge>
+            )}
           </TabsTrigger>
         </TabsList>
 
@@ -150,76 +312,104 @@ export function ServicesPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y">
-                      {filteredUnits.map((u) => (
-                        <tr key={u.name} className="hover:bg-muted/30">
-                          <td className="px-4 py-2.5 font-mono font-semibold">{u.name}</td>
-                          <td className="px-4 py-2.5">
-                            <Badge
-                              variant={
-                                u.activeState === 'active'
-                                  ? 'success'
-                                  : u.activeState === 'failed'
-                                    ? 'destructive'
-                                    : 'secondary'
-                              }
-                            >
-                              {u.activeState} ({u.subState})
-                            </Badge>
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-muted-foreground">
-                            {u.enabledState ?? '—'}
-                          </td>
-                          <td className="max-w-sm truncate px-4 py-2.5 text-muted-foreground">
-                            {u.description}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                            <div className="inline-flex gap-1">
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2"
-                                title="Ver logs no journalctl"
-                                onClick={() => openLogsForUnit(u.name)}
+                      {filteredUnits.map((u) => {
+                        const isEnabled = u.enabledState === 'enabled';
+                        return (
+                          <tr key={u.name} className="hover:bg-muted/30">
+                            <td className="px-4 py-2.5 font-mono font-semibold">{u.name}</td>
+                            <td className="px-4 py-2.5">
+                              <Badge
+                                variant={
+                                  u.activeState === 'active'
+                                    ? 'success'
+                                    : u.activeState === 'failed'
+                                      ? 'destructive'
+                                      : 'secondary'
+                                }
                               >
-                                <FileText className="h-3.5 w-3.5" />
-                              </Button>
-                              {u.activeState !== 'active' ? (
+                                {u.activeState} ({u.subState})
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-muted-foreground">
+                              {u.enabledState ?? '—'}
+                            </td>
+                            <td className="max-w-sm truncate px-4 py-2.5 text-muted-foreground">
+                              {u.description}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                              <div className="inline-flex gap-1">
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  className="h-7 px-2 text-emerald-500"
-                                  title="Iniciar"
-                                  disabled={actionMutation.isPending}
-                                  onClick={() => actionMutation.mutate({ unit: u.name, action: 'start' })}
+                                  className="h-7 px-2"
+                                  title="Ver logs no journalctl"
+                                  onClick={() => openLogsForUnit(u.name)}
                                 >
-                                  <Play className="h-3.5 w-3.5" />
+                                  <FileText className="h-3.5 w-3.5" />
                                 </Button>
-                              ) : (
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  className="h-7 px-2 text-rose-500"
-                                  title="Parar"
-                                  disabled={actionMutation.isPending}
-                                  onClick={() => actionMutation.mutate({ unit: u.name, action: 'stop' })}
+                                  className="h-7 px-2"
+                                  title="Ver / Editar unit file"
+                                  disabled={loadUnitFileMutation.isPending}
+                                  onClick={() => loadUnitFileMutation.mutate(u.name)}
                                 >
-                                  <Square className="h-3.5 w-3.5" />
+                                  <FileCode2 className="h-3.5 w-3.5" />
                                 </Button>
-                              )}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2"
-                                title="Reiniciar"
-                                disabled={actionMutation.isPending}
-                                onClick={() => actionMutation.mutate({ unit: u.name, action: 'restart' })}
-                              >
-                                <RotateCw className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className={`h-7 px-2 ${isEnabled ? 'text-sky-400' : 'text-muted-foreground'}`}
+                                  title={isEnabled ? 'Desabilitar no boot (disable)' : 'Habilitar no boot (enable)'}
+                                  disabled={actionMutation.isPending}
+                                  onClick={() =>
+                                    actionMutation.mutate({
+                                      unit: u.name,
+                                      action: isEnabled ? 'disable' : 'enable',
+                                    })
+                                  }
+                                >
+                                  <Power className="h-3.5 w-3.5" />
+                                </Button>
+                                {u.activeState !== 'active' ? (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-emerald-500"
+                                    title="Iniciar"
+                                    disabled={actionMutation.isPending}
+                                    onClick={() => actionMutation.mutate({ unit: u.name, action: 'start' })}
+                                  >
+                                    <Play className="h-3.5 w-3.5" />
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-rose-500"
+                                    title="Parar"
+                                    disabled={actionMutation.isPending}
+                                    onClick={() => actionMutation.mutate({ unit: u.name, action: 'stop' })}
+                                  >
+                                    <Square className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2"
+                                  title="Reiniciar"
+                                  disabled={actionMutation.isPending}
+                                  onClick={() => actionMutation.mutate({ unit: u.name, action: 'restart' })}
+                                >
+                                  <RotateCw className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -255,25 +445,34 @@ export function ServicesPage() {
               <option value={200}>200 linhas</option>
               <option value={500}>500 linhas</option>
             </select>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void journalQuery.refetch()}
-              disabled={journalQuery.isFetching}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${journalQuery.isFetching ? 'animate-spin' : ''}`} />
-              Atualizar
-            </Button>
+            <label className="flex cursor-pointer items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 text-xs">
+              <Switch checked={liveJournal} onCheckedChange={setLiveJournal} />
+              <Radio className={`h-3.5 w-3.5 ${liveConnected ? 'animate-pulse text-emerald-500' : 'text-muted-foreground'}`} />
+              <span className="font-mono">Ao vivo (-f)</span>
+            </label>
+            {!liveJournal && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void journalQuery.refetch()}
+                disabled={journalQuery.isFetching}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${journalQuery.isFetching ? 'animate-spin' : ''}`} />
+                Atualizar
+              </Button>
+            )}
           </div>
 
           <Card className="overflow-hidden">
             <div className="max-h-[540px] overflow-auto bg-[#09090b] p-4 font-mono text-xs leading-relaxed">
-              {journalQuery.isLoading ? (
+              {!liveJournal && journalQuery.isLoading ? (
                 <p className="text-muted-foreground">Carregando logs...</p>
-              ) : !journalQuery.data?.entries.length ? (
-                <p className="text-muted-foreground">Nenhuma entrada de log encontrada.</p>
+              ) : displayedJournalEntries.length === 0 ? (
+                <p className="text-muted-foreground">
+                  {liveJournal ? 'Aguardando novas entradas do journald...' : 'Nenhuma entrada de log encontrada.'}
+                </p>
               ) : (
-                journalQuery.data.entries.map((entry, idx) => (
+                displayedJournalEntries.map((entry, idx) => (
                   <div key={`${entry.ts}-${idx}`} className="flex gap-2 border-b border-white/5 py-1">
                     <span className="shrink-0 text-zinc-500">{formatDateTime(entry.ts)}</span>
                     <span className="shrink-0 text-sky-400">[{entry.unit}]</span>
@@ -291,10 +490,78 @@ export function ServicesPage() {
                   </div>
                 ))
               )}
+              <div ref={journalEndRef} />
             </div>
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* Dialog Editor de Unit File */}
+      <Dialog open={unitDialogOpen} onOpenChange={setUnitDialogOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">
+              Editor de Unit Systemd — /etc/systemd/system/
+            </DialogTitle>
+            <DialogDescription>
+              Crie ou edite arquivos .service / .timer com daemon-reload automático (exige PIN).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input
+              value={unitFileName}
+              onChange={(e) => setUnitFileName(e.target.value)}
+              disabled={!unitFileEditable}
+              placeholder="nome-do-servico.service"
+              className="font-mono text-xs"
+            />
+            <textarea
+              value={unitFileContent}
+              onChange={(e) => setUnitFileContent(e.target.value)}
+              disabled={!unitFileEditable}
+              rows={14}
+              className="w-full rounded-md border border-input bg-background p-3 font-mono text-xs"
+            />
+            {unitFileEditable && (
+              <label className="flex cursor-pointer items-center gap-2 text-xs">
+                <Switch checked={unitEnableNow} onCheckedChange={setUnitEnableNow} />
+                <span>Executar systemctl enable --now ao salvar</span>
+              </label>
+            )}
+          </div>
+          <DialogFooter className="flex justify-between sm:justify-between">
+            <div>
+              {unitFileIsCustom && unitFileEditable && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={deleteUnitFileMutation.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Desabilitar e excluir ${unitFileName}?`)) {
+                      deleteUnitFileMutation.mutate(unitFileName);
+                    }
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Excluir Unit
+                </Button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setUnitDialogOpen(false)}>
+                Fechar
+              </Button>
+              {unitFileEditable && (
+                <Button
+                  disabled={saveUnitFileMutation.isPending || !unitFileName.trim()}
+                  onClick={() => saveUnitFileMutation.mutate()}
+                >
+                  <Save className="h-3.5 w-3.5" /> Salvar Unit (PIN)
+                </Button>
+              )}
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

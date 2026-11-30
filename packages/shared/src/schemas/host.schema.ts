@@ -40,6 +40,23 @@ export const SystemdActionBodySchema = z.object({
   action: SystemdActionSchema,
 });
 
+export const SystemdUnitFileResponseSchema = z.object({
+  name: z.string(),
+  path: z.string().nullable(),
+  content: z.string(),
+  isCustom: z.boolean(),
+  editable: z.boolean(),
+});
+
+export const SaveSystemdUnitBodySchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9@_.-]{1,100}\.(service|timer)$/, 'Nome deve terminar em .service ou .timer'),
+  content: z.string().min(10).max(32_768),
+  enableNow: z.boolean().default(false),
+});
+
 export const JournalQuerySchema = z.object({
   unit: z.string().max(128).optional(),
   priority: z.enum(['all', 'err', 'warning', 'info']).default('all'),
@@ -113,6 +130,19 @@ export const AptActionBodySchema = z.object({
   action: z.enum(['update', 'upgrade', 'autoremove', 'clean']),
 });
 
+export const AptSearchItemSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  installed: z.boolean(),
+});
+
+export const AptPackagesBodySchema = z.object({
+  packages: z
+    .array(z.string().trim().regex(/^[a-z0-9][a-z0-9+.-]{0,127}$/, 'Nome de pacote inválido'))
+    .min(1)
+    .max(10),
+});
+
 export const CommandOutputResponseSchema = z.object({
   ok: z.boolean(),
   output: z.string(),
@@ -165,7 +195,123 @@ export const AddUfwRuleBodySchema = z.object({
   action: z.enum(['allow', 'deny', 'limit']),
   port: z.string().trim().min(1).max(20),
   protocol: z.enum(['tcp', 'udp', 'any']).default('tcp'),
+  fromIp: z.string().trim().max(64).optional(),
   comment: z.string().trim().max(80).optional(),
+});
+
+export const UfwToggleBodySchema = z.object({
+  enabled: z.boolean(),
+});
+
+export const UfwBanIpBodySchema = z.object({
+  ip: z.string().trim().min(3).max(64),
+  comment: z.string().trim().max(80).optional(),
+});
+
+export const SshIntrusionEntrySchema = z.object({
+  ip: z.string(),
+  attempts: z.number().int().nonnegative(),
+  users: z.array(z.string()),
+  lastSeen: z.string(),
+  banned: z.boolean(),
+});
+
+export const Fail2BanJailSchema = z.object({
+  name: z.string(),
+  currentlyFailed: z.number().int().nonnegative(),
+  totalFailed: z.number().int().nonnegative(),
+  currentlyBanned: z.number().int().nonnegative(),
+  totalBanned: z.number().int().nonnegative(),
+  bannedIps: z.array(z.string()),
+});
+
+export const SecurityIntrusionsResponseSchema = z.object({
+  sshFailedAttempts: z.array(SshIntrusionEntrySchema),
+  fail2banInstalled: z.boolean(),
+  fail2banJails: z.array(Fail2BanJailSchema),
+  checkedAt: z.string().datetime(),
+});
+
+export const Fail2BanUnbanBodySchema = z.object({
+  jail: z.string().trim().min(1).max(64),
+  ip: z.string().trim().min(3).max(64),
+});
+
+// --- SISTEMA, KERNEL (DMESG), SWAP, /ETC/HOSTS & ORACLE KEEP-ALIVE ---
+export const SwapDeviceSchema = z.object({
+  name: z.string(),
+  type: z.string(),
+  size: z.string(),
+  used: z.string(),
+  priority: z.string(),
+});
+
+export const OracleKeepAliveControlSchema = z.object({
+  found: z.boolean(),
+  kind: z.enum(['daemonset', 'deployment', 'none']),
+  namespace: z.string(),
+  name: z.string(),
+  paused: z.boolean(),
+  desired: z.number().int().nonnegative(),
+  ready: z.number().int().nonnegative(),
+  image: z.string().nullable(),
+  env: z.record(z.string(), z.string()),
+});
+
+export const HostSystemInfoResponseSchema = z.object({
+  hostname: z.string(),
+  timezone: z.string(),
+  kernelRelease: z.string(),
+  uptimeSeconds: z.number().nonnegative(),
+  swap: z.object({
+    totalBytes: z.number().nonnegative(),
+    usedBytes: z.number().nonnegative(),
+    devices: z.array(SwapDeviceSchema),
+  }),
+  hostsContent: z.string(),
+  sysctlHighlights: z.array(z.object({ key: z.string(), value: z.string() })),
+  keepalive: OracleKeepAliveControlSchema,
+});
+
+export const DmesgEntrySchema = z.object({
+  message: z.string(),
+  isOom: z.boolean(),
+  isError: z.boolean(),
+});
+
+export const DmesgResponseSchema = z.object({
+  entries: z.array(DmesgEntrySchema),
+  oomCount: z.number().int().nonnegative(),
+});
+
+export const UpdateHostnameBodySchema = z.object({
+  hostname: z
+    .string()
+    .trim()
+    .min(1)
+    .max(63)
+    .regex(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i, 'Hostname inválido (RFC 1123)'),
+});
+
+export const UpdateTimezoneBodySchema = z.object({
+  timezone: z
+    .string()
+    .trim()
+    .min(2)
+    .max(64)
+    .regex(/^[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+)*$/, 'Timezone inválido (ex: America/Sao_Paulo)'),
+});
+
+export const UpdateHostsFileBodySchema = z.object({
+  content: z.string().min(1).max(65_536),
+});
+
+export const ResizeSwapBodySchema = z.object({
+  sizeGb: z.number().int().min(0).max(32),
+});
+
+export const KeepAliveActionBodySchema = z.object({
+  action: z.enum(['pause', 'resume', 'restart']),
 });
 
 export const SshAuthorizedKeySchema = z.object({
@@ -229,3 +375,23 @@ export type AddSshKeyBody = z.infer<typeof AddSshKeyBodySchema>;
 export type LoginHistoryEntry = z.infer<typeof LoginHistoryEntrySchema>;
 export type NetworkOverviewResponse = z.infer<typeof NetworkOverviewResponseSchema>;
 export type NetworkDiagnosticBody = z.infer<typeof NetworkDiagnosticBodySchema>;
+export type SystemdUnitFileResponse = z.infer<typeof SystemdUnitFileResponseSchema>;
+export type SaveSystemdUnitBody = z.infer<typeof SaveSystemdUnitBodySchema>;
+export type AptSearchItem = z.infer<typeof AptSearchItemSchema>;
+export type AptPackagesBody = z.infer<typeof AptPackagesBodySchema>;
+export type UfwToggleBody = z.infer<typeof UfwToggleBodySchema>;
+export type UfwBanIpBody = z.infer<typeof UfwBanIpBodySchema>;
+export type SshIntrusionEntry = z.infer<typeof SshIntrusionEntrySchema>;
+export type Fail2BanJail = z.infer<typeof Fail2BanJailSchema>;
+export type SecurityIntrusionsResponse = z.infer<typeof SecurityIntrusionsResponseSchema>;
+export type Fail2BanUnbanBody = z.infer<typeof Fail2BanUnbanBodySchema>;
+export type SwapDevice = z.infer<typeof SwapDeviceSchema>;
+export type OracleKeepAliveControl = z.infer<typeof OracleKeepAliveControlSchema>;
+export type HostSystemInfoResponse = z.infer<typeof HostSystemInfoResponseSchema>;
+export type DmesgEntry = z.infer<typeof DmesgEntrySchema>;
+export type DmesgResponse = z.infer<typeof DmesgResponseSchema>;
+export type UpdateHostnameBody = z.infer<typeof UpdateHostnameBodySchema>;
+export type UpdateTimezoneBody = z.infer<typeof UpdateTimezoneBodySchema>;
+export type UpdateHostsFileBody = z.infer<typeof UpdateHostsFileBodySchema>;
+export type ResizeSwapBody = z.infer<typeof ResizeSwapBodySchema>;
+export type KeepAliveActionBody = z.infer<typeof KeepAliveActionBodySchema>;

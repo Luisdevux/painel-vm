@@ -1,5 +1,17 @@
-import type { JournalEntry, JournalQuery, JournalResponse, SystemdAction, SystemdUnit } from '@vmcontrol/shared';
-import { ForbiddenError } from '../../domain/errors/app-error.js';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  JournalEntry,
+  JournalQuery,
+  JournalResponse,
+  SaveSystemdUnitBody,
+  SystemdAction,
+  SystemdUnit,
+  SystemdUnitFileResponse,
+} from '@vmcontrol/shared';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import { assertSafeSystemdUnit } from '../../domain/policies/host-validators.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
@@ -90,14 +102,120 @@ export class SystemdService {
 
   async performAction(unit: string, action: SystemdAction): Promise<void> {
     const safeUnit = assertSafeSystemdUnit(unit);
-    if ((safeUnit === 'vmcontrol.service' || safeUnit === 'vmcontrol') && action === 'stop') {
+    if (
+      (safeUnit === 'vmcontrol.service' || safeUnit === 'vmcontrol') &&
+      (action === 'stop' || action === 'disable')
+    ) {
       throw new ForbiddenError(
-        'Por segurança, não é permitido parar o próprio vmcontrol.service pelo painel (use restart).',
+        'Por segurança, não é permitido parar ou desabilitar o próprio vmcontrol.service pelo painel (use restart).',
       );
     }
     if (process.platform !== 'linux') return;
 
     await this.runner.run('systemctl', [action, safeUnit], { useSudo: true, timeoutMs: 20_000 });
+  }
+
+  async getUnitFile(unit: string): Promise<SystemdUnitFileResponse> {
+    const safeUnit = assertSafeSystemdUnit(unit);
+    const fullName =
+      safeUnit.endsWith('.service') || safeUnit.endsWith('.timer') ? safeUnit : `${safeUnit}.service`;
+
+    if (process.platform !== 'linux') {
+      return {
+        name: fullName,
+        path: `/etc/systemd/system/${fullName}`,
+        content: `[Unit]\nDescription=${fullName}\n\n[Service]\nExecStart=/usr/bin/true\n`,
+        isCustom: true,
+        editable: fullName !== 'vmcontrol.service',
+      };
+    }
+
+    const customPath = `/etc/systemd/system/${fullName}`;
+    const isCustom = fs.existsSync(customPath);
+    const { stdout, exitCode } = await this.runner.run('systemctl', ['cat', fullName], {
+      useSudo: true,
+      timeoutMs: 8000,
+      allowNonZeroExit: true,
+    });
+    if ((exitCode ?? 0) !== 0 && !isCustom) {
+      throw new NotFoundError(`Unit file não encontrada: ${fullName}`);
+    }
+    const content = isCustom
+      ? fs.readFileSync(customPath, 'utf8')
+      : stdout.replace(/^#\s+\/.*\n/, '');
+
+    return {
+      name: fullName,
+      path: isCustom ? customPath : null,
+      content,
+      isCustom,
+      editable: fullName !== 'vmcontrol.service',
+    };
+  }
+
+  async saveUnitFile(body: SaveSystemdUnitBody): Promise<SystemdUnitFileResponse> {
+    const safeName = assertSafeSystemdUnit(body.name);
+    if (!safeName.endsWith('.service') && !safeName.endsWith('.timer')) {
+      throw new ValidationError('O nome da unit deve terminar com .service ou .timer.');
+    }
+    if (safeName === 'vmcontrol.service') {
+      throw new ForbiddenError('vmcontrol.service é protegido contra edição manual direta.');
+    }
+    if (body.content.includes('\0')) {
+      throw new ValidationError('Conteúdo inválido.');
+    }
+
+    const targetPath = `/etc/systemd/system/${safeName}`;
+    if (process.platform === 'linux') {
+      const tmpPath = path.join(os.tmpdir(), `vmcontrol-unit-${crypto.randomUUID()}.unit`);
+      try {
+        fs.writeFileSync(tmpPath, body.content, { encoding: 'utf8', mode: 0o644 });
+        await this.runner.run('cp', [tmpPath, targetPath], { useSudo: true, timeoutMs: 8000 });
+        await this.runner.run('chmod', ['0644', targetPath], { useSudo: true, timeoutMs: 5000 });
+      } finally {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {
+          // noop
+        }
+      }
+      await this.runner.run('systemctl', ['daemon-reload'], { useSudo: true, timeoutMs: 15_000 });
+      if (body.enableNow) {
+        await this.runner.run('systemctl', ['enable', '--now', safeName], {
+          useSudo: true,
+          timeoutMs: 20_000,
+        });
+      }
+    }
+
+    return {
+      name: safeName,
+      path: targetPath,
+      content: body.content,
+      isCustom: true,
+      editable: true,
+    };
+  }
+
+  async deleteUnitFile(unit: string): Promise<void> {
+    const safeName = assertSafeSystemdUnit(unit);
+    if (safeName === 'vmcontrol.service' || safeName === 'vmcontrol' || safeName === 'k3s.service' || safeName === 'ssh.service') {
+      throw new ForbiddenError(`Unit crítica protegida contra exclusão: ${safeName}`);
+    }
+    const targetPath = `/etc/systemd/system/${safeName}`;
+    if (process.platform !== 'linux') return;
+    if (!fs.existsSync(targetPath)) {
+      throw new NotFoundError('Apenas units customizadas em /etc/systemd/system/ podem ser excluídas.');
+    }
+    await this.runner
+      .run('systemctl', ['disable', '--now', safeName], {
+        useSudo: true,
+        timeoutMs: 15_000,
+        allowNonZeroExit: true,
+      })
+      .catch(() => undefined);
+    await this.runner.run('unlink', [targetPath], { useSudo: true, timeoutMs: 5000 });
+    await this.runner.run('systemctl', ['daemon-reload'], { useSudo: true, timeoutMs: 15_000 });
   }
 
   async readJournal(query: JournalQuery): Promise<JournalResponse> {

@@ -31,6 +31,23 @@ export const ALLOWED_BINARIES: Readonly<Record<string, AllowedBinaryRule>> = {
   dig: { allowSudo: false },
   reboot: { allowSudo: true },
   git: { allowSudo: false },
+  'systemd-run': { allowSudo: true },
+  dmesg: { allowSudo: true },
+  sysctl: { allowSudo: false },
+  hostnamectl: { allowSudo: true },
+  timedatectl: { allowSudo: true },
+  swapon: { allowSudo: true },
+  swapoff: { allowSudo: true },
+  fallocate: { allowSudo: true },
+  mkswap: { allowSudo: true },
+  'dpkg-query': { allowSudo: false },
+  'fail2ban-client': { allowSudo: true },
+  usermod: { allowSudo: true },
+  chmod: { allowSudo: true },
+  cp: { allowSudo: true },
+  unlink: { allowSudo: true },
+  cat: { allowSudo: true },
+  tail: { allowSudo: true },
 };
 
 export function assertCommandAllowed(binary: string, args: readonly string[], useSudo: boolean): void {

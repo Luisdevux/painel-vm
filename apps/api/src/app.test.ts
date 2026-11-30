@@ -403,4 +403,42 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(deletedCh.statusCode).toBe(200);
   });
+
+  it('expõe Host avançado (system-info, dmesg, intrusions, git hub, self-update) e protege escrita com PIN', async () => {
+    const sysInfo = await ctx.app.inject({ method: 'GET', url: '/api/host/system-info' });
+    expect(sysInfo.statusCode).toBe(200);
+    expect(sysInfo.json()).toHaveProperty('hostname');
+    expect(sysInfo.json()).toHaveProperty('keepalive');
+
+    const dmesg = await ctx.app.inject({ method: 'GET', url: '/api/host/dmesg' });
+    expect(dmesg.statusCode).toBe(200);
+    expect(dmesg.json()).toHaveProperty('oomCount');
+
+    const intrusions = await ctx.app.inject({ method: 'GET', url: '/api/host/network/intrusions' });
+    expect(intrusions.statusCode).toBe(200);
+    expect(intrusions.json()).toHaveProperty('sshFailedAttempts');
+
+    const selfUpdate = await ctx.app.inject({ method: 'GET', url: '/api/host/self-update/status' });
+    expect(selfUpdate.statusCode).toBe(200);
+    expect(selfUpdate.json()).toHaveProperty('branch');
+
+    const repos = await ctx.app.inject({ method: 'GET', url: '/api/host/git/repos' });
+    expect(repos.statusCode).toBe(200);
+    expect(Array.isArray(repos.json())).toBe(true);
+
+    const blockedSelfUpdate = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/self-update/run',
+    });
+    expect(blockedSelfUpdate.statusCode).toBe(403);
+    expect(blockedSelfUpdate.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedUnit = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/host/services/file',
+      payload: { name: 'demo.service', content: '[Unit]\nDescription=demo\n' },
+    });
+    expect(blockedUnit.statusCode).toBe(403);
+    expect(blockedUnit.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });

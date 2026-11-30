@@ -1,0 +1,411 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  CloneGitRepoBody,
+  CommandOutputResponse,
+  GitCommit,
+  GitRepoDetailsResponse,
+  GitRepoSummary,
+  SelfUpdateStatusResponse,
+  SelfUpdateTriggerResponse,
+} from '@vmcontrol/shared';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
+
+const UPDATE_LOG_PATH = '/tmp/vmcontrol-self-update.log';
+const SAFE_GIT_URL_RE = /^(https:\/\/|git@)[a-zA-Z0-9._:@/-]+$/;
+
+function parseGitLogLines(stdout: string): GitCommit[] {
+  return stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [hash = '', shortHash = '', author = '', date = '', ...rest] = line.split('\x1f');
+      return {
+        hash,
+        shortHash,
+        author,
+        date,
+        subject: rest.join(' '),
+      };
+    })
+    .filter((c) => c.hash.length >= 7);
+}
+
+export class GitReposService {
+  private readonly rootReal: string;
+  private readonly selfRepoReal: string;
+
+  constructor(
+    aplicacoesRoot: string,
+    repoRoot: string,
+    private readonly runner: CommandRunner,
+  ) {
+    this.rootReal = fs.existsSync(aplicacoesRoot)
+      ? fs.realpathSync(aplicacoesRoot)
+      : path.resolve(aplicacoesRoot);
+    this.selfRepoReal = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : path.resolve(repoRoot);
+  }
+
+  private discoverRepoDirs(): Array<{ name: string; absPath: string; relativePath: string }> {
+    const found = new Map<string, { name: string; absPath: string; relativePath: string }>();
+
+    const scan = (dir: string, depth: number) => {
+      if (depth > 2 || !fs.existsSync(dir)) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      if (entries.some((e) => e.name === '.git')) {
+        const real = fs.realpathSync(dir);
+        const rel = path.relative(this.rootReal, real) || path.basename(real);
+        const name = rel.replace(/\\/g, '/').replace(/\//g, '__');
+        found.set(real, { name, absPath: real, relativePath: rel.replace(/\\/g, '/') });
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+        scan(path.join(dir, entry.name), depth + 1);
+      }
+    };
+
+    scan(this.rootReal, 0);
+    if (fs.existsSync(path.join(this.selfRepoReal, '.git')) && !found.has(this.selfRepoReal)) {
+      const name = path.basename(this.selfRepoReal);
+      found.set(this.selfRepoReal, { name, absPath: this.selfRepoReal, relativePath: name });
+    }
+    return Array.from(found.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private resolveRepo(name: string): { name: string; absPath: string; relativePath: string } {
+    const found = this.discoverRepoDirs().find((r) => r.name === name || r.relativePath === name);
+    if (!found) {
+      throw new NotFoundError(`Repositório Git não encontrado: ${name}`);
+    }
+    return found;
+  }
+
+  private async runGit(repoDir: string, args: string[], timeoutMs = 30_000): Promise<string> {
+    const { stdout } = await this.runner.run('git', ['-C', repoDir, ...args], { timeoutMs });
+    return stdout;
+  }
+
+  private async buildSummary(entry: {
+    name: string;
+    absPath: string;
+    relativePath: string;
+  }): Promise<GitRepoSummary> {
+    const [branchRaw, remoteRaw, statusRaw, logRaw] = await Promise.all([
+      this.runGit(entry.absPath, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => 'detached'),
+      this.runGit(entry.absPath, ['remote', 'get-url', 'origin']).catch(() => ''),
+      this.runGit(entry.absPath, ['status', '--porcelain=v1', '-b']).catch(() => ''),
+      this.runGit(entry.absPath, ['log', '-n', '1', '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s']).catch(() => ''),
+    ]);
+
+    const statusLines = statusRaw.split('\n').filter(Boolean);
+    const header = statusLines[0] ?? '';
+    const ahead = Number.parseInt(header.match(/ahead (\d+)/)?.[1] ?? '0', 10) || 0;
+    const behind = Number.parseInt(header.match(/behind (\d+)/)?.[1] ?? '0', 10) || 0;
+    const modifiedFiles = statusLines
+      .slice(1)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 50);
+
+    const lastCommit = parseGitLogLines(logRaw)[0] ?? null;
+
+    return {
+      name: entry.name,
+      relativePath: entry.relativePath,
+      branch: branchRaw.trim() || 'HEAD',
+      remoteUrl: remoteRaw.trim() || null,
+      ahead,
+      behind,
+      dirtyCount: modifiedFiles.length,
+      modifiedFiles,
+      lastCommit,
+      isSelfPanel: entry.absPath === this.selfRepoReal,
+    };
+  }
+
+  async listRepos(): Promise<GitRepoSummary[]> {
+    const dirs = this.discoverRepoDirs();
+    return Promise.all(dirs.map((d) => this.buildSummary(d)));
+  }
+
+  async getRepoDetails(name: string): Promise<GitRepoDetailsResponse> {
+    const entry = this.resolveRepo(name);
+    const [repo, branchesRaw, commitsRaw, diffRaw] = await Promise.all([
+      this.buildSummary(entry),
+      this.runGit(entry.absPath, ['branch', '--format=%(refname:short)']).catch(() => ''),
+      this.runGit(entry.absPath, ['log', '-n', '20', '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s']).catch(() => ''),
+      this.runGit(entry.absPath, ['diff', '--stat', '-p', '--no-color']).catch(() => ''),
+    ]);
+
+    return {
+      repo,
+      branches: branchesRaw
+        .split('\n')
+        .map((b) => b.trim())
+        .filter(Boolean),
+      commits: parseGitLogLines(commitsRaw),
+      diff: diffRaw.slice(0, 120_000),
+    };
+  }
+
+  async fetchRepo(name: string): Promise<CommandOutputResponse> {
+    const entry = this.resolveRepo(name);
+    const started = performance.now();
+    const { stdout, stderr } = await this.runner.run(
+      'git',
+      ['-C', entry.absPath, 'fetch', '--all', '--prune'],
+      { timeoutMs: 45_000 },
+    );
+    return {
+      ok: true,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim() || 'git fetch concluído.',
+      durationMs: Math.round(performance.now() - started),
+    };
+  }
+
+  async pullRepo(name: string): Promise<CommandOutputResponse> {
+    const entry = this.resolveRepo(name);
+    const started = performance.now();
+    const { stdout, stderr } = await this.runner.run(
+      'git',
+      ['-C', entry.absPath, 'pull', '--ff-only'],
+      { timeoutMs: 60_000 },
+    );
+    return {
+      ok: true,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim() || 'git pull concluído.',
+      durationMs: Math.round(performance.now() - started),
+    };
+  }
+
+  async checkoutBranch(name: string, branch: string): Promise<CommandOutputResponse> {
+    const entry = this.resolveRepo(name);
+    if (branch.startsWith('-')) {
+      throw new ValidationError('Nome de branch inválido.');
+    }
+    const started = performance.now();
+    const { stdout, stderr } = await this.runner.run(
+      'git',
+      ['-C', entry.absPath, 'checkout', branch],
+      { timeoutMs: 30_000 },
+    );
+    return {
+      ok: true,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim() || `Alternado para ${branch}.`,
+      durationMs: Math.round(performance.now() - started),
+    };
+  }
+
+  async cloneRepo(body: CloneGitRepoBody): Promise<CommandOutputResponse> {
+    const url = body.url.trim();
+    if (!SAFE_GIT_URL_RE.test(url) || url.includes('..') || url.startsWith('-')) {
+      throw new ValidationError('URL de repositório Git inválida (use HTTPS ou git@...).');
+    }
+    const dest = path.resolve(this.rootReal, body.folderName);
+    if (!dest.startsWith(this.rootReal + path.sep)) {
+      throw new ForbiddenError('Destino fora do diretório de aplicações.');
+    }
+    if (fs.existsSync(dest)) {
+      throw new ValidationError(`Já existe uma pasta chamada "${body.folderName}" em aplicações.`);
+    }
+    const started = performance.now();
+    const args = ['clone'];
+    if (body.branch?.trim()) {
+      if (body.branch.startsWith('-')) throw new ValidationError('Branch inválida.');
+      args.push('--branch', body.branch.trim());
+    }
+    args.push('--', url, dest);
+    const { stdout, stderr } = await this.runner.run('git', args, { timeoutMs: 120_000 });
+    return {
+      ok: true,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim() || `Repositório clonado em ${body.folderName}.`,
+      durationMs: Math.round(performance.now() - started),
+    };
+  }
+
+  // --- AUTO-DEPLOY / SELF-UPDATE DO PRÓPRIO PAINEL ---
+  async getSelfUpdateStatus(fetchRemote = false): Promise<SelfUpdateStatusResponse> {
+    if (fetchRemote) {
+      await this.runner
+        .run('git', ['-C', this.selfRepoReal, 'fetch', 'origin', '--prune'], {
+          timeoutMs: 30_000,
+          allowNonZeroExit: true,
+        })
+        .catch(() => undefined);
+    }
+
+    const branch = (
+      await this.runGit(this.selfRepoReal, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => 'main')
+    ).trim();
+    const headRaw = await this.runGit(this.selfRepoReal, [
+      'log',
+      '-n',
+      '1',
+      '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s',
+    ]).catch(() => '');
+    const head = parseGitLogLines(headRaw)[0];
+
+    const remoteRef = `origin/${branch}`;
+    const remoteHash = (
+      await this.runGit(this.selfRepoReal, ['rev-parse', remoteRef]).catch(() => '')
+    ).trim() || null;
+
+    const pendingRaw = remoteHash
+      ? await this.runGit(this.selfRepoReal, [
+          'log',
+          `HEAD..${remoteRef}`,
+          '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s',
+        ]).catch(() => '')
+      : '';
+    const pendingCommits = parseGitLogLines(pendingRaw);
+
+    const recentRaw = await this.runGit(this.selfRepoReal, [
+      'log',
+      '-n',
+      '12',
+      '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s',
+    ]).catch(() => '');
+    const recentCommits = parseGitLogLines(recentRaw);
+
+    let updateRunning = false;
+    if (process.platform === 'linux') {
+      const { stdout } = await this.runner
+        .run(
+          'systemctl',
+          ['list-units', '--type=service', '--state=running', '--no-legend', 'vmcontrol-self-update*'],
+          { timeoutMs: 4000, allowNonZeroExit: true },
+        )
+        .catch(() => ({ stdout: '' }));
+      updateRunning = stdout.includes('vmcontrol-self-update');
+    }
+
+    let lastLog = '';
+    try {
+      if (fs.existsSync(UPDATE_LOG_PATH)) {
+        lastLog = fs.readFileSync(UPDATE_LOG_PATH, 'utf8').slice(-30_000);
+      }
+    } catch {
+      // noop
+    }
+
+    return {
+      branch,
+      currentHash: head?.hash ?? '',
+      currentShortHash: head?.shortHash ?? '',
+      currentSubject: head?.subject ?? '',
+      remoteHash,
+      behindCount: pendingCommits.length,
+      pendingCommits,
+      recentCommits,
+      updateRunning,
+      lastLog,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  async triggerSelfUpdate(): Promise<SelfUpdateTriggerResponse> {
+    const unitName = `vmcontrol-self-update-${Date.now()}`;
+    if (process.platform !== 'linux') {
+      return {
+        started: false,
+        unitName,
+        message: '[dev] Auto-update via systemd-run só é executado em ambiente Linux na VM.',
+      };
+    }
+
+    const scriptPath = path.join(this.selfRepoReal, 'deploy', 'install-or-update.sh');
+    if (!fs.existsSync(scriptPath)) {
+      throw new NotFoundError('Script deploy/install-or-update.sh não encontrado.');
+    }
+
+    await this.runner.run(
+      'systemd-run',
+      [
+        `--unit=${unitName}`,
+        '--uid=ubuntu',
+        '--gid=ubuntu',
+        `--working-directory=${this.selfRepoReal}`,
+        `--property=StandardOutput=truncate:${UPDATE_LOG_PATH}`,
+        `--property=StandardError=truncate:${UPDATE_LOG_PATH}`,
+        '--description=VM Control Self-Update',
+        '/usr/bin/bash',
+        scriptPath,
+      ],
+      { useSudo: true, timeoutMs: 10_000 },
+    );
+
+    return {
+      started: true,
+      unitName,
+      message:
+        'Atualização do painel iniciada em background via systemd-run. O serviço será reiniciado automaticamente após o build.',
+    };
+  }
+
+  async rollbackSelfUpdate(targetCommit: string): Promise<SelfUpdateTriggerResponse> {
+    if (!/^[0-9a-f]{7,40}$/i.test(targetCommit)) {
+      throw new ValidationError('Hash de commit inválido para rollback.');
+    }
+    // Confirma que o commit existe localmente
+    await this.runGit(this.selfRepoReal, ['cat-file', '-e', `${targetCommit}^{commit}`]);
+
+    const unitName = `vmcontrol-self-update-rb-${Date.now()}`;
+    if (process.platform !== 'linux') {
+      return {
+        started: false,
+        unitName,
+        message: `[dev] Rollback para ${targetCommit} validado (execução real disponível no Linux).`,
+      };
+    }
+
+    await this.runGit(this.selfRepoReal, ['reset', '--hard', targetCommit], 20_000);
+    // Reconstrói e reinicia usando script desacoplado sem puxar novos commits
+    const rebuildScript = path.join('/tmp', `${unitName}.sh`);
+    fs.writeFileSync(
+      rebuildScript,
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        `cd "${this.selfRepoReal}"`,
+        'export NVM_DIR="$HOME/.nvm"',
+        '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"',
+        'echo "↩️ [rollback] Recompilando commit $(git rev-parse --short HEAD)..."',
+        'npm run build',
+        'sudo systemctl restart vmcontrol.service',
+        'echo "✅ [rollback] Concluído!"',
+      ].join('\n'),
+      { encoding: 'utf8', mode: 0o700 },
+    );
+
+    await this.runner.run(
+      'systemd-run',
+      [
+        `--unit=${unitName}`,
+        '--uid=ubuntu',
+        '--gid=ubuntu',
+        `--working-directory=${this.selfRepoReal}`,
+        `--property=StandardOutput=truncate:${UPDATE_LOG_PATH}`,
+        `--property=StandardError=truncate:${UPDATE_LOG_PATH}`,
+        '--description=VM Control Rollback',
+        '/usr/bin/bash',
+        rebuildScript,
+      ],
+      { useSudo: true, timeoutMs: 10_000 },
+    );
+
+    return {
+      started: true,
+      unitName,
+      message: `Rollback para ${targetCommit.slice(0, 7)} iniciado. Recompilando e reiniciando vmcontrol.service...`,
+    };
+  }
+}

@@ -2,22 +2,45 @@ import type {
   AddSshKeyBody,
   AddUfwRuleBody,
   AptActionBody,
+  AptPackagesBody,
+  AptSearchItem,
   AptStatusResponse,
+  CheckoutGitBranchBody,
+  CloneGitRepoBody,
   CommandOutputResponse,
   CreateCronJobBody,
   CronListResponse,
   CronRunResult,
+  DmesgResponse,
+  Fail2BanUnbanBody,
+  GitRepoDetailsResponse,
+  GitRepoSummary,
+  HostSystemInfoResponse,
   JournalResponse,
+  KeepAliveActionBody,
   NetworkDiagnosticBody,
   NetworkOverviewResponse,
+  OracleKeepAliveControl,
   ProcessListResponse,
   RebootHostBody,
+  ResizeSwapBody,
+  SaveSystemdUnitBody,
+  SecurityIntrusionsResponse,
+  SelfUpdateRollbackBody,
+  SelfUpdateStatusResponse,
+  SelfUpdateTriggerResponse,
   SignalProcessBody,
   SshAuthorizedKey,
   SystemdActionBody,
   SystemdUnit,
+  SystemdUnitFileResponse,
   ToggleCronJobBody,
+  UfwBanIpBody,
   UfwStatus,
+  UfwToggleBody,
+  UpdateHostnameBody,
+  UpdateHostsFileBody,
+  UpdateTimezoneBody,
 } from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
 
@@ -29,6 +52,12 @@ export const hostApi = {
   getServices: () => apiClient.get<SystemdUnit[]>('/api/host/services'),
   serviceAction: (unit: string, body: SystemdActionBody) =>
     apiClient.post<{ ok: boolean }>(`/api/host/services/${encodeURIComponent(unit)}/action`, body),
+  getUnitFile: (unit: string) =>
+    apiClient.get<SystemdUnitFileResponse>(`/api/host/services/${encodeURIComponent(unit)}/file`),
+  saveUnitFile: (body: SaveSystemdUnitBody) =>
+    apiClient.put<SystemdUnitFileResponse>('/api/host/services/file', body),
+  deleteUnitFile: (unit: string) =>
+    apiClient.delete<{ ok: boolean }>(`/api/host/services/${encodeURIComponent(unit)}/file`),
   getJournal: (params: { unit?: string; priority: string; lines: number }) => {
     const q = new URLSearchParams({
       priority: params.priority,
@@ -46,8 +75,14 @@ export const hostApi = {
   runCron: (index: number) => apiClient.post<CronRunResult>(`/api/host/cron/${index}/run`),
 
   getPackages: () => apiClient.get<AptStatusResponse>('/api/host/packages'),
+  searchPackages: (q: string) =>
+    apiClient.get<AptSearchItem[]>(`/api/host/packages/search?q=${encodeURIComponent(q)}`),
   aptAction: (body: AptActionBody) =>
     apiClient.post<CommandOutputResponse>('/api/host/packages/action', body),
+  installPackages: (body: AptPackagesBody) =>
+    apiClient.post<CommandOutputResponse>('/api/host/packages/install', body),
+  removePackages: (body: AptPackagesBody) =>
+    apiClient.post<CommandOutputResponse>('/api/host/packages/remove', body),
   rebootHost: (body: RebootHostBody) =>
     apiClient.post<{ scheduled: boolean; message: string }>('/api/host/power/reboot', body),
 
@@ -55,10 +90,49 @@ export const hostApi = {
   addUfwRule: (body: AddUfwRuleBody) => apiClient.post<UfwStatus>('/api/host/network/ufw', body),
   deleteUfwRule: (ruleNumber: number) =>
     apiClient.delete<UfwStatus>(`/api/host/network/ufw/${ruleNumber}`),
+  toggleUfw: (body: UfwToggleBody) => apiClient.post<UfwStatus>('/api/host/network/ufw/toggle', body),
+  banIpUfw: (body: UfwBanIpBody) => apiClient.post<UfwStatus>('/api/host/network/ufw/ban-ip', body),
+  getIntrusions: () => apiClient.get<SecurityIntrusionsResponse>('/api/host/network/intrusions'),
+  unbanFail2ban: (body: Fail2BanUnbanBody) =>
+    apiClient.post<{ ok: boolean }>('/api/host/network/fail2ban/unban', body),
   addSshKey: (body: AddSshKeyBody) =>
     apiClient.post<SshAuthorizedKey[]>('/api/host/network/ssh-keys', body),
   removeSshKey: (index: number) =>
     apiClient.delete<SshAuthorizedKey[]>(`/api/host/network/ssh-keys/${index}`),
   runDiagnostic: (body: NetworkDiagnosticBody) =>
     apiClient.post<CommandOutputResponse>('/api/host/network/diagnostic', body),
+
+  getSystemInfo: () => apiClient.get<HostSystemInfoResponse>('/api/host/system-info'),
+  getDmesg: (onlyErrors = false, lines = 200) =>
+    apiClient.get<DmesgResponse>(`/api/host/dmesg?onlyErrors=${onlyErrors}&lines=${lines}`),
+  updateHostname: (body: UpdateHostnameBody) =>
+    apiClient.put<{ ok: boolean }>('/api/host/system/hostname', body),
+  updateTimezone: (body: UpdateTimezoneBody) =>
+    apiClient.put<{ ok: boolean }>('/api/host/system/timezone', body),
+  saveHostsFile: (body: UpdateHostsFileBody) =>
+    apiClient.put<{ ok: boolean }>('/api/host/system/hosts', body),
+  resizeSwap: (body: ResizeSwapBody) =>
+    apiClient.post<{ ok: boolean; message: string }>('/api/host/system/swap', body),
+  controlKeepAlive: (body: KeepAliveActionBody) =>
+    apiClient.post<OracleKeepAliveControl>('/api/host/system/keepalive', body),
+
+  getSelfUpdateStatus: (fetchRemote = false) =>
+    apiClient.get<SelfUpdateStatusResponse>(`/api/host/self-update/status?fetch=${fetchRemote}`),
+  triggerSelfUpdate: () => apiClient.post<SelfUpdateTriggerResponse>('/api/host/self-update/run'),
+  rollbackSelfUpdate: (body: SelfUpdateRollbackBody) =>
+    apiClient.post<SelfUpdateTriggerResponse>('/api/host/self-update/rollback', body),
+  listGitRepos: () => apiClient.get<GitRepoSummary[]>('/api/host/git/repos'),
+  getGitRepoDetails: (name: string) =>
+    apiClient.get<GitRepoDetailsResponse>(`/api/host/git/repos/${encodeURIComponent(name)}`),
+  fetchGitRepo: (name: string) =>
+    apiClient.post<CommandOutputResponse>(`/api/host/git/repos/${encodeURIComponent(name)}/fetch`),
+  pullGitRepo: (name: string) =>
+    apiClient.post<CommandOutputResponse>(`/api/host/git/repos/${encodeURIComponent(name)}/pull`),
+  checkoutGitBranch: (name: string, body: CheckoutGitBranchBody) =>
+    apiClient.post<CommandOutputResponse>(
+      `/api/host/git/repos/${encodeURIComponent(name)}/checkout`,
+      body,
+    ),
+  cloneGitRepo: (body: CloneGitRepoBody) =>
+    apiClient.post<CommandOutputResponse>('/api/host/git/clone', body),
 };

@@ -1,0 +1,297 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  DmesgResponse,
+  HostSystemInfoResponse,
+  OracleKeepAliveControl,
+  SwapDevice,
+} from '@vmcontrol/shared';
+import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import type { K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
+import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
+
+const SYSCTL_HIGHLIGHT_KEYS = [
+  'vm.swappiness',
+  'vm.overcommit_memory',
+  'net.ipv4.ip_forward',
+  'net.core.somaxconn',
+  'fs.file-max',
+  'fs.inotify.max_user_watches',
+];
+
+export class HostSystemService {
+  constructor(
+    private readonly runner: CommandRunner,
+    private readonly k8sProvider: K8sClientProvider,
+  ) {}
+
+  async getSystemInfo(): Promise<HostSystemInfoResponse> {
+    const hostname = os.hostname();
+    const kernelRelease = os.release();
+    const uptimeSeconds = Math.floor(os.uptime());
+
+    let timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    let swapTotalBytes = 0;
+    let swapUsedBytes = 0;
+    const swapDevices: SwapDevice[] = [];
+    let hostsContent = '';
+    const sysctlHighlights: Array<{ key: string; value: string }> = [];
+
+    if (process.platform === 'linux') {
+      try {
+        const { stdout } = await this.runner.run(
+          'timedatectl',
+          ['show', '--property=Timezone', '--value'],
+          { timeoutMs: 4000 },
+        );
+        if (stdout.trim()) timezone = stdout.trim();
+      } catch {
+        // noop
+      }
+
+      try {
+        const meminfo = fs.readFileSync('/proc/meminfo', 'utf8');
+        const kb = (key: string) =>
+          (Number.parseInt(meminfo.match(new RegExp(`^${key}:\\s+(\\d+)`, 'm'))?.[1] ?? '0', 10) ||
+            0) * 1024;
+        swapTotalBytes = kb('SwapTotal');
+        swapUsedBytes = Math.max(0, swapTotalBytes - kb('SwapFree'));
+      } catch {
+        // noop
+      }
+
+      try {
+        const { stdout } = await this.runner.run('swapon', ['--show', '--noheadings'], {
+          timeoutMs: 4000,
+          allowNonZeroExit: true,
+        });
+        for (const line of stdout.split('\n')) {
+          const parts = line.trim().split(/\s+/);
+          if (parts.length >= 5) {
+            swapDevices.push({
+              name: parts[0]!,
+              type: parts[1]!,
+              size: parts[2]!,
+              used: parts[3]!,
+              priority: parts[4]!,
+            });
+          }
+        }
+      } catch {
+        // noop
+      }
+
+      try {
+        hostsContent = fs.readFileSync('/etc/hosts', 'utf8');
+      } catch {
+        hostsContent = '';
+      }
+
+      try {
+        const { stdout } = await this.runner.run('sysctl', ['-n', ...SYSCTL_HIGHLIGHT_KEYS], {
+          timeoutMs: 4000,
+          allowNonZeroExit: true,
+        });
+        const vals = stdout.trim().split('\n');
+        SYSCTL_HIGHLIGHT_KEYS.forEach((key, idx) => {
+          const val = vals[idx]?.trim();
+          if (val !== undefined) sysctlHighlights.push({ key, value: val });
+        });
+      } catch {
+        // noop
+      }
+    }
+
+    const keepalive = await this.inspectKeepAlive();
+
+    return {
+      hostname,
+      timezone,
+      kernelRelease,
+      uptimeSeconds,
+      swap: { totalBytes: swapTotalBytes, usedBytes: swapUsedBytes, devices: swapDevices },
+      hostsContent,
+      sysctlHighlights,
+      keepalive,
+    };
+  }
+
+  async getDmesg(onlyErrors = false, lines = 200): Promise<DmesgResponse> {
+    if (process.platform !== 'linux') {
+      return { entries: [], oomCount: 0 };
+    }
+    const args = ['-T'];
+    if (onlyErrors) {
+      args.push('--level=emerg,alert,crit,err,warn');
+    }
+    const { stdout } = await this.runner.run('dmesg', args, {
+      useSudo: true,
+      timeoutMs: 8000,
+      allowNonZeroExit: true,
+    });
+    const allLines = stdout
+      .split('\n')
+      .map((l) => l.trimEnd())
+      .filter(Boolean);
+    const sliced = allLines.slice(-Math.min(500, Math.max(20, lines)));
+    const entries = sliced.map((message) => {
+      const isOom = /out of memory|oom-killer|killed process/i.test(message);
+      const isError = isOom || /error|fail|segfault|panic|call trace|warn/i.test(message);
+      return { message, isOom, isError };
+    });
+    const oomCount = allLines.filter((l) => /out of memory|oom-killer|killed process/i.test(l)).length;
+    return { entries, oomCount };
+  }
+
+  async setHostname(hostname: string): Promise<void> {
+    if (process.platform !== 'linux') return;
+    await this.runner.run('hostnamectl', ['set-hostname', hostname.trim()], {
+      useSudo: true,
+      timeoutMs: 8000,
+    });
+  }
+
+  async setTimezone(timezone: string): Promise<void> {
+    if (process.platform !== 'linux') return;
+    await this.runner.run('timedatectl', ['set-timezone', timezone.trim()], {
+      useSudo: true,
+      timeoutMs: 8000,
+    });
+  }
+
+  async saveHostsFile(content: string): Promise<void> {
+    if (content.includes('\0') || !content.includes('localhost')) {
+      throw new ValidationError('Arquivo /etc/hosts inválido (deve preservar entrada localhost).');
+    }
+    if (process.platform !== 'linux') return;
+    const tmpPath = path.join(os.tmpdir(), `vmcontrol-hosts-${crypto.randomUUID()}`);
+    try {
+      fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o644 });
+      await this.runner.run('cp', [tmpPath, '/etc/hosts'], { useSudo: true, timeoutMs: 8000 });
+      await this.runner.run('chmod', ['0644', '/etc/hosts'], { useSudo: true, timeoutMs: 5000 });
+    } finally {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // noop
+      }
+    }
+  }
+
+  async resizeSwap(sizeGb: number): Promise<string> {
+    if (!Number.isInteger(sizeGb) || sizeGb < 0 || sizeGb > 32) {
+      throw new ValidationError('Tamanho de swap deve ser entre 0 e 32 GB.');
+    }
+    if (process.platform !== 'linux') {
+      return `[dev] Swapfile simulado para ${sizeGb}G.`;
+    }
+    const swapPath = '/swapfile';
+    await this.runner.run('swapoff', [swapPath], {
+      useSudo: true,
+      timeoutMs: 60_000,
+      allowNonZeroExit: true,
+    });
+    if (sizeGb === 0) {
+      if (fs.existsSync(swapPath)) {
+        await this.runner.run('unlink', [swapPath], { useSudo: true, timeoutMs: 10_000 });
+      }
+      return 'Swapfile desativado e removido.';
+    }
+    if (fs.existsSync(swapPath)) {
+      await this.runner.run('unlink', [swapPath], { useSudo: true, timeoutMs: 10_000 });
+    }
+    await this.runner.run('fallocate', ['-l', `${sizeGb}G`, swapPath], {
+      useSudo: true,
+      timeoutMs: 60_000,
+    });
+    await this.runner.run('chmod', ['0600', swapPath], { useSudo: true, timeoutMs: 5000 });
+    await this.runner.run('mkswap', [swapPath], { useSudo: true, timeoutMs: 30_000 });
+    await this.runner.run('swapon', [swapPath], { useSudo: true, timeoutMs: 30_000 });
+    return `Swapfile /swapfile recriado com ${sizeGb} GB e ativado com sucesso.`;
+  }
+
+  private async inspectKeepAlive(): Promise<OracleKeepAliveControl> {
+    const empty: OracleKeepAliveControl = {
+      found: false,
+      kind: 'none',
+      namespace: 'kube-system',
+      name: 'oracle-keepalive',
+      paused: false,
+      desired: 0,
+      ready: 0,
+      image: null,
+      env: {},
+    };
+    if (!this.k8sProvider.isAvailable()) return empty;
+
+    try {
+      const { apps } = this.k8sProvider.requireClients();
+      const ds = await apps.readNamespacedDaemonSet({
+        namespace: 'kube-system',
+        name: 'oracle-keepalive',
+      });
+      const selector = ds.spec?.template?.spec?.nodeSelector ?? {};
+      const container = ds.spec?.template?.spec?.containers?.[0];
+      const env: Record<string, string> = {};
+      for (const item of container?.env ?? []) {
+        if (item.name && item.value !== undefined) env[item.name] = item.value;
+      }
+      return {
+        found: true,
+        kind: 'daemonset',
+        namespace: 'kube-system',
+        name: 'oracle-keepalive',
+        paused: selector['vmcontrol.io/paused'] === 'true',
+        desired: ds.status?.desiredNumberScheduled ?? 0,
+        ready: ds.status?.numberReady ?? 0,
+        image: container?.image ?? null,
+        env,
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  async controlKeepAlive(action: 'pause' | 'resume' | 'restart'): Promise<OracleKeepAliveControl> {
+    const current = await this.inspectKeepAlive();
+    if (!current.found) {
+      throw new NotFoundError('DaemonSet kube-system/oracle-keepalive não encontrado no cluster K3s.');
+    }
+    const { apps } = this.k8sProvider.requireClients();
+    const ds = await apps.readNamespacedDaemonSet({
+      namespace: current.namespace,
+      name: current.name,
+    });
+    if (!ds.spec?.template?.spec) {
+      throw new ValidationError('Manifesto do DaemonSet oracle-keepalive incompleto.');
+    }
+
+    if (action === 'pause') {
+      ds.spec.template.spec.nodeSelector = {
+        ...(ds.spec.template.spec.nodeSelector ?? {}),
+        'vmcontrol.io/paused': 'true',
+      };
+    } else if (action === 'resume') {
+      const nextSelector = { ...(ds.spec.template.spec.nodeSelector ?? {}) };
+      delete nextSelector['vmcontrol.io/paused'];
+      ds.spec.template.spec.nodeSelector = Object.keys(nextSelector).length > 0 ? nextSelector : undefined;
+    } else if (action === 'restart') {
+      ds.spec.template.metadata = {
+        ...(ds.spec.template.metadata ?? {}),
+        annotations: {
+          ...(ds.spec.template.metadata?.annotations ?? {}),
+          'kubectl.kubernetes.io/restartedAt': new Date().toISOString(),
+        },
+      };
+    }
+
+    await apps.replaceNamespacedDaemonSet({
+      namespace: current.namespace,
+      name: current.name,
+      body: ds,
+    });
+    return this.inspectKeepAlive();
+  }
+}
