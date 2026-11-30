@@ -1,16 +1,149 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { CreateHealthCheckBody, DiskCleanupTarget, MetricsRange } from '@vmcontrol/shared';
+import type {
+  CreateAlertChannelBody,
+  CreateAlertRuleBody,
+  CreateHealthCheckBody,
+  DiskCleanupTarget,
+  HealthCheckHistoryRange,
+  MetricsRange,
+  UpdateAlertChannelBody,
+  UpdateAlertRuleBody,
+} from '@vmcontrol/shared';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { monitoringApi } from '../api/monitoring.api';
 
-export function useMetricsHistory(range: MetricsRange) {
+export function useMetricsHistory(range: MetricsRange, liveEnabled = false) {
   return useQuery({
     queryKey: queryKeys.metrics.history(range),
     queryFn: () => monitoringApi.getHistory(range),
-    refetchInterval: range === '15m' ? 5_000 : 30_000,
+    refetchInterval: liveEnabled ? false : range === '15m' ? 5_000 : 30_000,
   });
+}
+
+export function useTopConsumers() {
+  return useQuery({
+    queryKey: queryKeys.metrics.topConsumers,
+    queryFn: monitoringApi.getTopConsumers,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useHealthCheckHistory(id: string | null, range: HealthCheckHistoryRange) {
+  return useQuery({
+    queryKey: queryKeys.monitoring.healthCheckHistory(id ?? 'none', range),
+    queryFn: () => monitoringApi.getHealthCheckHistory(id!, range),
+    enabled: Boolean(id),
+    refetchInterval: 30_000,
+  });
+}
+
+export function useAlertsOverview() {
+  return useQuery({
+    queryKey: queryKeys.monitoring.alerts,
+    queryFn: monitoringApi.getAlerts,
+    refetchInterval: 20_000,
+  });
+}
+
+export function useAlertMutations() {
+  const qc = useQueryClient();
+  const invalidate = () => void qc.invalidateQueries({ queryKey: queryKeys.monitoring.alerts });
+
+  const evaluate = useMutation({
+    mutationFn: monitoringApi.evaluateAlerts,
+    onSuccess: (data) => {
+      qc.setQueryData(queryKeys.monitoring.alerts, data);
+      toast.success('Avaliação de alertas concluída.');
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao avaliar regras de alerta.'),
+  });
+
+  const createChannel = useMutation({
+    mutationFn: (body: CreateAlertChannelBody) => monitoringApi.createAlertChannel(body),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Canal de notificação salvo criptografado (AES-256-GCM).');
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar canal de alerta.'),
+  });
+
+  const updateChannel = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: UpdateAlertChannelBody }) =>
+      monitoringApi.updateAlertChannel(id, body),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Canal atualizado.');
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao atualizar canal.'),
+  });
+
+  const deleteChannel = useMutation({
+    mutationFn: (id: string) => monitoringApi.deleteAlertChannel(id),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Canal removido.');
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover canal.'),
+  });
+
+  const testChannel = useMutation({
+    mutationFn: (id: string) => monitoringApi.testAlertChannel(id),
+    onSuccess: (res) => {
+      invalidate();
+      if (res.ok) toast.success(res.message);
+      else toast.error(res.message);
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao testar canal.'),
+  });
+
+  const createRule = useMutation({
+    mutationFn: (body: CreateAlertRuleBody) => monitoringApi.createAlertRule(body),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Regra de alerta criada.');
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar regra.'),
+  });
+
+  const updateRule = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: UpdateAlertRuleBody }) =>
+      monitoringApi.updateAlertRule(id, body),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Regra atualizada.');
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao atualizar regra.'),
+  });
+
+  const deleteRule = useMutation({
+    mutationFn: (id: string) => monitoringApi.deleteAlertRule(id),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Regra removida.');
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover regra.'),
+  });
+
+  return {
+    evaluate,
+    createChannel,
+    updateChannel,
+    deleteChannel,
+    testChannel,
+    createRule,
+    updateRule,
+    deleteRule,
+  };
 }
 
 export function useDiskOverview() {

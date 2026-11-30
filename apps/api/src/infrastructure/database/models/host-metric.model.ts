@@ -33,6 +33,13 @@ export interface HostMetricDoc {
     availableBytes: number;
     usedPercent: number;
   };
+  diskIo?: {
+    readBytesPerSec: number;
+    writeBytesPerSec: number;
+    readIops: number;
+    writeIops: number;
+    ioBusyPercent: number;
+  };
   network: {
     rxBytesPerSec: number;
     txBytesPerSec: number;
@@ -79,6 +86,13 @@ const HostMetricSchema = new Schema<HostMetricDoc>(
       usedBytes: { type: Number, required: true },
       availableBytes: { type: Number, required: true },
       usedPercent: { type: Number, required: true },
+    },
+    diskIo: {
+      readBytesPerSec: { type: Number },
+      writeBytesPerSec: { type: Number },
+      readIops: { type: Number },
+      writeIops: { type: Number },
+      ioBusyPercent: { type: Number },
     },
     network: {
       rxBytesPerSec: { type: Number, required: true },

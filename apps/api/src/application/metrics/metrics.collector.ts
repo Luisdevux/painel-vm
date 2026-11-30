@@ -33,9 +33,12 @@ const RANGE_MS: Record<MetricsRange, number> = {
 
 export class MetricsCollector {
   private readonly ring: HostMetricSnapshot[] = [];
+  private readonly listeners = new Set<(snapshot: HostMetricSnapshot) => void>();
   private collectTimer: NodeJS.Timeout | null = null;
+  private liveTimer: NodeJS.Timeout | null = null;
   private flushTimer: NodeJS.Timeout | null = null;
   private latest: HostMetricSnapshot | null = null;
+  private collecting = false;
   private readonly hostname = os.hostname();
 
   constructor(
@@ -63,20 +66,61 @@ export class MetricsCollector {
       clearInterval(this.collectTimer);
       this.collectTimer = null;
     }
+    if (this.liveTimer) {
+      clearInterval(this.liveTimer);
+      this.liveTimer = null;
+    }
     if (this.flushTimer) {
       clearInterval(this.flushTimer);
       this.flushTimer = null;
     }
+    this.listeners.clear();
+  }
+
+  subscribe(cb: (snapshot: HostMetricSnapshot) => void): () => void {
+    this.listeners.add(cb);
+    if (!this.liveTimer && this.listeners.size > 0) {
+      this.liveTimer = setInterval(() => {
+        void this.collectOnce().catch(() => undefined);
+      }, 2_000);
+      this.liveTimer.unref();
+    }
+    return () => {
+      this.listeners.delete(cb);
+      if (this.listeners.size === 0 && this.liveTimer) {
+        clearInterval(this.liveTimer);
+        this.liveTimer = null;
+      }
+    };
+  }
+
+  getSubscriberCount(): number {
+    return this.listeners.size;
   }
 
   async collectOnce(): Promise<HostMetricSnapshot> {
-    const snapshot = await this.procReader.readSnapshot();
-    this.latest = snapshot;
-    this.ring.push(snapshot);
-    if (this.ring.length > MAX_RING_POINTS) {
-      this.ring.shift();
+    if (this.collecting && this.latest) {
+      return this.latest;
     }
-    return snapshot;
+    this.collecting = true;
+    try {
+      const snapshot = await this.procReader.readSnapshot();
+      this.latest = snapshot;
+      this.ring.push(snapshot);
+      if (this.ring.length > MAX_RING_POINTS) {
+        this.ring.shift();
+      }
+      for (const listener of this.listeners) {
+        try {
+          listener(snapshot);
+        } catch {
+          // noop
+        }
+      }
+      return snapshot;
+    } finally {
+      this.collecting = false;
+    }
   }
 
   async getLatest(): Promise<HostMetricSnapshot> {
@@ -108,6 +152,7 @@ export class MetricsCollector {
                 memory: HostMetricSnapshot['memory'];
                 load: HostMetricSnapshot['load'];
                 disk: HostMetricSnapshot['disk'];
+                diskIo?: HostMetricSnapshot['diskIo'];
                 network: HostMetricSnapshot['network'];
                 keepalive: HostMetricSnapshot['keepalive'];
               }>([
@@ -135,6 +180,7 @@ export class MetricsCollector {
             memory: d.memory,
             load: d.load,
             disk: d.disk,
+            diskIo: d.diskIo,
             network: d.network,
             keepalive: d.keepalive,
           }));
@@ -172,6 +218,7 @@ export class MetricsCollector {
         memory: snap.memory,
         load: snap.load,
         disk: snap.disk,
+        diskIo: snap.diskIo,
         network: snap.network,
         keepalive: snap.keepalive,
       });

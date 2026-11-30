@@ -1,5 +1,15 @@
 import { useState, type FormEvent } from 'react';
-import { ExternalLink, Globe, Play, Plus, Trash2 } from 'lucide-react';
+import { BarChart3, ExternalLink, Globe, Play, Plus, Trash2 } from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { HealthCheckHistoryRange } from '@vmcontrol/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,6 +20,7 @@ import { formatDateTime } from '@/core/utils/format';
 import {
   useCreateHealthCheckMutation,
   useDeleteHealthCheckMutation,
+  useHealthCheckHistory,
   useHealthChecks,
   useRunHealthChecksMutation,
 } from '../hooks/use-monitoring';
@@ -22,6 +33,10 @@ export function HealthChecksPanel() {
 
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [historyRange, setHistoryRange] = useState<HealthCheckHistoryRange>('24h');
+
+  const historyQuery = useHealthCheckHistory(expandedId, historyRange);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -43,10 +58,10 @@ export function HealthChecksPanel() {
         <div>
           <CardTitle className="flex items-center gap-2">
             <Globe className="h-4 w-4 text-emerald-500" />
-            Health-Checks HTTP (Domínios & APIs)
+            Health-Checks HTTP, Latência & SLA
           </CardTitle>
           <CardDescription>
-            Sondagem periódica a cada 60s com histórico persistido no MongoDB Atlas (TTL 14d).
+            Sondagem periódica a cada 60s com histórico persistido no MongoDB Atlas (TTL 14d). Clique no gráfico para abrir SLA e P95.
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
@@ -93,6 +108,7 @@ export function HealthChecksPanel() {
           <div className="space-y-3">
             {data.targets.map((target) => {
               const ok = target.latest?.ok ?? null;
+              const isExpanded = expandedId === target.id;
               return (
                 <div
                   key={target.id}
@@ -129,20 +145,35 @@ export function HealthChecksPanel() {
                       </a>
                     </div>
 
-                    <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
+                    <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
                       <div className="text-right">
                         <div className="font-semibold">
                           {target.latest ? `${target.latest.latencyMs} ms` : '—'}
+                          {target.avgLatencyMs != null && (
+                            <span className="ml-1 text-[10px] text-muted-foreground">
+                              (méd {target.avgLatencyMs}ms)
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          Uptime: {target.uptime24hPercent !== null ? `${target.uptime24hPercent}%` : '—'}
+                          SLA 24h: {target.uptime24hPercent !== null ? `${target.uptime24hPercent}%` : '—'}
                         </div>
                       </div>
+                      <Button
+                        variant={isExpanded ? 'default' : 'outline'}
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setExpandedId(isExpanded ? null : target.id)}
+                        title="Ver gráfico de latência e SLA"
+                      >
+                        <BarChart3 className="h-3.5 w-3.5" /> SLA
+                      </Button>
                       {data.source === 'mongodb' && (
                         <Button
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                          disabled={deleteTarget.isPending}
                           onClick={() => deleteTarget.mutate(target.id)}
                           title="Remover endpoint"
                         >
@@ -172,6 +203,98 @@ export function HealthChecksPanel() {
                     <p className="mt-2 font-mono text-[11px] text-rose-400">
                       Último erro: {target.latest.error}
                     </p>
+                  )}
+
+                  {/* Gráfico expandido de Latência (ms) & SLA */}
+                  {isExpanded && (
+                    <div className="mt-3 space-y-3 rounded-lg border bg-background/60 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                          <Badge variant="outline">
+                            SLA: {historyQuery.data?.slaPercent != null ? `${historyQuery.data.slaPercent}%` : '—'}
+                          </Badge>
+                          <Badge variant="outline">
+                            Média: {historyQuery.data?.avgLatencyMs != null ? `${historyQuery.data.avgLatencyMs} ms` : '—'}
+                          </Badge>
+                          <Badge variant="outline">
+                            P95: {historyQuery.data?.p95LatencyMs != null ? `${historyQuery.data.p95LatencyMs} ms` : '—'}
+                          </Badge>
+                          <span className="text-muted-foreground">
+                            {historyQuery.data?.totalChecks ?? 0} checks ({historyQuery.data?.failedChecks ?? 0} falhas)
+                          </span>
+                        </div>
+                        <div className="flex gap-1">
+                          {(['24h', '7d', '30d'] as const).map((r) => (
+                            <Button
+                              key={r}
+                              size="sm"
+                              variant={historyRange === r ? 'default' : 'outline'}
+                              className="h-6 px-2 font-mono text-[11px]"
+                              onClick={() => setHistoryRange(r)}
+                            >
+                              {r}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {historyQuery.isLoading ? (
+                        <Skeleton className="h-44 w-full" />
+                      ) : !historyQuery.data?.points.length ? (
+                        <p className="py-6 text-center text-xs text-muted-foreground">
+                          Sem amostras suficientes no período {historyRange}.
+                        </p>
+                      ) : (
+                        <div className="h-44">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <AreaChart
+                              data={historyQuery.data.points.map((pt) => ({
+                                time: new Date(pt.ts).toLocaleTimeString('pt-BR', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                }),
+                                fullTime: formatDateTime(pt.ts),
+                                latencyMs: pt.latencyMs,
+                                ok: pt.ok,
+                              }))}
+                              margin={{ top: 6, right: 12, left: -10, bottom: 0 }}
+                            >
+                              <defs>
+                                <linearGradient id={`hcLat-${target.id}`} x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                                  <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                                </linearGradient>
+                              </defs>
+                              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                              <XAxis dataKey="time" tick={{ fontSize: 10, fill: 'var(--muted-foreground)' }} minTickGap={24} />
+                              <YAxis tick={{ fontSize: 10, fill: 'var(--muted-foreground)' }} unit="ms" />
+                              <Tooltip
+                                contentStyle={{
+                                  backgroundColor: 'var(--popover)',
+                                  border: '1px solid var(--border)',
+                                  borderRadius: '8px',
+                                  fontSize: '11px',
+                                  color: 'var(--popover-foreground)',
+                                }}
+                                labelFormatter={(_, payload) => payload?.[0]?.payload?.fullTime ?? ''}
+                                formatter={(val) => [
+                                  val == null || Number.isNaN(Number(val)) ? '—' : `${Number(val)} ms`,
+                                  'Latência',
+                                ]}
+                              />
+                              <Area
+                                type="monotone"
+                                dataKey="latencyMs"
+                                stroke="#10b981"
+                                fill={`url(#hcLat-${target.id})`}
+                                strokeWidth={2}
+                                isAnimationActive={false}
+                              />
+                            </AreaChart>
+                          </ResponsiveContainer>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               );

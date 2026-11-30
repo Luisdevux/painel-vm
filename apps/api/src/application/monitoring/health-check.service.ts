@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type {
   CreateHealthCheckBody,
+  HealthCheckHistoryRange,
+  HealthCheckHistoryResponse,
   HealthCheckListResponse,
   HealthCheckSample,
   HealthCheckTargetView,
@@ -26,6 +28,23 @@ const DEFAULT_TARGETS: ReadonlyArray<Omit<TargetRecord, 'id'>> = [
 ];
 
 const MAX_MEMORY_SAMPLES_PER_TARGET = 48;
+
+const HC_RANGE_MS: Record<HealthCheckHistoryRange, number> = {
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+
+function downsampleSamples(items: HealthCheckSample[], maxPoints: number): HealthCheckSample[] {
+  if (items.length <= maxPoints) return items;
+  const out: HealthCheckSample[] = [];
+  const step = (items.length - 1) / (maxPoints - 1);
+  for (let i = 0; i < maxPoints; i++) {
+    const sample = items[Math.round(i * step)];
+    if (sample) out.push(sample);
+  }
+  return out;
+}
 
 export class HealthCheckService {
   private readonly memoryTargets: TargetRecord[] = DEFAULT_TARGETS.map((t) => ({
@@ -200,6 +219,10 @@ export class HealthCheckService {
         const okCount = history.filter((h) => h.ok).length;
         const uptime24hPercent =
           history.length > 0 ? Number(((okCount / history.length) * 100).toFixed(1)) : null;
+        const avgLatencyMs =
+          history.length > 0
+            ? Math.round(history.reduce((sum, h) => sum + h.latencyMs, 0) / history.length)
+            : null;
 
         return {
           id: target.id,
@@ -208,12 +231,80 @@ export class HealthCheckService {
           enabled: target.enabled,
           latest,
           uptime24hPercent,
+          avgLatencyMs,
           history: history.slice(-30),
         };
       }),
     );
 
     return { source, targets: views };
+  }
+
+  async getTargetHistory(
+    id: string,
+    range: HealthCheckHistoryRange = '24h',
+  ): Promise<HealthCheckHistoryResponse> {
+    const { source, targets } = await this.getTargets();
+    const target = targets.find((t) => t.id === id);
+    if (!target) {
+      throw new NotFoundError('Alvo de health-check não encontrado.');
+    }
+
+    const sinceMs = Date.now() - HC_RANGE_MS[range];
+    let samples: HealthCheckSample[] = [];
+
+    if (this.mongo.isConnected()) {
+      try {
+        const docs = await ServiceHealthModel.find({
+          'meta.target': target.url,
+          'meta.kind': 'http',
+          ts: { $gte: new Date(sinceMs) },
+        })
+          .sort({ ts: 1 })
+          .limit(5000)
+          .lean();
+
+        samples = docs.map((d) => ({
+          ts: d.ts.toISOString(),
+          ok: d.ok,
+          statusCode: d.statusCode,
+          latencyMs: d.latencyMs,
+          error: d.error ?? null,
+        }));
+      } catch {
+        // Fallback para memória
+      }
+    }
+
+    if (samples.length === 0) {
+      samples = (this.memorySamples.get(target.url) ?? []).filter((s) => Date.parse(s.ts) >= sinceMs);
+    }
+
+    const totalChecks = samples.length;
+    const failedChecks = samples.filter((s) => !s.ok).length;
+    const slaPercent =
+      totalChecks > 0 ? Number((((totalChecks - failedChecks) / totalChecks) * 100).toFixed(2)) : null;
+    const avgLatencyMs =
+      totalChecks > 0
+        ? Math.round(samples.reduce((acc, s) => acc + s.latencyMs, 0) / totalChecks)
+        : null;
+    const sortedLat = samples.map((s) => s.latencyMs).sort((a, b) => a - b);
+    const p95LatencyMs =
+      sortedLat.length > 0 ? (sortedLat[Math.min(sortedLat.length - 1, Math.floor(sortedLat.length * 0.95))] ?? null) : null;
+
+    return {
+      targetId: target.id,
+      name: target.name,
+      url: target.url,
+      range,
+      source,
+      slaPercent,
+      avgLatencyMs,
+      p95LatencyMs,
+      totalChecks,
+      failedChecks,
+      points: downsampleSamples(samples, 180),
+    };
   }
 
   private async probeUrl(url: string): Promise<HealthCheckSample> {

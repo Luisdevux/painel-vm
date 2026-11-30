@@ -28,6 +28,7 @@ import { K8sConfigNetworkService } from './application/k8s/k8s-config-network.se
 import { K8sWorkloadService } from './application/k8s/k8s-workload.service.js';
 import { K8sYamlService } from './application/k8s/k8s-yaml.service.js';
 import { MetricsCollector } from './application/metrics/metrics.collector.js';
+import { AlertsService } from './application/monitoring/alerts.service.js';
 import { CloudflareMonitorService } from './application/monitoring/cloudflare.service.js';
 import { DiskService } from './application/monitoring/disk.service.js';
 import { HealthCheckService } from './application/monitoring/health-check.service.js';
@@ -41,10 +42,13 @@ import { K8sClientProvider } from './infrastructure/k8s/k8s-client.js';
 import { CommandRunner } from './infrastructure/os/command-runner.js';
 import { ProcReader } from './infrastructure/os/proc-reader.js';
 import { PtyManager } from './infrastructure/os/pty-manager.js';
+import { CryptoVault } from './infrastructure/security/crypto-vault.js';
+import { EncryptedSettingsService } from './infrastructure/security/encrypted-settings.service.js';
 import { LocalSecurityStore } from './infrastructure/security/local-security-store.js';
 import { createAuthMiddleware } from './presentation/middlewares/auth.middleware.js';
 import { errorHandler } from './presentation/middlewares/error-handler.js';
 import { buildAllowedOrigins, createOriginGuard } from './presentation/middlewares/origin-guard.js';
+import { registerAlertsRoutes } from './presentation/routes/alerts.routes.js';
 import { registerAppsRoutes } from './presentation/routes/apps.routes.js';
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
@@ -62,12 +66,14 @@ import { registerDockerLogsWs } from './presentation/ws/docker-logs.ws.js';
 import { registerHostTerminalWs } from './presentation/ws/host-terminal.ws.js';
 import { registerK8sExecWs } from './presentation/ws/k8s-exec.ws.js';
 import { registerK8sLogsWs } from './presentation/ws/k8s-logs.ws.js';
+import { registerMetricsStreamWs } from './presentation/ws/metrics-stream.ws.js';
 
 export interface AppContext {
   app: FastifyInstance;
   mongo: MongoManager;
   metricsCollector: MetricsCollector;
   healthCheckService: HealthCheckService;
+  alertsService: AlertsService;
   ptyManager: PtyManager;
   sudoPin: SudoPinService;
 }
@@ -142,6 +148,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const runner = new CommandRunner();
   const procReader = new ProcReader(runner);
   const localStore = new LocalSecurityStore(env.localSecurityStoreAbs);
+  const cryptoVault = new CryptoVault(env.SUDO_COOKIE_SECRET);
+  const encryptedSettings = new EncryptedSettingsService(cryptoVault, mongo, localStore);
   const allowedEmailsService = new AllowedEmailsService(env.allowedEmails, mongo, localStore);
   const cfJwt = new CloudflareJwtService({
     teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
@@ -185,6 +193,16 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   );
   const projectsService = new ProjectsService(k8sCluster, k8sWorkloads, k8sConfigNet);
   const snippets = new SnippetsService(mongo);
+  const alertsService = new AlertsService({
+    mongo,
+    vault: encryptedSettings,
+    metrics: metricsCollector,
+    healthChecks: healthCheckService,
+    cloudflare: cloudflareMonitor,
+    systemd: systemdService,
+    k8sWorkloads,
+    networkSecurity: networkSecurityService,
+  });
 
   // Rota pública de liveness
   await registerHealthRoutes(app);
@@ -204,11 +222,20 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       audit,
     });
     await registerSystemRoutes(protectedApp, systemStatus);
-    await registerMetricsRoutes(protectedApp, metricsCollector);
+    await registerMetricsRoutes(protectedApp, {
+      collector: metricsCollector,
+      processes: processService,
+      k8sWorkloads,
+    });
+    await registerMetricsStreamWs(protectedApp, metricsCollector);
     await registerMonitoringRoutes(protectedApp, {
       disk: diskService,
       cloudflare: cloudflareMonitor,
       healthChecks: healthCheckService,
+      audit,
+    });
+    await registerAlertsRoutes(protectedApp, {
+      alerts: alertsService,
       audit,
     });
     await registerHostRoutes(protectedApp, {
@@ -264,5 +291,5 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
   }
 
-  return { app, mongo, metricsCollector, healthCheckService, ptyManager, sudoPin };
+  return { app, mongo, metricsCollector, healthCheckService, alertsService, ptyManager, sudoPin };
 }

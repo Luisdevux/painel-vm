@@ -76,7 +76,24 @@ export const HealthCheckTargetViewSchema = z.object({
   enabled: z.boolean(),
   latest: HealthCheckSampleSchema.nullable(),
   uptime24hPercent: z.number().nullable(),
+  avgLatencyMs: z.number().nullable().optional(),
   history: z.array(HealthCheckSampleSchema),
+});
+
+export const HealthCheckHistoryRangeSchema = z.enum(['24h', '7d', '30d']);
+
+export const HealthCheckHistoryResponseSchema = z.object({
+  targetId: z.string(),
+  name: z.string(),
+  url: z.string().url(),
+  range: HealthCheckHistoryRangeSchema,
+  source: z.enum(['mongodb', 'memory']),
+  slaPercent: z.number().nullable(),
+  avgLatencyMs: z.number().nullable(),
+  p95LatencyMs: z.number().nullable(),
+  totalChecks: z.number().int().nonnegative(),
+  failedChecks: z.number().int().nonnegative(),
+  points: z.array(HealthCheckSampleSchema),
 });
 
 export const HealthCheckListResponseSchema = z.object({
@@ -100,5 +117,7 @@ export type DiskCleanupResult = z.infer<typeof DiskCleanupResultSchema>;
 export type CloudflareTunnelStatus = z.infer<typeof CloudflareTunnelStatusSchema>;
 export type HealthCheckSample = z.infer<typeof HealthCheckSampleSchema>;
 export type HealthCheckTargetView = z.infer<typeof HealthCheckTargetViewSchema>;
+export type HealthCheckHistoryRange = z.infer<typeof HealthCheckHistoryRangeSchema>;
+export type HealthCheckHistoryResponse = z.infer<typeof HealthCheckHistoryResponseSchema>;
 export type HealthCheckListResponse = z.infer<typeof HealthCheckListResponseSchema>;
 export type CreateHealthCheckBody = z.infer<typeof CreateHealthCheckBodySchema>;

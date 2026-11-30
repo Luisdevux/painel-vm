@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
-import type { HostMetricSnapshot } from '@vmcontrol/shared';
+import type { DiskIoMetrics, HostMetricSnapshot } from '@vmcontrol/shared';
 import { CommandRunner } from './command-runner.js';
 
 interface CpuTimes {
@@ -20,10 +20,51 @@ interface NetSample {
   txBytes: number;
 }
 
+export interface DiskStatsTotals {
+  readsCompleted: number;
+  sectorsRead: number;
+  writesCompleted: number;
+  sectorsWritten: number;
+  ioTimeMs: number;
+}
+
+interface DiskIoSample extends DiskStatsTotals {
+  tsMs: number;
+}
+
+const WHOLE_BLOCK_DEVICE_RE = /^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+|mmcblk\d+)$/;
+
+/**
+ * Soma contadores de `/proc/diskstats` apenas para discos inteiros (evitando dupla contagem
+ * com partições como sda1/nvme0n1p1 e excluindo loop/ram/dm).
+ */
+export function parseProcDiskstats(raw: string): DiskStatsTotals {
+  let readsCompleted = 0;
+  let sectorsRead = 0;
+  let writesCompleted = 0;
+  let sectorsWritten = 0;
+  let ioTimeMs = 0;
+
+  for (const line of raw.split('\n')) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 14) continue;
+    const devName = parts[2] ?? '';
+    if (!WHOLE_BLOCK_DEVICE_RE.test(devName)) continue;
+    readsCompleted += Number.parseInt(parts[3] ?? '0', 10) || 0;
+    sectorsRead += Number.parseInt(parts[5] ?? '0', 10) || 0;
+    writesCompleted += Number.parseInt(parts[7] ?? '0', 10) || 0;
+    sectorsWritten += Number.parseInt(parts[9] ?? '0', 10) || 0;
+    ioTimeMs += Number.parseInt(parts[12] ?? '0', 10) || 0;
+  }
+
+  return { readsCompleted, sectorsRead, writesCompleted, sectorsWritten, ioTimeMs };
+}
+
 export class ProcReader {
   private lastTotalCpu: CpuTimes | null = null;
   private lastCoreCpus: CpuTimes[] = [];
   private lastNetSample: NetSample | null = null;
+  private lastDiskIoSample: DiskIoSample | null = null;
 
   constructor(private readonly runner: CommandRunner) {}
 
@@ -39,6 +80,7 @@ export class ProcReader {
     const memory = this.readLinuxMemory();
     const load = this.readLinuxLoad();
     const disk = await this.readLinuxDisk();
+    const diskIo = this.readLinuxDiskIo();
     const network = this.readLinuxNetwork();
     const keepalive = this.readKeepalive(memory.shmemBytes, load.load1);
 
@@ -48,6 +90,7 @@ export class ProcReader {
       memory,
       load,
       disk,
+      diskIo,
       network,
       keepalive,
     };
@@ -177,6 +220,39 @@ export class ProcReader {
     }
   }
 
+  private readLinuxDiskIo(): DiskIoMetrics {
+    try {
+      const raw = fs.readFileSync('/proc/diskstats', 'utf8');
+      const cur = parseProcDiskstats(raw);
+      const now = Date.now();
+      let readBytesPerSec = 0;
+      let writeBytesPerSec = 0;
+      let readIops = 0;
+      let writeIops = 0;
+      let ioBusyPercent = 0;
+
+      if (this.lastDiskIoSample && now > this.lastDiskIoSample.tsMs) {
+        const dtSec = (now - this.lastDiskIoSample.tsMs) / 1000;
+        const dSectorsRead = Math.max(0, cur.sectorsRead - this.lastDiskIoSample.sectorsRead);
+        const dSectorsWritten = Math.max(0, cur.sectorsWritten - this.lastDiskIoSample.sectorsWritten);
+        const dReads = Math.max(0, cur.readsCompleted - this.lastDiskIoSample.readsCompleted);
+        const dWrites = Math.max(0, cur.writesCompleted - this.lastDiskIoSample.writesCompleted);
+        const dIoMs = Math.max(0, cur.ioTimeMs - this.lastDiskIoSample.ioTimeMs);
+
+        readBytesPerSec = Math.round((dSectorsRead * 512) / dtSec);
+        writeBytesPerSec = Math.round((dSectorsWritten * 512) / dtSec);
+        readIops = Number((dReads / dtSec).toFixed(1));
+        writeIops = Number((dWrites / dtSec).toFixed(1));
+        ioBusyPercent = Number(Math.min(100, (dIoMs / (dtSec * 1000)) * 100).toFixed(1));
+      }
+
+      this.lastDiskIoSample = { tsMs: now, ...cur };
+      return { readBytesPerSec, writeBytesPerSec, readIops, writeIops, ioBusyPercent };
+    } catch {
+      return { readBytesPerSec: 0, writeBytesPerSec: 0, readIops: 0, writeIops: 0, ioBusyPercent: 0 };
+    }
+  }
+
   private readLinuxNetwork() {
     try {
       const lines = fs.readFileSync('/proc/net/dev', 'utf8').split('\n').slice(2);
@@ -301,6 +377,13 @@ export class ProcReader {
         usedBytes: 0,
         availableBytes: 0,
         usedPercent: 0,
+      },
+      diskIo: {
+        readBytesPerSec: 0,
+        writeBytesPerSec: 0,
+        readIops: 0,
+        writeIops: 0,
+        ioBusyPercent: 0,
       },
       network: {
         rxBytesPerSec: 0,

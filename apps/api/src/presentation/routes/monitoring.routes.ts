@@ -7,6 +7,8 @@ import {
   DiskCleanupBodySchema,
   DiskCleanupResultSchema,
   DiskOverviewSchema,
+  HealthCheckHistoryRangeSchema,
+  HealthCheckHistoryResponseSchema,
   HealthCheckListResponseSchema,
   HealthCheckTargetViewSchema,
 } from '@vmcontrol/shared';
@@ -76,6 +78,18 @@ export async function registerMonitoringRoutes(
       schema: { response: { 200: HealthCheckListResponseSchema } },
     },
     async () => deps.healthChecks.listWithStatus(),
+  );
+
+  typed.get(
+    '/api/monitoring/health-checks/:id/history',
+    {
+      schema: {
+        params: z.object({ id: z.string().min(1).max(80) }),
+        querystring: z.object({ range: HealthCheckHistoryRangeSchema.default('24h') }),
+        response: { 200: HealthCheckHistoryResponseSchema },
+      },
+    },
+    async (request) => deps.healthChecks.getTargetHistory(request.params.id, request.query.range),
   );
 
   typed.post(

@@ -21,11 +21,15 @@ export const queryKeys = {
   metrics: {
     latest: ['metrics', 'latest'] as const,
     history: (range: string) => ['metrics', 'history', range] as const,
+    topConsumers: ['metrics', 'top-consumers'] as const,
   },
   monitoring: {
     disk: ['monitoring', 'disk'] as const,
     cloudflare: ['monitoring', 'cloudflare'] as const,
     healthChecks: ['monitoring', 'health-checks'] as const,
+    healthCheckHistory: (id: string, range: string) =>
+      ['monitoring', 'health-checks', id, range] as const,
+    alerts: ['monitoring', 'alerts'] as const,
   },
   host: {
     processes: ['host', 'processes'] as const,

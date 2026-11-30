@@ -18,6 +18,8 @@ export interface PanelSettingDoc {
   allowedEmailsUpdatedAt: Date | null;
   healthChecksSeeded: boolean;
   minecraftConfig: MinecraftSettingSubdoc | null;
+  encryptedVault: Record<string, string>;
+  encryptedVaultUpdatedAt: Date | null;
   updatedAt: Date;
 }
 
@@ -43,6 +45,8 @@ const PanelSettingSchema = new Schema<PanelSettingDoc>(
     allowedEmailsUpdatedAt: { type: Date, default: null },
     healthChecksSeeded: { type: Boolean, default: false },
     minecraftConfig: { type: MinecraftSettingSchema, default: null },
+    encryptedVault: { type: Schema.Types.Mixed, default: () => ({}) },
+    encryptedVaultUpdatedAt: { type: Date, default: null },
   },
   {
     collection: 'panel_settings',

@@ -9,3 +9,4 @@ export * from './schemas/k8s.schema.js';
 export * from './schemas/files.schema.js';
 export * from './schemas/apps.schema.js';
 export * from './schemas/docker.schema.js';
+export * from './schemas/alerts.schema.js';

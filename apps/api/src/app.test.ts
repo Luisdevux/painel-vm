@@ -30,6 +30,7 @@ describe('API Integration (Fase 1)', () => {
   });
 
   afterEach(async () => {
+    ctx.alertsService.stop();
     ctx.metricsCollector.stop();
     ctx.healthCheckService.stop();
     ctx.ptyManager.killAll();
@@ -334,5 +335,72 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(blockedStack.statusCode).toBe(403);
     expect(blockedStack.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
+
+  it('expõe top-consumers, histórico SLA de health-checks e gerencia alertas criptografados com PIN', async () => {
+    const top = await ctx.app.inject({ method: 'GET', url: '/api/metrics/top-consumers' });
+    expect(top.statusCode).toBe(200);
+    expect(top.json()).toHaveProperty('processes');
+    expect(top.json()).toHaveProperty('pods');
+
+    const hcList = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/health-checks' });
+    expect(hcList.statusCode).toBe(200);
+    const firstId = hcList.json().targets[0]?.id as string;
+    const hcHistory = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/monitoring/health-checks/${firstId}/history?range=24h`,
+    });
+    expect(hcHistory.statusCode).toBe(200);
+    expect(hcHistory.json()).toMatchObject({ targetId: firstId, range: '24h' });
+
+    const overview = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/alerts' });
+    expect(overview.statusCode).toBe(200);
+    expect(overview.json().rules.length).toBeGreaterThanOrEqual(7);
+
+    const blockedCh = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/alerts/channels',
+      payload: {
+        name: 'Discord Ops',
+        type: 'discord',
+        webhookUrl: 'https://discord.com/api/webhooks/123456/secret-token-abc',
+      },
+    });
+    expect(blockedCh.statusCode).toBe(403);
+    expect(blockedCh.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    const createdCh = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/alerts/channels',
+      headers: { cookie: cookiePair },
+      payload: {
+        name: 'Discord Ops',
+        type: 'discord',
+        webhookUrl: 'https://discord.com/api/webhooks/123456/secret-token-abc',
+      },
+    });
+    expect(createdCh.statusCode).toBe(201);
+    const chJson = createdCh.json();
+    expect(chJson.targetPreview).not.toContain('secret-token-abc');
+
+    const deletedCh = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/monitoring/alerts/channels/${chJson.id}`,
+      headers: { cookie: cookiePair },
+    });
+    expect(deletedCh.statusCode).toBe(200);
   });
 });
