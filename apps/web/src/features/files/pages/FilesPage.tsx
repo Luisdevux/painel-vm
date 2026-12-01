@@ -756,7 +756,7 @@ export function FilesPage() {
       </div>
 
       {/* Split Pane: Lista de Arquivos + Editor / Media Preview */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
         <Card
           className={`${mobilePane === 'editor' ? 'hidden lg:block' : ''} ${isDragging ? 'ring-2 ring-primary' : ''}`}
           onDragOver={(e) => {

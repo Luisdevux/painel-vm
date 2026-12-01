@@ -547,7 +547,7 @@ export function MinecraftHubPage() {
 
             {/* CONSOLE RCON + LOGS LADO A LADO */}
             <TabsContent value="console">
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div className="grid items-start gap-4 lg:grid-cols-2">
                 {/* RCON */}
                 <Card className="flex flex-col">
                   <CardHeader className="pb-2">
@@ -797,7 +797,7 @@ export function MinecraftHubPage() {
 
             {/* CONFIGS VISUAIS */}
             <TabsContent value="configs" className="space-y-4">
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div className="grid items-start gap-4 lg:grid-cols-2">
                 {/* server.properties */}
                 <Card>
                   <CardHeader className="pb-2">

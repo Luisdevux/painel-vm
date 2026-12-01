@@ -520,7 +520,7 @@ export function PackagesPowerPage() {
           {sysInfoQuery.isLoading ? (
             <Skeleton className="h-64 w-full" />
           ) : (
-            <div className="grid gap-4 lg:grid-cols-2">
+            <div className="grid items-start gap-4 lg:grid-cols-2">
               {/* Oracle Keep-Alive Control */}
               <Card>
                 <CardHeader>

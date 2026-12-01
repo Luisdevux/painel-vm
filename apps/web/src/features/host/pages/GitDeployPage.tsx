@@ -340,7 +340,7 @@ export function GitDeployPage() {
       </Card>
 
       {/* HUB DE REPOSITÓRIOS */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-sm">

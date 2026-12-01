@@ -304,7 +304,7 @@ export function BackupsPage() {
               </CardContent>
             </Card>
           ) : (
-            <div className="grid gap-3 md:grid-cols-2">
+            <div className="grid items-start gap-3 md:grid-cols-2">
               {(ov?.policies ?? []).map((p) => (
                 <Card key={p.id}>
                   <CardContent className="space-y-2.5 p-4">

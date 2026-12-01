@@ -199,7 +199,7 @@ export function DockerStacksPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.3fr)]">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.3fr)]">
         {/* Lista de Stacks */}
         <Card>
           <CardHeader className="pb-2">

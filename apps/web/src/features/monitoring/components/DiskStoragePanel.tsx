@@ -3,8 +3,10 @@ import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { formatBytes } from '@/core/utils/format';
 import { useDiskCleanupMutation, useDiskOverview } from '../hooks/use-monitoring';
 
@@ -12,6 +14,7 @@ export function DiskStoragePanel() {
   const confirm = useConfirm();
   const { data, isLoading, isError, error, refetch, isFetching } = useDiskOverview();
   const cleanup = useDiskCleanupMutation();
+  const imagesPagination = usePagination(data?.images ?? [], { defaultPageSize: 10 });
 
   if (isError) {
     return (
@@ -132,7 +135,7 @@ export function DiskStoragePanel() {
         </CardContent>
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid items-start gap-4 lg:grid-cols-2">
         {/* Partições e Diretórios */}
         <Card>
           <CardHeader>
@@ -227,31 +230,42 @@ export function DiskStoragePanel() {
                 Nenhuma imagem containerd listada neste ambiente.
               </p>
             ) : (
-              <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
-                {data.images.map((img) => {
-                  const shortRepo = img.repo.replace('docker.io/', '').replace('registry.gitlab.com/', '');
-                  return (
-                    <div
-                      key={`${img.id}-${img.repo}-${img.tag}`}
-                      className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-mono">
-                          <span className="truncate font-medium">{shortRepo}</span>
-                          <span className="text-muted-foreground">:{img.tag}</span>
-                          {img.dangling && <Badge variant="destructive">dangling</Badge>}
+              <>
+                <div className="space-y-2">
+                  {imagesPagination.pageItems.map((img) => {
+                    const shortRepo = img.repo.replace('docker.io/', '').replace('registry.gitlab.com/', '');
+                    return (
+                      <div
+                        key={`${img.id}-${img.repo}-${img.tag}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-mono">
+                            <span className="truncate font-medium">{shortRepo}</span>
+                            <span className="text-muted-foreground">:{img.tag}</span>
+                            {img.dangling && <Badge variant="destructive">dangling</Badge>}
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-foreground">
+                            ID: {img.id.slice(0, 14)}
+                          </div>
                         </div>
-                        <div className="font-mono text-[11px] text-muted-foreground">
-                          ID: {img.id.slice(0, 14)}
-                        </div>
+                        <span className="shrink-0 font-mono font-semibold tabular-nums">
+                          {formatBytes(img.sizeBytes)}
+                        </span>
                       </div>
-                      <span className="shrink-0 font-mono font-semibold tabular-nums">
-                        {formatBytes(img.sizeBytes)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+                <DataTablePagination
+                  page={imagesPagination.page}
+                  pageSize={imagesPagination.pageSize}
+                  total={imagesPagination.total}
+                  onPageChange={imagesPagination.setPage}
+                  onPageSizeChange={imagesPagination.setPageSize}
+                  pageSizeOptions={[10, 20, 50]}
+                  hideWhenSinglePage
+                />
+              </>
             )}
           </CardContent>
         </Card>

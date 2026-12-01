@@ -40,6 +40,7 @@ export function NetworkSecurityPage() {
 
   // Search & pagination states
   const [portSearch, setPortSearch] = useState('');
+  const [ifaceSearch, setIfaceSearch] = useState('');
   const [ufwSearch, setUfwSearch] = useState('');
   const [loginSearch, setLoginSearch] = useState('');
   const [intrusionSearch, setIntrusionSearch] = useState('');
@@ -192,7 +193,21 @@ export function NetworkSecurityPage() {
         p.protocol.toLowerCase().includes(q),
     );
   }, [data?.ports, portSearch]);
-  const portsPagination = usePagination(filteredPorts, { defaultPageSize: 25, resetKey: portSearch });
+  const portsPagination = usePagination(filteredPorts, { defaultPageSize: 15, resetKey: portSearch });
+
+  const filteredInterfaces = useMemo(() => {
+    const q = ifaceSearch.trim().toLowerCase();
+    return (data?.interfaces ?? []).filter(
+      (iface) =>
+        !q ||
+        iface.name.toLowerCase().includes(q) ||
+        iface.addresses.some((a) => (a.cidr ?? a.address).toLowerCase().includes(q)),
+    );
+  }, [data?.interfaces, ifaceSearch]);
+  const interfacesPagination = usePagination(filteredInterfaces, {
+    defaultPageSize: 8,
+    resetKey: ifaceSearch,
+  });
 
   const filteredUfwRules = useMemo(() => {
     const q = ufwSearch.trim().toLowerCase();
@@ -281,7 +296,7 @@ export function NetworkSecurityPage() {
           </TabsList>
 
           <TabsContent value="ports" className="space-y-4">
-            <div className="grid gap-4 lg:grid-cols-3">
+            <div className="grid items-start gap-4 lg:grid-cols-3">
               <Card className="lg:col-span-2">
                 <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
@@ -350,23 +365,59 @@ export function NetworkSecurityPage() {
               </Card>
 
               <Card>
-                <CardHeader>
-                  <CardTitle>Interfaces de Rede</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {data?.interfaces.map((iface) => (
-                    <div key={iface.name} className="rounded-lg border p-3 font-mono text-xs">
-                      <div className="flex items-center justify-between">
-                        <strong>{iface.name}</strong>
-                        {iface.internal && <Badge variant="secondary">loopback</Badge>}
-                      </div>
-                      <div className="mt-1 space-y-0.5 text-muted-foreground">
-                        {iface.addresses.map((a, idx) => (
-                          <div key={idx}>{a.cidr ?? a.address}</div>
-                        ))}
-                      </div>
+                <CardHeader className="space-y-2 pb-3">
+                  <CardTitle className="flex items-center justify-between text-base">
+                    <span>Interfaces de Rede</span>
+                    <Badge variant="outline" className="font-mono text-[11px]">
+                      {data?.interfaces.length ?? 0}
+                    </Badge>
+                  </CardTitle>
+                  {(data?.interfaces.length ?? 0) > 6 && (
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                      <Input
+                        value={ifaceSearch}
+                        onChange={(e) => setIfaceSearch(e.target.value)}
+                        placeholder="Filtrar interface ou IP..."
+                        aria-label="Filtrar interfaces de rede"
+                        className="h-7 pl-8 font-mono text-xs"
+                      />
                     </div>
-                  ))}
+                  )}
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {!filteredInterfaces.length ? (
+                    <p className="py-4 text-center text-xs text-muted-foreground">
+                      Nenhuma interface encontrada.
+                    </p>
+                  ) : (
+                    <>
+                      {interfacesPagination.pageItems.map((iface) => (
+                        <div key={iface.name} className="rounded-lg border p-3 font-mono text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <strong className="truncate">{iface.name}</strong>
+                            {iface.internal && <Badge variant="secondary">loopback</Badge>}
+                          </div>
+                          <div className="mt-1 space-y-0.5 text-muted-foreground">
+                            {iface.addresses.map((a, idx) => (
+                              <div key={idx} className="truncate">
+                                {a.cidr ?? a.address}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                      <DataTablePagination
+                        page={interfacesPagination.page}
+                        pageSize={interfacesPagination.pageSize}
+                        total={interfacesPagination.total}
+                        onPageChange={interfacesPagination.setPage}
+                        onPageSizeChange={interfacesPagination.setPageSize}
+                        pageSizeOptions={[8, 16, 32]}
+                        hideWhenSinglePage
+                      />
+                    </>
+                  )}
                 </CardContent>
               </Card>
             </div>
@@ -562,7 +613,7 @@ export function NetworkSecurityPage() {
             </Card>
           </TabsContent>
 
-          <TabsContent value="ssh" className="grid gap-4 lg:grid-cols-2">
+          <TabsContent value="ssh" className="grid items-start gap-4 lg:grid-cols-2">
             <Card>
               <CardHeader>
                 <CardTitle>Chaves Públicas SSH (~/.ssh/authorized_keys)</CardTitle>

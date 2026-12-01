@@ -558,7 +558,7 @@ export function ConfigsNetworkPage() {
             </Card>
           ) : (
             <>
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className="grid items-start gap-3 md:grid-cols-2">
                 {cmPagination.pageItems.map((cm) => {
                 const keys = Object.keys(cm.data);
                 return (
