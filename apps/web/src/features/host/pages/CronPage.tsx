@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTablePagination } from '@/components/ui/data-table-pagination';
+import { InfoTip } from '@/components/ui/info-tip';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -189,6 +190,7 @@ export function CronPage() {
             <span className="flex items-center gap-2">
               {editingJob ? <Pencil className="h-4 w-4 text-amber-500" /> : <Plus className="h-4 w-4" />}
               {editingJob ? `Editando Tarefa (linha #${editingJob.index + 1})` : 'Novo Agendamento (PIN)'}
+              <InfoTip text="Sintaxe cron tem 5 campos: minuto (0-59), hora (0-23), dia do mês (1-31), mês (1-12) e dia da semana (0-6, domingo=0). Ou use @reboot." />
             </span>
             {editingJob && (
               <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={resetForm}>

@@ -1022,7 +1022,7 @@ export function AppStoreDeployPage() {
                             <span>
                               A API Cloudflare ainda não está configurada. O Ingress K3s será criado, e você poderá publicar a rota depois.
                             </span>
-                            <Link to="/monitoring?tab=cloudflare" className="font-semibold underline">
+                            <Link to="/domains" className="font-semibold underline">
                               Configurar Cloudflare →
                             </Link>
                           </div>

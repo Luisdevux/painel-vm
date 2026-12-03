@@ -7,7 +7,6 @@ import {
   Cpu,
   Database,
   HardDrive,
-  HelpCircle,
   KeyRound,
   Layers,
   MemoryStick,
@@ -15,6 +14,7 @@ import {
   Package,
   Shield,
   ShieldCheck,
+  Store,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useSudo } from '@/app/providers/SudoProvider';
@@ -22,9 +22,9 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { InfoTip } from '@/components/ui/info-tip';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { formatBytes, formatBytesPerSec, formatUptime } from '@/core/utils/format';
@@ -49,23 +49,6 @@ function MeterBar({ percent, tone = 'default' }: { percent: number; tone?: 'defa
     <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
       <div className={cn('h-full rounded-full transition-all duration-500', color)} style={{ width: `${clamped}%` }} />
     </div>
-  );
-}
-
-function InfoTip({ text }: { text: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label="Mais informações"
-          className="inline-flex items-center text-muted-foreground/70 transition-colors hover:text-foreground cursor-help"
-        >
-          <HelpCircle className="h-3.5 w-3.5" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-xs text-xs leading-relaxed">{text}</TooltipContent>
-    </Tooltip>
   );
 }
 
@@ -128,8 +111,14 @@ export function OverviewPage() {
                 Configurar PIN de Segurança
               </Button>
             )}
+            <Button size="sm" variant={session && !session.pinConfigured ? 'outline' : 'default'} asChild>
+              <Link to="/deploy">
+                <Store className="h-3.5 w-3.5" />
+                Subir Aplicativo
+              </Link>
+            </Button>
             <Button size="sm" variant="outline" asChild>
-              <Link to="/monitoring">Gráficos & Saúde</Link>
+              <Link to="/monitoring">Gráficos &amp; Saúde</Link>
             </Button>
             <Button size="sm" variant="outline" asChild>
               <Link to="/settings">Configurações</Link>
@@ -239,7 +228,15 @@ export function OverviewPage() {
                   : 'secondary'
             }
           >
-            {lastBackupRun ? lastBackupRun.status : backupsQuery.data?.s3.configured ? 'Pronto' : 'Config'}
+            {lastBackupRun
+              ? lastBackupRun.status === 'success'
+                ? 'Sucesso'
+                : lastBackupRun.status === 'error'
+                  ? 'Erro'
+                  : 'Rodando'
+              : backupsQuery.data?.s3.configured
+                ? 'Pronto'
+                : 'Config'}
           </Badge>
         </Link>
       </div>

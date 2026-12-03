@@ -1,10 +1,10 @@
-import { Activity, Bell, Cloud, HardDrive } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { Activity, Bell, Globe, HardDrive, HeartPulse } from 'lucide-react';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AlertsPanel } from '../components/AlertsPanel';
-import { CloudflareTunnelPanel } from '../components/CloudflareTunnelPanel';
 import { DiskStoragePanel } from '../components/DiskStoragePanel';
 import { HealthChecksPanel } from '../components/HealthChecksPanel';
 import { MetricsChartsPanel } from '../components/MetricsChartsPanel';
@@ -17,7 +17,13 @@ export function MonitoringPage() {
   const { data: alerts } = useAlertsOverview();
   const firingCount = alerts?.activeFiringCount ?? 0;
   const rawTab = searchParams.get('tab') ?? 'metrics';
-  const activeTab = VALID_TABS.has(rawTab) ? rawTab : 'metrics';
+
+  if (rawTab === 'cloudflare') {
+    return <Navigate to="/domains" replace />;
+  }
+
+  const normalizedTab = rawTab === 'health' ? 'network' : rawTab;
+  const activeTab = VALID_TABS.has(normalizedTab) ? normalizedTab : 'metrics';
 
   const handleTabChange = (next: string) => {
     setSearchParams(next === 'metrics' ? {} : { tab: next }, { replace: true });
@@ -27,18 +33,26 @@ export function MonitoringPage() {
     <div>
       <PageHeader
         title="Monitoramento & Observabilidade"
-        description="Séries temporais, Disco I/O, CPU por núcleo, alertas proativos (Discord/Telegram/Webhook), Cloudflare Tunnel e SLA HTTP."
+        description="Séries temporais, Disco I/O, CPU por núcleo, alertas proativos (Discord/Telegram/Webhook) e SLA HTTP."
+        actions={
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/domains">
+              <Globe className="h-3.5 w-3.5" />
+              Domínios &amp; Cloudflare
+            </Link>
+          </Button>
+        }
       />
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
         <TabsList className="flex h-auto flex-wrap justify-start gap-1">
           <TabsTrigger value="metrics" className="gap-1.5">
             <Activity className="h-3.5 w-3.5" />
-            Séries Temporais & Live
+            Séries Temporais &amp; Live
           </TabsTrigger>
           <TabsTrigger value="alerts" className="gap-1.5">
             <Bell className="h-3.5 w-3.5" />
-            Alertas & Notificações
+            Alertas &amp; Notificações
             {firingCount > 0 && (
               <Badge variant="destructive" className="ml-1 h-4 px-1.5 font-mono text-[10px]">
                 {firingCount}
@@ -47,11 +61,11 @@ export function MonitoringPage() {
           </TabsTrigger>
           <TabsTrigger value="disk" className="gap-1.5">
             <HardDrive className="h-3.5 w-3.5" />
-            Disco & Imagens
+            Disco &amp; Limpeza
           </TabsTrigger>
           <TabsTrigger value="network" className="gap-1.5">
-            <Cloud className="h-3.5 w-3.5" />
-            Cloudflare & Health-Checks
+            <HeartPulse className="h-3.5 w-3.5" />
+            Health-Checks &amp; SLA
           </TabsTrigger>
         </TabsList>
 
@@ -68,7 +82,6 @@ export function MonitoringPage() {
         </TabsContent>
 
         <TabsContent value="network" className="space-y-4">
-          <CloudflareTunnelPanel />
           <HealthChecksPanel />
         </TabsContent>
       </Tabs>

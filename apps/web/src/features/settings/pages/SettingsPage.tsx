@@ -1045,7 +1045,7 @@ export function SettingsPage() {
                 </div>
 
                 <Link
-                  to="/monitoring?tab=cloudflare"
+                  to="/domains"
                   className="flex items-center justify-between rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent/50"
                 >
                   <div className="flex items-center gap-2">

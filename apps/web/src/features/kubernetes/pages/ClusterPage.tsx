@@ -24,6 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTablePagination } from '@/components/ui/data-table-pagination';
+import { InfoTip } from '@/components/ui/info-tip';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -206,15 +207,43 @@ export function ClusterPage() {
           {/* KPIs */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {[
-              { label: 'Pods', val: `${ov.summary.runningPods}/${ov.summary.totalPods}`, sub: `${ov.summary.failedPods} falhos` },
-              { label: 'Deployments', val: String(ov.summary.totalDeployments), sub: `${ov.summary.totalStatefulSets} STS · ${ov.summary.totalDaemonSets} DS` },
-              { label: 'Namespaces', val: String(ov.namespaces.length), sub: 'descobertos dinamicamente' },
-              { label: 'Services / Ingress', val: `${ov.summary.totalServices} / ${ov.summary.totalIngresses}`, sub: 'Traefik + ClusterIP' },
-              { label: 'Volumes (PVC)', val: String(ov.summary.totalPvcs), sub: 'persistentes' },
+              {
+                label: 'Pods',
+                tip: 'Unidade básica do Kubernetes que roda 1 ou mais containers de uma aplicação.',
+                val: `${ov.summary.runningPods}/${ov.summary.totalPods}`,
+                sub: `${ov.summary.failedPods} falhos`,
+              },
+              {
+                label: 'Deployments',
+                tip: 'Controla réplicas e atualizações sem downtime de apps stateless. StatefulSets (STS) guardam dados fixos e DaemonSets (DS) rodam 1 cópia por nó.',
+                val: String(ov.summary.totalDeployments),
+                sub: `${ov.summary.totalStatefulSets} STS · ${ov.summary.totalDaemonSets} DS`,
+              },
+              {
+                label: 'Namespaces',
+                tip: 'Pastas lógicas para isolar projetos e recursos diferentes dentro do mesmo cluster K3s.',
+                val: String(ov.namespaces.length),
+                sub: 'descobertos dinamicamente',
+              },
+              {
+                label: 'Services / Ingress',
+                tip: 'Service dá um endereço interno estável ao app; Ingress (Traefik) roteia domínios HTTP/HTTPS externos até o Service.',
+                val: `${ov.summary.totalServices} / ${ov.summary.totalIngresses}`,
+                sub: 'Traefik + ClusterIP',
+              },
+              {
+                label: 'Volumes (PVC)',
+                tip: 'PersistentVolumeClaim: disco persistente que mantém dados salvos mesmo quando um container é recriado.',
+                val: String(ov.summary.totalPvcs),
+                sub: 'persistentes',
+              },
             ].map((k) => (
               <Card key={k.label}>
                 <CardContent className="p-4">
-                  <div className="text-xs text-muted-foreground">{k.label}</div>
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    {k.label}
+                    <InfoTip text={k.tip} />
+                  </div>
                   <div className="mt-1 font-mono text-2xl font-bold tabular-nums">{k.val}</div>
                   <div className="mt-0.5 text-[11px] text-muted-foreground">{k.sub}</div>
                 </CardContent>
@@ -238,6 +267,7 @@ export function ClusterPage() {
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-sm">
                   <Cpu className="h-4 w-4 text-primary" /> Alocação de Recursos do Nó (Requests vs Limits vs Capacidade)
+                  <InfoTip text="Requests = mínimo garantido pelo Kubernetes; Limits = teto máximo que o container pode consumir antes de ser limitado ou reiniciado." />
                 </CardTitle>
                 <CardDescription className="text-xs">
                   Soma de requests e limits de todos os pods ativos para evitar overcommit excessivo na VM.

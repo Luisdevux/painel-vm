@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTablePagination } from '@/components/ui/data-table-pagination';
+import { InfoTip } from '@/components/ui/info-tip';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -151,7 +152,12 @@ export function AuditPage() {
                     <tr className="border-b text-xs uppercase tracking-wider text-muted-foreground">
                       <th className="py-2.5 pr-4">Data</th>
                       <th className="py-2.5 pr-4">Usuário</th>
-                      <th className="py-2.5 pr-4">Ação</th>
+                      <th className="py-2.5 pr-4">
+                        <span className="inline-flex items-center gap-1">
+                          Ação
+                          <InfoTip text="O ícone de escudo âmbar indica ações administrativas sensíveis que exigiram a confirmação do PIN pessoal." />
+                        </span>
+                      </th>
                       <th className="py-2.5 pr-4">Alvo</th>
                       <th className="py-2.5 pr-4">Status</th>
                       <th className="py-2.5 text-right">IP</th>
@@ -188,7 +194,11 @@ export function AuditPage() {
                                   : 'destructive'
                             }
                           >
-                            {entry.status}
+                            {entry.status === 'success'
+                              ? 'Sucesso'
+                              : entry.status === 'denied'
+                                ? 'Negado'
+                                : 'Erro'}
                           </Badge>
                         </td>
                         <td className="py-2.5 text-right text-muted-foreground">{entry.ip}</td>

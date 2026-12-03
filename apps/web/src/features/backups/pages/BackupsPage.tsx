@@ -34,6 +34,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { InfoTip } from '@/components/ui/info-tip';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -44,7 +45,26 @@ import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
+import { usePanelPreferences } from '@/features/overview/hooks/use-overview';
 import { backupsApi } from '../api/backups.api';
+
+function formatUtcHourInTimezone(hourUtc: number, timeZone: string): string {
+  const safeHour = Number.isFinite(hourUtc) ? Math.max(0, Math.min(23, Math.trunc(hourUtc))) : 0;
+  const utcLabel = `${String(safeHour).padStart(2, '0')}:00 UTC`;
+  try {
+    const sample = new Date(Date.UTC(2026, 0, 15, safeHour, 0, 0));
+    const local = new Intl.DateTimeFormat('pt-BR', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(sample);
+    if (timeZone === 'UTC' || timeZone === 'Etc/UTC') return utcLabel;
+    return `${utcLabel} ≈ ${local} (${timeZone})`;
+  } catch {
+    return utcLabel;
+  }
+}
 
 const SOURCE_LABELS: Record<BackupSourceType, string> = {
   'k3s-sqlite': 'K3s Datastore (SQLite)',
@@ -62,6 +82,8 @@ const SCHEDULE_LABELS: Record<BackupSchedule, string> = {
 export function BackupsPage() {
   const qc = useQueryClient();
   const { data: session } = useAuthSession();
+  const { data: prefs } = usePanelPreferences();
+  const displayTimezone = prefs?.displayTimezone || 'America/Sao_Paulo';
   const { requestSudo } = useSudo();
   const confirm = useConfirm();
   const [activeTab, setActiveTab] = useState('policies');
@@ -295,7 +317,14 @@ export function BackupsPage() {
             </Button>
           </div>
 
-          {overviewQuery.isLoading ? (
+          {overviewQuery.isError ? (
+            <QueryErrorCard
+              error={overviewQuery.error}
+              title="Erro ao carregar políticas de backup"
+              onRetry={() => void overviewQuery.refetch()}
+              isRetrying={overviewQuery.isFetching}
+            />
+          ) : overviewQuery.isLoading ? (
             <Skeleton className="h-44 w-full" />
           ) : !(ov?.policies ?? []).length ? (
             <Card>
@@ -324,6 +353,7 @@ export function BackupsPage() {
                         <p className="mt-1 font-mono text-[11px] text-muted-foreground">
                           {SOURCE_LABELS[p.sourceType]}
                           {p.sourcePath ? ` → /${p.sourcePath}` : ''} · Retenção: {p.retentionCount} cópias
+                          {p.schedule !== 'manual' && ` · ${formatUtcHourInTimezone(p.hourUtc, displayTimezone)}`}
                         </p>
                       </div>
                       <div className="flex items-center gap-1">
@@ -668,7 +698,10 @@ export function BackupsPage() {
               </div>
 
               <div className="flex items-center justify-between rounded-md border px-3 py-2">
-                <span>Usar Path-Style URL (recomendado para R2, B2 e MinIO)</span>
+                <span className="flex items-center gap-1.5">
+                  Usar Path-Style URL (recomendado para R2, B2 e MinIO)
+                  <InfoTip text="Coloca o nome do bucket no caminho da URL (endpoint/bucket) em vez de subdomínio (bucket.endpoint). Necessário na maioria dos buckets R2, B2 e MinIO." />
+                </span>
                 <Switch checked={forcePathStyle} onCheckedChange={setForcePathStyle} />
               </div>
 
@@ -772,6 +805,9 @@ export function BackupsPage() {
                   onChange={(e) => setPHourUtc(e.target.value)}
                   className="font-mono text-xs"
                 />
+                <p className="font-mono text-[10px] text-muted-foreground">
+                  {formatUtcHourInTimezone(Number(pHourUtc), displayTimezone)}
+                </p>
               </div>
               <div className="space-y-1">
                 <label className="font-medium text-muted-foreground">Retenção (cópias)</label>
@@ -786,7 +822,10 @@ export function BackupsPage() {
               </div>
             </div>
             <div className="flex items-center justify-between rounded-md border px-3 py-2">
-              <span>Criptografar artefato (AES-256-GCM) antes do upload</span>
+              <span className="flex items-center gap-1.5">
+                Criptografar artefato (AES-256-GCM) antes do upload
+                <InfoTip text="Criptografa o arquivo .tar.gz na própria VM usando a senha configurada no cofre S3 antes de enviá-lo para a nuvem." />
+              </span>
               <Switch checked={pEncrypt} onCheckedChange={setPEncrypt} />
             </div>
             <div className="flex items-center justify-between rounded-md border px-3 py-2">

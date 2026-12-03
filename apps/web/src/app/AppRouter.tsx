@@ -8,6 +8,11 @@ import { OverviewPage } from '@/features/overview/pages/OverviewPage';
 const MonitoringPage = lazy(() =>
   import('@/features/monitoring/pages/MonitoringPage').then((m) => ({ default: m.MonitoringPage })),
 );
+const DomainsCloudflarePage = lazy(() =>
+  import('@/features/monitoring/pages/DomainsCloudflarePage').then((m) => ({
+    default: m.DomainsCloudflarePage,
+  })),
+);
 const TerminalPage = lazy(() =>
   import('@/features/host/pages/TerminalPage').then((m) => ({ default: m.TerminalPage })),
 );
@@ -22,6 +27,11 @@ const CronPage = lazy(() =>
 );
 const PackagesPowerPage = lazy(() =>
   import('@/features/host/pages/PackagesPowerPage').then((m) => ({ default: m.PackagesPowerPage })),
+);
+const SystemMaintenancePage = lazy(() =>
+  import('@/features/host/pages/SystemMaintenancePage').then((m) => ({
+    default: m.SystemMaintenancePage,
+  })),
 );
 const NetworkSecurityPage = lazy(() =>
   import('@/features/host/pages/NetworkSecurityPage').then((m) => ({ default: m.NetworkSecurityPage })),
@@ -107,11 +117,13 @@ function RoutedContent() {
         <Routes>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/monitoring" element={<MonitoringPage />} />
+          <Route path="/domains" element={<DomainsCloudflarePage />} />
           <Route path="/host/terminal" element={<TerminalPage />} />
           <Route path="/host/processes" element={<ProcessesPage />} />
           <Route path="/host/services" element={<ServicesPage />} />
           <Route path="/host/cron" element={<CronPage />} />
           <Route path="/host/packages" element={<PackagesPowerPage />} />
+          <Route path="/host/system" element={<SystemMaintenancePage />} />
           <Route path="/host/network" element={<NetworkSecurityPage />} />
           <Route path="/host/git" element={<GitDeployPage />} />
           <Route path="/k8s/cluster" element={<ClusterPage />} />

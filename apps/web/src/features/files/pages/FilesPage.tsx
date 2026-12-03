@@ -58,6 +58,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { InfoTip } from '@/components/ui/info-tip';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -101,6 +102,40 @@ function getMediaPreviewKind(filePath: string | null): 'image' | 'pdf' | null {
 function joinClientPath(dir: string, name: string): string {
   const cleanDir = dir.endsWith('/') ? dir.slice(0, -1) : dir;
   return `${cleanDir}/${name}`.replace(/\/+/g, '/');
+}
+
+const CHMOD_ROLES = [
+  { label: 'Dono (Owner)', idx: 0 },
+  { label: 'Grupo (Group)', idx: 1 },
+  { label: 'Outros (Others)', idx: 2 },
+] as const;
+
+const CHMOD_BITS = [
+  { label: 'Ler (r)', mask: 4 },
+  { label: 'Escrever (w)', mask: 2 },
+  { label: 'Executar (x)', mask: 1 },
+] as const;
+
+const CHMOD_PRESETS = [
+  { mode: '0644', label: '0644 Arquivo' },
+  { mode: '0755', label: '0755 Pasta/Script' },
+  { mode: '0600', label: '0600 Privado (.env/chave)' },
+  { mode: '0640', label: '0640 Restrito ao grupo' },
+] as const;
+
+function parseChmodTriplet(raw: string): [number, number, number] {
+  const digits = raw.trim().replace(/^0+/, '') || '0';
+  const padded = digits.slice(-3).padStart(3, '0');
+  const parseDigit = (ch: string) => {
+    const n = Number.parseInt(ch, 8);
+    return Number.isNaN(n) ? 0 : Math.max(0, Math.min(7, n));
+  };
+  return [parseDigit(padded[0]!), parseDigit(padded[1]!), parseDigit(padded[2]!)];
+}
+
+function formatChmodSymbolic([u, g, o]: [number, number, number]): string {
+  const fmt = (n: number) => `${n & 4 ? 'r' : '-'}${n & 2 ? 'w' : '-'}${n & 1 ? 'x' : '-'}`;
+  return `${fmt(u)}${fmt(g)}${fmt(o)}`;
 }
 
 export function FilesPage() {
@@ -998,7 +1033,10 @@ export function FilesPage() {
                     variant="outline"
                     className="h-7 px-2 text-xs"
                     disabled={!isDirty}
-                    onClick={() => setShowDiffDialog(true)}
+                    onClick={() => {
+                      if (window.innerWidth < 640) setDiffMode('unified');
+                      setShowDiffDialog(true);
+                    }}
                   >
                     <GitCompareArrows className="h-3 w-3" /> Diff
                   </Button>
@@ -1298,17 +1336,89 @@ export function FilesPage() {
 
       {/* Dialog Chmod */}
       <Dialog open={Boolean(chmodTarget)} onOpenChange={(o) => !o && setChmodTarget(null)}>
-        <DialogContent>
+        <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Alterar Permissões (chmod — PIN)</DialogTitle>
-            <DialogDescription className="font-mono text-xs">{chmodTarget?.path}</DialogDescription>
+            <DialogTitle className="flex items-center gap-1.5">
+              Alterar Permissões (chmod — PIN)
+              <InfoTip text="Define quem pode ler (4), alterar (2) ou executar (1) o arquivo/pasta no Linux. Ex: 0644 permite leitura pública e escrita só para o dono; 0600 protege chaves e .env." />
+            </DialogTitle>
+            <DialogDescription className="break-all font-mono text-xs">{chmodTarget?.path}</DialogDescription>
           </DialogHeader>
-          <Input
-            value={chmodValue}
-            onChange={(e) => setChmodValue(e.target.value)}
-            placeholder="0644 ou 0755"
-            className="font-mono text-xs"
-          />
+          {(() => {
+            const triplet = parseChmodTriplet(chmodValue);
+            const toggleBit = (roleIdx: 0 | 1 | 2, mask: number) => {
+              const next: [number, number, number] = [...triplet];
+              next[roleIdx] = next[roleIdx] ^ mask;
+              setChmodValue(`0${next[0]}${next[1]}${next[2]}`);
+            };
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    value={chmodValue}
+                    onChange={(e) => setChmodValue(e.target.value)}
+                    placeholder="0644 ou 0755"
+                    aria-label="Modo octal chmod"
+                    className="w-28 font-mono text-xs"
+                  />
+                  <Badge variant="outline" className="font-mono text-xs">
+                    {formatChmodSymbolic(triplet)}
+                  </Badge>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {CHMOD_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.mode}
+                      type="button"
+                      size="sm"
+                      variant={chmodValue.trim() === preset.mode ? 'default' : 'outline'}
+                      className="h-6 px-2 font-mono text-[11px]"
+                      onClick={() => setChmodValue(preset.mode)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+
+                <div className="overflow-x-auto rounded-md border">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b bg-muted/40 text-[11px] text-muted-foreground">
+                        <th className="px-2.5 py-1.5">Escopo</th>
+                        {CHMOD_BITS.map((b) => (
+                          <th key={b.mask} className="px-2 py-1.5 text-center">
+                            {b.label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {CHMOD_ROLES.map((role) => (
+                        <tr key={role.idx}>
+                          <td className="px-2.5 py-2 font-medium">{role.label}</td>
+                          {CHMOD_BITS.map((bit) => {
+                            const checked = Boolean(triplet[role.idx] & bit.mask);
+                            return (
+                              <td key={bit.mask} className="px-2 py-2 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  aria-label={`${role.label} - ${bit.label}`}
+                                  onChange={() => toggleBit(role.idx, bit.mask)}
+                                  className="h-4 w-4 cursor-pointer accent-primary"
+                                />
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
           <DialogFooter>
             <Button variant="outline" onClick={() => setChmodTarget(null)}>
               Cancelar

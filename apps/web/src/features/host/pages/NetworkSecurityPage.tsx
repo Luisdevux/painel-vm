@@ -24,6 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTablePagination } from '@/components/ui/data-table-pagination';
+import { InfoTip } from '@/components/ui/info-tip';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -510,8 +511,9 @@ export function NetworkSecurityPage() {
                   className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-[110px_130px_100px_165px_1fr_auto]"
                 >
                   <div className="space-y-1">
-                    <label htmlFor="ufw-action" className="text-[11px] font-medium text-muted-foreground">
+                    <label htmlFor="ufw-action" className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                       Ação
+                      <InfoTip text="ALLOW libera a porta; DENY bloqueia conexões; LIMIT permite com proteção contra força bruta (ideal para SSH)." />
                     </label>
                     <select
                       id="ufw-action"
