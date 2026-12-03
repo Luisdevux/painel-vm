@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import type {
   AptPackage,
@@ -40,7 +41,28 @@ export class PackagesPowerService {
   async getAptStatus(): Promise<AptStatusResponse> {
     const checkedAt = new Date().toISOString();
     if (process.platform !== 'linux') {
-      return { upgradableCount: 0, securityCount: 0, packages: [], checkedAt };
+      return {
+        upgradableCount: 0,
+        securityCount: 0,
+        packages: [],
+        rebootRequired: false,
+        rebootRequiredPackages: [],
+        checkedAt,
+      };
+    }
+
+    const rebootRequired = fs.existsSync('/var/run/reboot-required');
+    let rebootRequiredPackages: string[] = [];
+    if (rebootRequired && fs.existsSync('/var/run/reboot-required.pkgs')) {
+      try {
+        rebootRequiredPackages = fs
+          .readFileSync('/var/run/reboot-required.pkgs', 'utf8')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+      } catch {
+        rebootRequiredPackages = [];
+      }
     }
 
     try {
@@ -50,14 +72,25 @@ export class PackagesPowerService {
         upgradableCount: packages.length,
         securityCount: packages.filter((p) => p.isSecurity).length,
         packages,
+        rebootRequired,
+        rebootRequiredPackages,
         checkedAt,
       };
     } catch {
-      return { upgradableCount: 0, securityCount: 0, packages: [], checkedAt };
+      return {
+        upgradableCount: 0,
+        securityCount: 0,
+        packages: [],
+        rebootRequired,
+        rebootRequiredPackages,
+        checkedAt,
+      };
     }
   }
 
-  async runAptAction(action: 'update' | 'upgrade' | 'autoremove' | 'clean'): Promise<CommandOutputResponse> {
+  async runAptAction(
+    action: 'update' | 'upgrade' | 'autoremove' | 'clean' | 'fix-broken',
+  ): Promise<CommandOutputResponse> {
     const started = performance.now();
     if (process.platform !== 'linux') {
       return {
@@ -79,6 +112,7 @@ export class PackagesPowerService {
       ],
       autoremove: ['-y', 'autoremove'],
       clean: ['clean'],
+      'fix-broken': ['-y', '-f', 'install'],
     };
 
     const { stdout, stderr } = await this.runner.run('apt-get', argsMap[action], {

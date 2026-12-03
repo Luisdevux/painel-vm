@@ -52,6 +52,8 @@ export const queryKeys = {
     packages: ['host', 'packages'] as const,
     network: ['host', 'network'] as const,
     intrusions: ['host', 'intrusions'] as const,
+    sshIdentity: ['host', 'ssh-identity'] as const,
+    securityPosture: ['host', 'security-posture'] as const,
     systemInfo: ['host', 'system-info'] as const,
     dmesg: (onlyErrors: boolean) => ['host', 'dmesg', onlyErrors] as const,
     gitRepos: ['host', 'git', 'repos'] as const,

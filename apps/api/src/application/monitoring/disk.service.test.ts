@@ -31,5 +31,7 @@ describe('DiskService parsers', () => {
     expect(parseHumanSizeToBytes('1.5GB')).toBeGreaterThan(1_500_000_000);
     expect(parseHumanSizeToBytes('512KiB')).toBe(512 * 1024);
     expect(parseHumanSizeToBytes('1TiB')).toBe(1024 ** 4);
+    expect(parseHumanSizeToBytes('480.5M')).toBe(Math.round(480.5 * 1024 ** 2));
+    expect(parseHumanSizeToBytes('1.5G')).toBe(Math.round(1.5 * 1024 ** 3));
   });
 });

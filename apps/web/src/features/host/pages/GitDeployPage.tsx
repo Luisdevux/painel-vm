@@ -2,14 +2,17 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownToLine,
+  Copy,
   Download,
   GitBranch,
   GitCommitHorizontal,
   History,
+  KeyRound,
   Plus,
   RefreshCw,
   Rocket,
   RotateCcw,
+  ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
@@ -33,7 +36,32 @@ export function GitDeployPage() {
   const [cloneUrl, setCloneUrl] = useState('');
   const [cloneFolder, setCloneFolder] = useState('');
   const [cloneBranch, setCloneBranch] = useState('');
+  const [knownHostInput, setKnownHostInput] = useState('');
   const [lastGitOutput, setLastGitOutput] = useState<string | null>(null);
+
+  const sshIdentityQuery = useQuery({
+    queryKey: queryKeys.host.sshIdentity,
+    queryFn: hostApi.getSshIdentity,
+  });
+
+  const genSshKeyMutation = useMutation({
+    mutationFn: hostApi.generateSshIdentity,
+    onSuccess: (updated) => {
+      qc.setQueryData(queryKeys.host.sshIdentity, updated);
+      toast.success('Chave SSH ED25519 da VM pronta para copiar!');
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao gerar chave SSH.'),
+  });
+
+  const addKnownHostMutation = useMutation({
+    mutationFn: (host: string) => hostApi.addKnownHost({ host }),
+    onSuccess: (updated, host) => {
+      qc.setQueryData(queryKeys.host.sshIdentity, updated);
+      setKnownHostInput('');
+      toast.success(`Host ${host} adicionado em ~/.ssh/known_hosts.`);
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao adicionar known_host.'),
+  });
 
   const selfUpdateQuery = useQuery({
     queryKey: queryKeys.host.selfUpdate,
@@ -302,6 +330,114 @@ export function GitDeployPage() {
               </div>
             </details>
           )}
+        </CardContent>
+      </Card>
+
+      {/* CHAVE SSH DE SAÍDA (DEPLOY KEY PARA GIT PRIVADO) */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <KeyRound className="h-4 w-4 text-primary" />
+              Chave SSH da VM (Deploy Key para Repositórios Privados)
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Copie a chave pública abaixo e adicione em GitHub/GitLab → Deploy Keys para clonar e atualizar repositórios privados sem SSH.
+            </CardDescription>
+          </div>
+          {!sshIdentityQuery.data?.exists && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={genSshKeyMutation.isPending}
+              onClick={() => genSshKeyMutation.mutate()}
+            >
+              <KeyRound className="h-3.5 w-3.5" /> Gerar Chave ED25519 (PIN)
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          {sshIdentityQuery.isLoading ? (
+            <Skeleton className="h-16 w-full" />
+          ) : sshIdentityQuery.data?.publicKey ? (
+            <div className="space-y-2">
+              <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <code className="min-w-0 break-all font-mono text-[11px] text-foreground">
+                  {sshIdentityQuery.data.publicKey}
+                </code>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 text-xs"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(sshIdentityQuery.data!.publicKey!);
+                      toast.success('Chave pública copiada!');
+                    } catch {
+                      toast.error('Falha ao copiar chave.');
+                    }
+                  }}
+                >
+                  <Copy className="h-3 w-3" /> Copiar
+                </Button>
+              </div>
+              {sshIdentityQuery.data.fingerprint && (
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  Fingerprint: {sshIdentityQuery.data.fingerprint}
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-muted-foreground">
+              Nenhuma chave SSH de saída (~/.ssh/id_ed25519) encontrada ainda nesta VM. Clique em "Gerar Chave ED25519 (PIN)" acima.
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            <span className="flex items-center gap-1 font-medium text-muted-foreground">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Hosts confiáveis (known_hosts):
+            </span>
+            {['github.com', 'gitlab.com', 'bitbucket.org'].map((host) => {
+              const present = sshIdentityQuery.data?.knownHosts.includes(host);
+              return (
+                <Button
+                  key={host}
+                  type="button"
+                  size="sm"
+                  variant={present ? 'secondary' : 'outline'}
+                  className="h-7 text-[11px] font-mono"
+                  disabled={addKnownHostMutation.isPending}
+                  onClick={() => addKnownHostMutation.mutate(host)}
+                >
+                  {present ? `✓ ${host}` : `+ ${host}`}
+                </Button>
+              );
+            })}
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (knownHostInput.trim()) addKnownHostMutation.mutate(knownHostInput.trim());
+              }}
+            >
+              <Input
+                value={knownHostInput}
+                onChange={(e) => setKnownHostInput(e.target.value)}
+                placeholder="git.empresa.com"
+                className="h-7 w-36 font-mono text-[11px]"
+              />
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-[11px]"
+                disabled={!knownHostInput.trim() || addKnownHostMutation.isPending}
+              >
+                + Host
+              </Button>
+            </form>
+          </div>
         </CardContent>
       </Card>
 

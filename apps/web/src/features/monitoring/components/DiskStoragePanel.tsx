@@ -1,12 +1,11 @@
-import { HardDrive, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Box, FileText, HardDrive, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { usePagination } from '@/core/hooks/use-pagination';
 import { formatBytes } from '@/core/utils/format';
 import { useDiskCleanupMutation, useDiskOverview } from '../hooks/use-monitoring';
 
@@ -14,7 +13,6 @@ export function DiskStoragePanel() {
   const confirm = useConfirm();
   const { data, isLoading, isError, error, refetch, isFetching } = useDiskOverview();
   const cleanup = useDiskCleanupMutation();
-  const imagesPagination = usePagination(data?.images ?? [], { defaultPageSize: 10 });
 
   if (isError) {
     return (
@@ -32,6 +30,8 @@ export function DiskStoragePanel() {
   }
 
   const maxDirBytes = data?.directories[0]?.bytes || 1;
+  const totalImagesBytes = (data?.images ?? []).reduce((sum, img) => sum + img.sizeBytes, 0);
+  const danglingImagesCount = (data?.images ?? []).filter((img) => img.dangling).length;
 
   return (
     <div className="space-y-4">
@@ -92,6 +92,25 @@ export function DiskStoragePanel() {
             </Button>
             <Button
               size="sm"
+              variant="outline"
+              disabled={cleanup.isPending}
+              onClick={async () => {
+                if (
+                  await confirm({
+                    title: 'Compactar logs antigos do systemd journald?',
+                    description: 'Executa journalctl --vacuum-size=200M --vacuum-time=14d mantendo os últimos 14 dias (até 200 MB).',
+                    confirmLabel: 'Compactar Journald (PIN)',
+                  })
+                ) {
+                  cleanup.mutate('journal');
+                }
+              }}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Limpar Journald
+            </Button>
+            <Button
+              size="sm"
               variant="destructive"
               disabled={cleanup.isPending}
               onClick={async () => {
@@ -112,7 +131,7 @@ export function DiskStoragePanel() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-lg border bg-muted/30 p-3">
               <div className="text-xs text-muted-foreground">Total Recuperável</div>
               <div className="mt-1 font-mono text-xl font-bold tabular-nums">
@@ -131,13 +150,19 @@ export function DiskStoragePanel() {
                 {formatBytes(data?.aptCacheBytes ?? 0)}
               </div>
             </div>
+            <div className="rounded-lg border bg-muted/30 p-3">
+              <div className="text-xs text-muted-foreground">Logs Systemd (journald)</div>
+              <div className="mt-1 font-mono text-xl font-bold tabular-nums">
+                {formatBytes(data?.journalUsageBytes ?? 0)}
+              </div>
+            </div>
           </div>
         </CardContent>
       </Card>
 
-      <div className="grid items-start gap-4 lg:grid-cols-2">
+      <div className="grid items-start gap-4 lg:grid-cols-3">
         {/* Partições e Diretórios */}
-        <Card>
+        <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle>Partições & Diretórios Principais</CardTitle>
             <CardDescription>Consumo real via df e du no host Ubuntu</CardDescription>
@@ -155,7 +180,7 @@ export function DiskStoragePanel() {
                 <div className="space-y-2.5">
                   {data.mounts.map((m) => (
                     <div key={m.mount} className="space-y-1">
-                      <div className="flex justify-between font-mono text-xs tabular-nums">
+                      <div className="flex flex-wrap justify-between gap-2 font-mono text-xs tabular-nums">
                         <span>
                           <strong>{m.mount}</strong>{' '}
                           <span className="text-muted-foreground">({m.filesystem})</span>
@@ -194,7 +219,7 @@ export function DiskStoragePanel() {
                     const pct = Math.min(100, (dir.bytes / maxDirBytes) * 100);
                     return (
                       <div key={dir.path} className="space-y-1">
-                        <div className="flex justify-between text-xs">
+                        <div className="flex flex-wrap justify-between gap-2 text-xs">
                           <span className="font-medium">
                             {dir.label}{' '}
                             <span className="font-mono text-muted-foreground">{dir.path}</span>
@@ -213,60 +238,39 @@ export function DiskStoragePanel() {
           </CardContent>
         </Card>
 
-        {/* Imagens containerd */}
+        {/* Resumo compacto de Imagens Containerd com link direto para a tela dedicada */}
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <div>
-              <CardTitle>Imagens Containerd (K3s)</CardTitle>
-              <CardDescription>Listadas diretamente via crictl</CardDescription>
-            </div>
-            <Badge variant="outline" className="font-mono">
-              {data?.images.length ?? 0} imagens
-            </Badge>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Box className="h-4 w-4 text-primary" />
+              Imagens K3s (Containerd)
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Resumo consolidado — a listagem completa e remoção individual ficam na tela dedicada do K3s.
+            </CardDescription>
           </CardHeader>
-          <CardContent>
-            {!data?.images.length ? (
-              <p className="py-8 text-center text-xs text-muted-foreground">
-                Nenhuma imagem containerd listada neste ambiente.
-              </p>
-            ) : (
-              <>
-                <div className="space-y-2">
-                  {imagesPagination.pageItems.map((img) => {
-                    const shortRepo = img.repo.replace('docker.io/', '').replace('registry.gitlab.com/', '');
-                    return (
-                      <div
-                        key={`${img.id}-${img.repo}-${img.tag}`}
-                        className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-mono">
-                            <span className="truncate font-medium">{shortRepo}</span>
-                            <span className="text-muted-foreground">:{img.tag}</span>
-                            {img.dangling && <Badge variant="destructive">dangling</Badge>}
-                          </div>
-                          <div className="font-mono text-[11px] text-muted-foreground">
-                            ID: {img.id.slice(0, 14)}
-                          </div>
-                        </div>
-                        <span className="shrink-0 font-mono font-semibold tabular-nums">
-                          {formatBytes(img.sizeBytes)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-                <DataTablePagination
-                  page={imagesPagination.page}
-                  pageSize={imagesPagination.pageSize}
-                  total={imagesPagination.total}
-                  onPageChange={imagesPagination.setPage}
-                  onPageSizeChange={imagesPagination.setPageSize}
-                  pageSizeOptions={[10, 20, 50]}
-                  hideWhenSinglePage
-                />
-              </>
-            )}
+          <CardContent className="space-y-4 text-xs">
+            <div className="space-y-2 rounded-lg border bg-muted/25 p-3 font-mono">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Total de imagens</span>
+                <Badge variant="outline">{data?.images.length ?? 0}</Badge>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Espaço ocupado</span>
+                <strong>{formatBytes(totalImagesBytes)}</strong>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Órfãs (dangling)</span>
+                <Badge variant={danglingImagesCount > 0 ? 'warning' : 'success'}>
+                  {danglingImagesCount} ({formatBytes(data?.danglingBytes ?? 0)})
+                </Badge>
+              </div>
+            </div>
+            <Button asChild size="sm" variant="outline" className="w-full">
+              <Link to="/k8s/storage">
+                Gerenciar PVCs e Imagens K3s <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </Button>
           </CardContent>
         </Card>
       </div>

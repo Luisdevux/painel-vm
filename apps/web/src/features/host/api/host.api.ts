@@ -1,4 +1,5 @@
 import type {
+  AddKnownHostBody,
   AddSshKeyBody,
   AddUfwRuleBody,
   AptActionBody,
@@ -12,6 +13,7 @@ import type {
   CronListResponse,
   CronRunResult,
   DmesgResponse,
+  Fail2BanBanBody,
   Fail2BanUnbanBody,
   GitRepoDetailsResponse,
   GitRepoSummary,
@@ -26,6 +28,7 @@ import type {
   ResizeSwapBody,
   SaveSystemdUnitBody,
   SecurityIntrusionsResponse,
+  SecurityPostureResponse,
   SelfUpdateRollbackBody,
   SelfUpdateStatusResponse,
   SelfUpdateTriggerResponse,
@@ -33,14 +36,17 @@ import type {
   SshAuthorizedKey,
   SystemdActionBody,
   SystemdUnit,
+  SystemdUnitDetails,
   SystemdUnitFileResponse,
   ToggleCronJobBody,
   UfwBanIpBody,
   UfwStatus,
   UfwToggleBody,
+  UpdateCronJobBody,
   UpdateHostnameBody,
   UpdateHostsFileBody,
   UpdateTimezoneBody,
+  VmSshIdentityResponse,
 } from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
 
@@ -50,6 +56,8 @@ export const hostApi = {
     apiClient.post<{ ok: boolean }>(`/api/host/processes/${pid}/signal`, body),
 
   getServices: () => apiClient.get<SystemdUnit[]>('/api/host/services'),
+  getUnitDetails: (unit: string) =>
+    apiClient.get<SystemdUnitDetails>(`/api/host/services/${encodeURIComponent(unit)}/details`),
   serviceAction: (unit: string, body: SystemdActionBody) =>
     apiClient.post<{ ok: boolean }>(`/api/host/services/${encodeURIComponent(unit)}/action`, body),
   getUnitFile: (unit: string) =>
@@ -69,6 +77,8 @@ export const hostApi = {
 
   getCron: () => apiClient.get<CronListResponse>('/api/host/cron'),
   createCron: (body: CreateCronJobBody) => apiClient.post<CronListResponse>('/api/host/cron', body),
+  updateCron: (index: number, body: UpdateCronJobBody) =>
+    apiClient.put<CronListResponse>(`/api/host/cron/${index}`, body),
   toggleCron: (index: number, body: ToggleCronJobBody) =>
     apiClient.patch<CronListResponse>(`/api/host/cron/${index}`, body),
   deleteCron: (index: number) => apiClient.delete<CronListResponse>(`/api/host/cron/${index}`),
@@ -93,8 +103,17 @@ export const hostApi = {
   toggleUfw: (body: UfwToggleBody) => apiClient.post<UfwStatus>('/api/host/network/ufw/toggle', body),
   banIpUfw: (body: UfwBanIpBody) => apiClient.post<UfwStatus>('/api/host/network/ufw/ban-ip', body),
   getIntrusions: () => apiClient.get<SecurityIntrusionsResponse>('/api/host/network/intrusions'),
+  banFail2ban: (body: Fail2BanBanBody) =>
+    apiClient.post<{ ok: boolean }>('/api/host/network/fail2ban/ban', body),
   unbanFail2ban: (body: Fail2BanUnbanBody) =>
     apiClient.post<{ ok: boolean }>('/api/host/network/fail2ban/unban', body),
+  getSshIdentity: () => apiClient.get<VmSshIdentityResponse>('/api/host/network/ssh-identity'),
+  generateSshIdentity: () =>
+    apiClient.post<VmSshIdentityResponse>('/api/host/network/ssh-identity/generate'),
+  addKnownHost: (body: AddKnownHostBody) =>
+    apiClient.post<VmSshIdentityResponse>('/api/host/network/known-hosts', body),
+  getSecurityPosture: () =>
+    apiClient.get<SecurityPostureResponse>('/api/host/network/security-posture'),
   addSshKey: (body: AddSshKeyBody) =>
     apiClient.post<SshAuthorizedKey[]>('/api/host/network/ssh-keys', body),
   removeSshKey: (index: number) =>

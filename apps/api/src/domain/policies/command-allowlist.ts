@@ -48,6 +48,8 @@ export const ALLOWED_BINARIES: Readonly<Record<string, AllowedBinaryRule>> = {
   unlink: { allowSudo: true },
   cat: { allowSudo: true },
   tail: { allowSudo: true },
+  'ssh-keygen': { allowSudo: false },
+  'ssh-keyscan': { allowSudo: false },
 };
 
 export function assertCommandAllowed(binary: string, args: readonly string[], useSudo: boolean): void {

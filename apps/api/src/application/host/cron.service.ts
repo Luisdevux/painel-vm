@@ -134,6 +134,36 @@ export class CronService {
     return this.list();
   }
 
+  async update(index: number, body: CreateCronJobBody): Promise<CronListResponse> {
+    const schedule = assertSafeCronSchedule(body.schedule);
+    const command = assertSafeCronCommand(body.command);
+    const raw = await this.readRawCrontab();
+    const lines = raw.split('\n');
+    const jobs = parseCrontabLines(raw);
+    const target = jobs.find((j) => j.index === index);
+    if (!target) throw new NotFoundError('Cron job não encontrado.');
+
+    const cleanComment = body.comment?.trim().replace(/[\r\n]/g, ' ') || null;
+    lines[index] = `${body.enabled ? '' : '# '}${schedule} ${command}`;
+
+    const prevLine = index > 0 ? (lines[index - 1]?.trim() ?? '') : '';
+    const hasPrevComment =
+      Boolean(target.comment) && index > 0 && prevLine.startsWith('#') && !CRON_LINE_RE.test(prevLine);
+
+    if (cleanComment) {
+      if (hasPrevComment) {
+        lines[index - 1] = `# ${cleanComment}`;
+      } else {
+        lines.splice(index, 0, `# ${cleanComment}`);
+      }
+    } else if (hasPrevComment) {
+      lines.splice(index - 1, 1);
+    }
+
+    await this.writeRawCrontab(lines.join('\n'));
+    return this.list();
+  }
+
   async remove(index: number): Promise<CronListResponse> {
     const raw = await this.readRawCrontab();
     const lines = raw.split('\n');
@@ -169,6 +199,20 @@ export class CronService {
       };
     }
 
+    // Extrai variáveis de ambiente declaradas no topo do crontab (ex: PATH, SHELL)
+    const cronEnv: Record<string, string> = {};
+    for (const rawLine of raw.split('\n')) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const envMatch = trimmed.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
+      if (envMatch) {
+        const val = envMatch[2]!.trim().replace(/^["']|["']$/g, '');
+        cronEnv[envMatch[1]!] = val;
+      }
+    }
+    const safeShell =
+      cronEnv.SHELL === '/bin/bash' || cronEnv.SHELL === '/usr/bin/bash' ? cronEnv.SHELL : '/bin/sh';
+
     const started = performance.now();
     return new Promise<CronRunResult>((resolve) => {
       let settled = false;
@@ -178,9 +222,10 @@ export class CronService {
         resolve(result);
       };
 
-      const child = spawn('/bin/sh', ['-c', target.command], {
+      const child = spawn(safeShell, ['-c', target.command], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 120_000,
+        env: { ...process.env, ...cronEnv },
       });
       let stdout = '';
       let stderr = '';

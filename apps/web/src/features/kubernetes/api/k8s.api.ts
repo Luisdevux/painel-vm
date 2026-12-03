@@ -34,6 +34,10 @@ function nsQuery(ns?: string) {
 export const k8sApi = {
   getOverview: () => apiClient.get<K8sClusterOverview>('/api/k8s/overview'),
   getInsights: () => apiClient.get<K8sClusterInsights>('/api/k8s/insights'),
+  cordonNode: (name: string, unschedulable: boolean) =>
+    apiClient.post<{ ok: boolean }>(`/api/k8s/nodes/${encodeURIComponent(name)}/cordon`, {
+      unschedulable,
+    }),
   sqliteBackupUrl: () => '/api/k8s/backup/sqlite',
   kubeconfigUrl: () => '/api/k8s/kubeconfig',
   getEvents: (ns?: string, limit = 120) => {

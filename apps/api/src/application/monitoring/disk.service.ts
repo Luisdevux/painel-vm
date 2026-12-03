@@ -44,16 +44,16 @@ export function parseDfOutput(stdout: string): DiskMount[] {
 
 export function parseHumanSizeToBytes(raw: string): number {
   const cleaned = raw.trim();
-  const match = cleaned.match(/^([\d.]+)\s*(B|kB|KB|KiB|MB|MiB|GB|GiB|TB|TiB)$/i);
+  const match = cleaned.match(/^([\d.]+)\s*(B|K|M|G|T|kB|KB|KiB|MB|MiB|GB|GiB|TB|TiB)$/i);
   if (!match) return 0;
   const num = Number.parseFloat(match[1]!);
   const unit = match[2]!.toLowerCase();
   if (!Number.isFinite(num)) return 0;
   if (unit === 'b') return Math.round(num);
-  if (unit === 'kb' || unit === 'kib') return Math.round(num * 1024);
-  if (unit === 'mb' || unit === 'mib') return Math.round(num * 1024 * 1024);
-  if (unit === 'gb' || unit === 'gib') return Math.round(num * 1024 * 1024 * 1024);
-  if (unit === 'tb' || unit === 'tib') return Math.round(num * 1024 * 1024 * 1024 * 1024);
+  if (unit === 'k' || unit === 'kb' || unit === 'kib') return Math.round(num * 1024);
+  if (unit === 'm' || unit === 'mb' || unit === 'mib') return Math.round(num * 1024 * 1024);
+  if (unit === 'g' || unit === 'gb' || unit === 'gib') return Math.round(num * 1024 * 1024 * 1024);
+  if (unit === 't' || unit === 'tb' || unit === 'tib') return Math.round(num * 1024 * 1024 * 1024 * 1024);
   return 0;
 }
 
@@ -97,19 +97,22 @@ export class DiskService {
         images: [],
         danglingBytes: 0,
         aptCacheBytes: 0,
+        journalUsageBytes: 0,
         reclaimableBytes: 0,
         collectedAt: new Date().toISOString(),
       };
     }
 
-    const [mounts, directories, images] = await Promise.all([
+    const [mounts, directories, images, journalUsageBytes] = await Promise.all([
       this.readMounts(),
       this.readKeyDirectories(),
       this.readContainerImages(),
+      this.readJournalDiskUsage(),
     ]);
 
     const danglingBytes = images.filter((i) => i.dangling).reduce((sum, i) => sum + i.sizeBytes, 0);
     const aptCacheBytes = directories.find((d) => d.path === '/var/cache/apt')?.bytes ?? 0;
+    const reclaimableJournal = Math.max(0, journalUsageBytes - 200 * 1024 * 1024);
 
     return {
       mounts,
@@ -117,7 +120,8 @@ export class DiskService {
       images,
       danglingBytes,
       aptCacheBytes,
-      reclaimableBytes: danglingBytes + aptCacheBytes,
+      journalUsageBytes,
+      reclaimableBytes: danglingBytes + aptCacheBytes + reclaimableJournal,
       collectedAt: new Date().toISOString(),
     };
   }
@@ -128,12 +132,14 @@ export class DiskService {
         ok: true,
         imagesRemoved: 0,
         aptCleaned: false,
+        journalCleaned: false,
         messages: ['Ambiente não-Linux: limpeza ignorada em modo desenvolvimento.'],
       };
     }
 
     let imagesRemoved = 0;
     let aptCleaned = false;
+    let journalCleaned = false;
     const messages: string[] = [];
     let ok = true;
 
@@ -165,7 +171,42 @@ export class DiskService {
       }
     }
 
-    return { ok, imagesRemoved, aptCleaned, messages };
+    if (target === 'journal' || target === 'all') {
+      try {
+        const { stdout, stderr } = await this.runner.run(
+          'journalctl',
+          ['--vacuum-size=200M', '--vacuum-time=14d'],
+          { useSudo: true, timeoutMs: 30_000 },
+        );
+        journalCleaned = true;
+        const summary = [stdout, stderr].filter(Boolean).join(' ').trim();
+        messages.push(
+          summary
+            ? `Journald vacuum: ${summary.slice(0, 180)}`
+            : 'Logs antigos do systemd journald compactados (máx. 200M / 14 dias).',
+        );
+      } catch (err) {
+        ok = false;
+        messages.push(
+          `journalctl vacuum falhou: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+        );
+      }
+    }
+
+    return { ok, imagesRemoved, aptCleaned, journalCleaned, messages };
+  }
+
+  private async readJournalDiskUsage(): Promise<number> {
+    try {
+      const { stdout } = await this.runner.run('journalctl', ['--disk-usage'], {
+        useSudo: true,
+        timeoutMs: 5000,
+      });
+      const match = stdout.match(/take up\s+([\d.]+\s*[A-Za-z]+)/i);
+      return match ? parseHumanSizeToBytes(match[1]!) : 0;
+    } catch {
+      return 0;
+    }
   }
 
   private async readMounts(): Promise<DiskMount[]> {

@@ -5,8 +5,11 @@ import {
   Cpu,
   Database,
   FileKey,
+  HardDrive,
   Layers,
   Package,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Server,
@@ -80,6 +83,20 @@ export function ClusterPage() {
       void qc.invalidateQueries({ queryKey: queryKeys.k8s.overview });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir namespace.'),
+  });
+
+  const cordonMutation = useMutation({
+    mutationFn: ({ name, unschedulable }: { name: string; unschedulable: boolean }) =>
+      k8sApi.cordonNode(name, unschedulable),
+    onSuccess: (_res, { name, unschedulable }) => {
+      toast.success(
+        unschedulable
+          ? `Nó "${name}" marcado como SchedulingDisabled (cordon).`
+          : `Nó "${name}" liberado para novos pods (uncordon).`,
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.k8s.overview });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao alterar nó.'),
   });
 
   const handleSudoDownload = async (url: string, label: string) => {
@@ -205,6 +222,16 @@ export function ClusterPage() {
             ))}
           </div>
 
+          {/* Erro em Insights */}
+          {insightsQuery.isError && (
+            <QueryErrorCard
+              error={insightsQuery.error}
+              title="Erro ao carregar insights do cluster (alocações, Helm, TLS, StorageClasses)"
+              onRetry={() => void insightsQuery.refetch()}
+              isRetrying={insightsQuery.isFetching}
+            />
+          )}
+
           {/* Alocação de Recursos por Nó */}
           {insights && insights.allocations.length > 0 && (
             <Card>
@@ -285,12 +312,45 @@ export function ClusterPage() {
               <CardContent className="space-y-3">
                 {ov.nodes.map((n) => (
                   <div key={n.name} className="rounded-lg border p-3.5 font-mono text-xs">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <strong className="text-sm">{n.name}</strong>
                         <Badge variant={n.status === 'Ready' ? 'success' : 'destructive'}>{n.status}</Badge>
+                        {n.unschedulable && <Badge variant="warning">Cordon (Manutenção)</Badge>}
                       </div>
-                      <span className="text-muted-foreground">{n.internalIp}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-muted-foreground">{n.internalIp}</span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-[11px]"
+                          disabled={cordonMutation.isPending}
+                          onClick={async () => {
+                            const next = !n.unschedulable;
+                            if (
+                              await confirm({
+                                title: next ? `Colocar nó "${n.name}" em manutenção (Cordon)?` : `Liberar nó "${n.name}" (Uncordon)?`,
+                                description: next
+                                  ? 'Novos pods não serão agendados neste nó até você executar Uncordon.'
+                                  : 'O nó voltará a aceitar o agendamento de novos pods normalmente.',
+                                confirmLabel: next ? 'Cordon (PIN)' : 'Uncordon (PIN)',
+                              })
+                            ) {
+                              cordonMutation.mutate({ name: n.name, unschedulable: next });
+                            }
+                          }}
+                        >
+                          {n.unschedulable ? (
+                            <>
+                              <Play className="h-3 w-3" /> Uncordon
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="h-3 w-3" /> Cordon
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </div>
                     <div className="mt-2 grid gap-1 text-muted-foreground sm:grid-cols-2">
                       <div>K8s: {n.version}</div>
@@ -300,6 +360,25 @@ export function ClusterPage() {
                     </div>
                   </div>
                 ))}
+                {insights?.storageClasses && insights.storageClasses.length > 0 && (
+                  <div className="space-y-1.5 border-t pt-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                      <HardDrive className="h-3.5 w-3.5" /> StorageClasses ({insights.storageClasses.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insights.storageClasses.map((sc) => (
+                        <div
+                          key={sc.name}
+                          className="flex items-center gap-1.5 rounded-md border bg-muted/25 px-2.5 py-1 font-mono text-[11px]"
+                        >
+                          <span className="font-semibold text-foreground">{sc.name}</span>
+                          {sc.isDefault && <Badge variant="success" className="h-4 px-1 text-[9px]">padrão</Badge>}
+                          <span className="text-muted-foreground">({sc.reclaimPolicy})</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
 

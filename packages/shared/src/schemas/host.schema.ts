@@ -27,11 +27,25 @@ export const SignalProcessBodySchema = z.object({
 // --- SYSTEMD & JOURNALCTL ---
 export const SystemdUnitSchema = z.object({
   name: z.string(),
+  unitType: z.enum(['service', 'timer']).default('service'),
   loadState: z.string(),
   activeState: z.string(),
   subState: z.string(),
   description: z.string(),
   enabledState: z.string().nullable(),
+});
+
+export const SystemdUnitDetailsSchema = z.object({
+  name: z.string(),
+  activeState: z.string(),
+  subState: z.string(),
+  mainPid: z.number().int().nullable(),
+  memoryCurrentBytes: z.number().nonnegative().nullable(),
+  cpuUsageNsec: z.number().nonnegative().nullable(),
+  activeEnterTimestamp: z.string().nullable(),
+  nextElapseTimestamp: z.string().nullable(),
+  lastTriggerTimestamp: z.string().nullable(),
+  fragmentPath: z.string().nullable(),
 });
 
 export const SystemdActionSchema = z.enum(['start', 'stop', 'restart', 'reload', 'enable', 'disable']);
@@ -97,6 +111,8 @@ export const CreateCronJobBodySchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+export const UpdateCronJobBodySchema = CreateCronJobBodySchema;
+
 export const ToggleCronJobBodySchema = z.object({
   enabled: z.boolean(),
 });
@@ -123,11 +139,13 @@ export const AptStatusResponseSchema = z.object({
   upgradableCount: z.number().int().nonnegative(),
   securityCount: z.number().int().nonnegative(),
   packages: z.array(AptPackageSchema),
+  rebootRequired: z.boolean().default(false),
+  rebootRequiredPackages: z.array(z.string()).default([]),
   checkedAt: z.string().datetime(),
 });
 
 export const AptActionBodySchema = z.object({
-  action: z.enum(['update', 'upgrade', 'autoremove', 'clean']),
+  action: z.enum(['update', 'upgrade', 'autoremove', 'clean', 'fix-broken']),
 });
 
 export const AptSearchItemSchema = z.object({
@@ -237,6 +255,45 @@ export const Fail2BanUnbanBodySchema = z.object({
   ip: z.string().trim().min(3).max(64),
 });
 
+export const Fail2BanBanBodySchema = Fail2BanUnbanBodySchema;
+
+export const VmSshIdentityResponseSchema = z.object({
+  exists: z.boolean(),
+  publicKey: z.string().nullable(),
+  fingerprint: z.string().nullable(),
+  keyType: z.string().nullable(),
+  knownHosts: z.array(z.string()),
+});
+
+export const AddKnownHostBodySchema = z.object({
+  host: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(2)
+    .max(180)
+    .regex(/^[a-z0-9](?:[a-z0-9.-]{0,178}[a-z0-9])$/, 'Hostname inválido (ex: github.com)'),
+});
+
+export const LinuxLoginUserSchema = z.object({
+  username: z.string(),
+  uid: z.number().int(),
+  home: z.string(),
+  shell: z.string(),
+  isSudo: z.boolean(),
+});
+
+export const SecurityPostureResponseSchema = z.object({
+  sshPort: z.string(),
+  permitRootLogin: z.string(),
+  passwordAuthentication: z.string(),
+  pubkeyAuthentication: z.string(),
+  ufwDefaultIncoming: z.string().nullable(),
+  ufwDefaultOutgoing: z.string().nullable(),
+  loginUsers: z.array(LinuxLoginUserSchema),
+  warnings: z.array(z.string()),
+});
+
 // --- SISTEMA, KERNEL (DMESG), SWAP, /ETC/HOSTS & ORACLE KEEP-ALIVE ---
 export const SwapDeviceSchema = z.object({
   name: z.string(),
@@ -342,8 +399,9 @@ export const NetworkOverviewResponseSchema = z.object({
 });
 
 export const NetworkDiagnosticBodySchema = z.object({
-  tool: z.enum(['ping', 'dig']),
+  tool: z.enum(['ping', 'dig', 'tcp', 'tls']),
   target: z.string().trim().min(1).max(253),
+  port: z.number().int().min(1).max(65535).optional(),
 });
 
 export type HostProcess = z.infer<typeof HostProcessSchema>;
@@ -395,3 +453,10 @@ export type UpdateTimezoneBody = z.infer<typeof UpdateTimezoneBodySchema>;
 export type UpdateHostsFileBody = z.infer<typeof UpdateHostsFileBodySchema>;
 export type ResizeSwapBody = z.infer<typeof ResizeSwapBodySchema>;
 export type KeepAliveActionBody = z.infer<typeof KeepAliveActionBodySchema>;
+export type SystemdUnitDetails = z.infer<typeof SystemdUnitDetailsSchema>;
+export type UpdateCronJobBody = z.infer<typeof UpdateCronJobBodySchema>;
+export type Fail2BanBanBody = z.infer<typeof Fail2BanBanBodySchema>;
+export type VmSshIdentityResponse = z.infer<typeof VmSshIdentityResponseSchema>;
+export type AddKnownHostBody = z.infer<typeof AddKnownHostBodySchema>;
+export type LinuxLoginUser = z.infer<typeof LinuxLoginUserSchema>;
+export type SecurityPostureResponse = z.infer<typeof SecurityPostureResponseSchema>;

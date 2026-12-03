@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { PatchStrategy, setHeaderOptions } from '@kubernetes/client-node';
 import type {
   K8sClusterInsights,
   K8sClusterOverview,
@@ -12,6 +13,7 @@ import type {
   K8sNamespaceSummary,
   K8sNodeAllocation,
   K8sNodeSummary,
+  K8sStorageClass,
   K8sTlsCertificate,
 } from '@vmcontrol/shared';
 import { NotFoundError } from '../../domain/errors/app-error.js';
@@ -137,6 +139,7 @@ export class K8sClusterService {
         return {
           name: n.metadata?.name ?? 'unknown',
           status,
+          unschedulable: Boolean(n.spec?.unschedulable),
           roles: roles.length > 0 ? roles : ['worker'],
           version: n.status?.nodeInfo?.kubeletVersion ?? 'unknown',
           osImage: n.status?.nodeInfo?.osImage ?? 'unknown',
@@ -259,6 +262,20 @@ export class K8sClusterService {
     }
   }
 
+  async cordonNode(nodeName: string, unschedulable: boolean): Promise<void> {
+    const valid = assertValidK8sName(nodeName, 'node');
+    const { core } = this.provider.requireClients();
+    const opts = setHeaderOptions('Content-Type', PatchStrategy.MergePatch);
+    try {
+      await core.patchNode(
+        { name: valid, body: { spec: { unschedulable } } },
+        opts,
+      );
+    } catch (err) {
+      throw normalizeK8sError(err, `Falha ao alterar agendamento do nó ${valid}`);
+    }
+  }
+
   async getClusterInsights(): Promise<K8sClusterInsights> {
     let k3sDbAvailable = false;
     let k3sDbSizeBytes = 0;
@@ -276,14 +293,15 @@ export class K8sClusterService {
         allocations: [],
         helmReleases: [],
         tlsCertificates: [],
+        storageClasses: [],
         k3sDbAvailable,
         k3sDbSizeBytes,
       };
     }
 
-    const { core } = this.provider.requireClients();
+    const { core, storage } = this.provider.requireClients();
     try {
-      const [nodesRes, podsRes, helmSecretsRes, tlsSecretsRes] = await Promise.all([
+      const [nodesRes, podsRes, helmSecretsRes, tlsSecretsRes, scRes] = await Promise.all([
         core.listNode(),
         core.listPodForAllNamespaces(),
         core
@@ -292,6 +310,7 @@ export class K8sClusterService {
         core
           .listSecretForAllNamespaces({ fieldSelector: 'type=kubernetes.io/tls' })
           .catch(() => ({ items: [] })),
+        storage.listStorageClass().catch(() => ({ items: [] })),
       ]);
 
       // 1. Alocação Requests / Limits por Nó
@@ -400,12 +419,27 @@ export class K8sClusterService {
         }
       }
 
+      const storageClasses: K8sStorageClass[] = (scRes.items ?? []).map((sc) => {
+        const annotations = sc.metadata?.annotations ?? {};
+        const isDefault =
+          annotations['storageclass.kubernetes.io/is-default-class'] === 'true' ||
+          annotations['storageclass.beta.kubernetes.io/is-default-class'] === 'true';
+        return {
+          name: sc.metadata?.name ?? 'unknown',
+          provisioner: sc.provisioner ?? 'unknown',
+          reclaimPolicy: sc.reclaimPolicy ?? 'Delete',
+          volumeBindingMode: sc.volumeBindingMode ?? 'Immediate',
+          isDefault,
+        };
+      });
+
       return {
         allocations: Array.from(allocMap.values()),
         helmReleases: Array.from(latestHelmMap.values()).sort(
           (a, b) => a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name),
         ),
         tlsCertificates: tlsCertificates.sort((a, b) => a.daysRemaining - b.daysRemaining),
+        storageClasses,
         k3sDbAvailable,
         k3sDbSizeBytes,
       };

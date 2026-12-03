@@ -29,11 +29,12 @@ export const DiskOverviewSchema = z.object({
   images: z.array(ContainerImageItemSchema),
   danglingBytes: z.number().nonnegative(),
   aptCacheBytes: z.number().nonnegative(),
+  journalUsageBytes: z.number().nonnegative().default(0),
   reclaimableBytes: z.number().nonnegative(),
   collectedAt: z.string().datetime(),
 });
 
-export const DiskCleanupTargetSchema = z.enum(['images', 'apt', 'all']);
+export const DiskCleanupTargetSchema = z.enum(['images', 'apt', 'journal', 'all']);
 
 export const DiskCleanupBodySchema = z.object({
   target: DiskCleanupTargetSchema,
@@ -43,6 +44,7 @@ export const DiskCleanupResultSchema = z.object({
   ok: z.boolean(),
   imagesRemoved: z.number().int().nonnegative(),
   aptCleaned: z.boolean(),
+  journalCleaned: z.boolean().default(false),
   messages: z.array(z.string()),
 });
 

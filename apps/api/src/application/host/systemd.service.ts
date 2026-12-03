@@ -9,6 +9,7 @@ import type {
   SaveSystemdUnitBody,
   SystemdAction,
   SystemdUnit,
+  SystemdUnitDetails,
   SystemdUnitFileResponse,
 } from '@vmcontrol/shared';
 import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
@@ -19,7 +20,7 @@ export function parseSystemctlUnits(stdout: string, unitFilesRaw = ''): SystemdU
   const enabledMap = new Map<string, string>();
   for (const line of unitFilesRaw.split('\n')) {
     const parts = line.trim().split(/\s+/);
-    if (parts.length >= 2 && parts[0]!.endsWith('.service')) {
+    if (parts.length >= 2 && (parts[0]!.endsWith('.service') || parts[0]!.endsWith('.timer'))) {
       enabledMap.set(parts[0]!, parts[1]!);
     }
   }
@@ -28,12 +29,13 @@ export function parseSystemctlUnits(stdout: string, unitFilesRaw = ''): SystemdU
   for (const rawLine of stdout.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = line.match(/^(\S+\.service)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$/);
+    const match = line.match(/^(\S+\.(?:service|timer))\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$/);
     if (!match) continue;
 
     const name = match[1]!;
     units.push({
       name,
+      unitType: name.endsWith('.timer') ? 'timer' : 'service',
       loadState: match[2]!,
       activeState: match[3]!,
       subState: match[4]!,
@@ -108,17 +110,79 @@ export class SystemdService {
     const [unitsRes, filesRes] = await Promise.all([
       this.runner.run(
         'systemctl',
-        ['list-units', '--type=service', '--all', '--no-pager', '--no-legend', '--plain'],
+        ['list-units', '--type=service,timer', '--all', '--no-pager', '--no-legend', '--plain'],
         { timeoutMs: 8000 },
       ),
       this.runner
-        .run('systemctl', ['list-unit-files', '--type=service', '--no-pager', '--no-legend'], {
-          timeoutMs: 8000,
-        })
+        .run(
+          'systemctl',
+          ['list-unit-files', '--type=service,timer', '--no-pager', '--no-legend'],
+          { timeoutMs: 8000 },
+        )
         .catch(() => ({ stdout: '', stderr: '' })),
     ]);
 
     return parseSystemctlUnits(unitsRes.stdout, filesRes.stdout);
+  }
+
+  async getUnitDetails(unit: string): Promise<SystemdUnitDetails> {
+    const safeUnit = assertSafeSystemdUnit(unit);
+    if (process.platform !== 'linux') {
+      return {
+        name: safeUnit,
+        activeState: 'active',
+        subState: 'running',
+        mainPid: 1234,
+        memoryCurrentBytes: 64 * 1024 * 1024,
+        cpuUsageNsec: null,
+        activeEnterTimestamp: new Date().toISOString(),
+        nextElapseTimestamp: null,
+        lastTriggerTimestamp: null,
+        fragmentPath: `/etc/systemd/system/${safeUnit}`,
+      };
+    }
+
+    const { stdout } = await this.runner.run(
+      'systemctl',
+      [
+        'show',
+        safeUnit,
+        '--no-pager',
+        '--property=ActiveState,SubState,MainPID,MemoryCurrent,CPUUsageNSec,ActiveEnterTimestamp,NextElapseUSecRealtime,LastTriggerUSec,FragmentPath',
+      ],
+      { timeoutMs: 6000 },
+    );
+
+    const props = new Map<string, string>();
+    for (const line of stdout.split('\n')) {
+      const eq = line.indexOf('=');
+      if (eq === -1) continue;
+      props.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+    }
+
+    const parseNum = (key: string): number | null => {
+      const raw = props.get(key);
+      if (!raw || raw === '[not set]' || raw === 'infinity') return null;
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 && n < Number.MAX_SAFE_INTEGER ? n : null;
+    };
+    const parseStr = (key: string): string | null => {
+      const raw = props.get(key)?.trim();
+      return raw && raw !== 'n/a' && raw !== '[not set]' ? raw : null;
+    };
+
+    return {
+      name: safeUnit,
+      activeState: props.get('ActiveState') || 'unknown',
+      subState: props.get('SubState') || 'unknown',
+      mainPid: parseNum('MainPID'),
+      memoryCurrentBytes: parseNum('MemoryCurrent'),
+      cpuUsageNsec: parseNum('CPUUsageNSec'),
+      activeEnterTimestamp: parseStr('ActiveEnterTimestamp'),
+      nextElapseTimestamp: parseStr('NextElapseUSecRealtime'),
+      lastTriggerTimestamp: parseStr('LastTriggerUSec'),
+      fragmentPath: parseStr('FragmentPath'),
+    };
   }
 
   async performAction(unit: string, action: SystemdAction): Promise<void> {

@@ -5,6 +5,7 @@ export const K8sWorkloadKindSchema = z.enum(['deployment', 'statefulset', 'daemo
 export const K8sNodeSummarySchema = z.object({
   name: z.string(),
   status: z.enum(['Ready', 'NotReady', 'Unknown']),
+  unschedulable: z.boolean().default(false),
   roles: z.array(z.string()),
   version: z.string(),
   osImage: z.string(),
@@ -315,10 +316,23 @@ export const K8sTlsCertificateSchema = z.object({
   expired: z.boolean(),
 });
 
+export const K8sStorageClassSchema = z.object({
+  name: z.string(),
+  provisioner: z.string(),
+  reclaimPolicy: z.string(),
+  volumeBindingMode: z.string(),
+  isDefault: z.boolean(),
+});
+
+export const CordonNodeBodySchema = z.object({
+  unschedulable: z.boolean(),
+});
+
 export const K8sClusterInsightsSchema = z.object({
   allocations: z.array(K8sNodeAllocationSchema),
   helmReleases: z.array(K8sHelmReleaseSchema),
   tlsCertificates: z.array(K8sTlsCertificateSchema),
+  storageClasses: z.array(K8sStorageClassSchema).default([]),
   k3sDbAvailable: z.boolean(),
   k3sDbSizeBytes: z.number().nonnegative(),
 });
@@ -384,3 +398,5 @@ export type K8sCreateKeyValueResourceBody = z.infer<typeof K8sCreateKeyValueReso
 export type K8sCreatePullSecretBody = z.infer<typeof K8sCreatePullSecretBodySchema>;
 export type K8sYamlDiffItem = z.infer<typeof K8sYamlDiffItemSchema>;
 export type K8sYamlDiffResponse = z.infer<typeof K8sYamlDiffResponseSchema>;
+export type K8sStorageClass = z.infer<typeof K8sStorageClassSchema>;
+export type CordonNodeBody = z.infer<typeof CordonNodeBodySchema>;

@@ -9,6 +9,7 @@ import {
   Log,
   Metrics,
   NetworkingV1Api,
+  StorageV1Api,
 } from '@kubernetes/client-node';
 import {
   AppError,
@@ -23,6 +24,7 @@ export interface K8sClients {
   apps: AppsV1Api;
   batch: BatchV1Api;
   networking: NetworkingV1Api;
+  storage: StorageV1Api;
   objects: KubernetesObjectApi;
   metrics: Metrics;
   exec: Exec;
@@ -55,6 +57,7 @@ export class K8sClientProvider {
         apps: kc.makeApiClient(AppsV1Api),
         batch: kc.makeApiClient(BatchV1Api),
         networking: kc.makeApiClient(NetworkingV1Api),
+        storage: kc.makeApiClient(StorageV1Api),
         objects: KubernetesObjectApi.makeApiClient(kc),
         metrics: new Metrics(kc),
         exec: new Exec(kc),

@@ -81,6 +81,12 @@ export async function registerHostPackagesWs(
         });
       } else if (action === 'clean') {
         steps.push({ label: 'apt-get clean', bin: 'sudo', args: ['-n', '--', 'apt-get', 'clean'] });
+      } else if (action === 'fix-broken') {
+        steps.push({
+          label: 'apt-get -y -f install',
+          bin: 'sudo',
+          args: ['-n', '--', 'apt-get', '-y', ...aptOpts, '-f', 'install'],
+        });
       } else if (action === 'install') {
         if (rawPackages.length === 0 || rawPackages.length > 10) {
           throw new Error('Informe entre 1 e 10 pacotes para instalar.');

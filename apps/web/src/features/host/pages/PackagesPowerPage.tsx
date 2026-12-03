@@ -117,7 +117,7 @@ export function PackagesPowerPage() {
   });
 
   const runAptStream = async (
-    action: 'update' | 'upgrade' | 'autoremove' | 'clean' | 'install' | 'remove' | 'install-docker',
+    action: 'update' | 'upgrade' | 'autoremove' | 'clean' | 'fix-broken' | 'install' | 'remove' | 'install-docker',
     packages?: string[],
   ) => {
     if (aptStreaming) return;
@@ -326,6 +326,15 @@ export function PackagesPowerPage() {
                   size="sm"
                   variant="outline"
                   disabled={aptStreaming}
+                  onClick={() => void runAptStream('fix-broken')}
+                  title="Executa apt-get -f install para reparar dependências quebradas"
+                >
+                  Corrigir (-f)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={aptStreaming}
                   onClick={async () => {
                     if (
                       await confirm({
@@ -344,6 +353,20 @@ export function PackagesPowerPage() {
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
+              {data?.rebootRequired && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+                  <div>
+                    <strong>Reinicialização recomendada (/var/run/reboot-required):</strong> atualizações de kernel ou bibliotecas críticas exigem reboot para entrar em vigor
+                    {data.rebootRequiredPackages.length > 0 && (
+                      <span className="ml-1 font-mono">
+                        ({data.rebootRequiredPackages.slice(0, 5).join(', ')}
+                        {data.rebootRequiredPackages.length > 5 ? '...' : ''})
+                      </span>
+                    )}.
+                  </div>
+                </div>
+              )}
+
               {isError ? (
                 <QueryErrorCard
                   error={error}

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
+  AddKnownHostBodySchema,
   AddSshKeyBodySchema,
   AddUfwRuleBodySchema,
   AptActionBodySchema,
@@ -13,6 +14,7 @@ import {
   CronListResponseSchema,
   CronRunResultSchema,
   DmesgResponseSchema,
+  Fail2BanBanBodySchema,
   Fail2BanUnbanBodySchema,
   HostSystemInfoResponseSchema,
   JournalQuerySchema,
@@ -26,18 +28,22 @@ import {
   ResizeSwapBodySchema,
   SaveSystemdUnitBodySchema,
   SecurityIntrusionsResponseSchema,
+  SecurityPostureResponseSchema,
   SignalProcessBodySchema,
   SshAuthorizedKeySchema,
   SystemdActionBodySchema,
+  SystemdUnitDetailsSchema,
   SystemdUnitFileResponseSchema,
   SystemdUnitSchema,
   ToggleCronJobBodySchema,
   UfwBanIpBodySchema,
   UfwStatusSchema,
   UfwToggleBodySchema,
+  UpdateCronJobBodySchema,
   UpdateHostnameBodySchema,
   UpdateHostsFileBodySchema,
   UpdateTimezoneBodySchema,
+  VmSshIdentityResponseSchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import type { CronService } from '../../application/host/cron.service.js';
@@ -142,6 +148,17 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
   );
 
   typed.get(
+    '/api/host/services/:unit/details',
+    {
+      schema: {
+        params: z.object({ unit: z.string().min(1).max(128) }),
+        response: { 200: SystemdUnitDetailsSchema },
+      },
+    },
+    async (request) => deps.systemd.getUnitDetails(request.params.unit),
+  );
+
+  typed.get(
     '/api/host/services/:unit/file',
     {
       preHandler: [requireSudoMiddleware],
@@ -229,6 +246,32 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
         metadata: { command: request.body.command },
       });
       return reply.status(201).send(updated);
+    },
+  );
+
+  typed.put(
+    '/api/host/cron/:index',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ index: z.coerce.number().int().nonnegative() }),
+        body: UpdateCronJobBodySchema,
+        response: { 200: CronListResponseSchema },
+      },
+    },
+    async (request) => {
+      const updated = await deps.cron.update(request.params.index, request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.cron.update',
+        resource: 'cron',
+        target: `line:${request.params.index}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { schedule: request.body.schedule, command: request.body.command },
+      });
+      return updated;
     },
   );
 
@@ -471,7 +514,68 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
         response: { 200: CommandOutputResponseSchema },
       },
     },
-    async (request) => deps.networkSecurity.runDiagnostic(request.body.tool, request.body.target),
+    async (request) =>
+      deps.networkSecurity.runDiagnostic(request.body.tool, request.body.target, request.body.port),
+  );
+
+  typed.get(
+    '/api/host/network/ssh-identity',
+    {
+      schema: { response: { 200: VmSshIdentityResponseSchema } },
+    },
+    async () => deps.networkSecurity.getSshIdentity(),
+  );
+
+  typed.post(
+    '/api/host/network/ssh-identity/generate',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { response: { 200: VmSshIdentityResponseSchema } },
+    },
+    async (request) => {
+      const identity = await deps.networkSecurity.generateSshIdentity();
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.ssh.identity.generate',
+        resource: 'ssh',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return identity;
+    },
+  );
+
+  typed.post(
+    '/api/host/network/known-hosts',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: AddKnownHostBodySchema,
+        response: { 200: VmSshIdentityResponseSchema },
+      },
+    },
+    async (request) => {
+      const identity = await deps.networkSecurity.addKnownHost(request.body.host);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.ssh.known_hosts.add',
+        resource: 'ssh',
+        target: request.body.host,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return identity;
+    },
+  );
+
+  typed.get(
+    '/api/host/network/security-posture',
+    {
+      schema: { response: { 200: SecurityPostureResponseSchema } },
+    },
+    async () => deps.networkSecurity.getSecurityPosture(),
   );
 
   // --- APT SEARCH / INSTALL / REMOVE ---
@@ -588,6 +692,27 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
       schema: { response: { 200: SecurityIntrusionsResponseSchema } },
     },
     async () => deps.networkSecurity.getSecurityIntrusions(),
+  );
+
+  typed.post(
+    '/api/host/network/fail2ban/ban',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { body: Fail2BanBanBodySchema },
+    },
+    async (request) => {
+      await deps.networkSecurity.banFail2banIp(request.body.jail, request.body.ip);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'host.fail2ban.ban',
+        resource: 'fail2ban',
+        target: `${request.body.jail}:${request.body.ip}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
   );
 
   typed.post(

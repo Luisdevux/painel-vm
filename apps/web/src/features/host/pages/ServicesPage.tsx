@@ -5,6 +5,7 @@ import CodeMirror from '@uiw/react-codemirror';
 import {
   FileCode2,
   FileText,
+  Info,
   Play,
   Plus,
   Power,
@@ -18,7 +19,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { JournalEntry, SystemdAction } from '@vmcontrol/shared';
+import type { JournalEntry, SystemdAction, SystemdUnitDetails } from '@vmcontrol/shared';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -42,7 +43,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
-import { formatDateTime } from '@/core/utils/format';
+import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { hostApi } from '../api/host.api';
 
 const NEW_UNIT_TEMPLATE = `[Unit]
@@ -68,6 +69,8 @@ export function ServicesPage() {
   const [activeTab, setActiveTab] = useState('services');
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState<'all' | 'active' | 'failed' | 'inactive'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'service' | 'timer'>('all');
+  const [detailsUnit, setDetailsUnit] = useState<SystemdUnitDetails | null>(null);
 
   const [journalUnit, setJournalUnit] = useState('');
   const [debouncedJournalUnit, setDebouncedJournalUnit] = useState('');
@@ -178,6 +181,13 @@ export function ServicesPage() {
     },
   });
 
+  const loadUnitDetailsMutation = useMutation({
+    mutationFn: (unit: string) => hostApi.getUnitDetails(unit),
+    onSuccess: (res) => setDetailsUnit(res),
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao inspecionar unit systemd.'),
+  });
+
   const loadUnitFileMutation = useMutation({
     mutationFn: (unit: string) => hostApi.getUnitFile(unit),
     onSuccess: (res) => {
@@ -222,15 +232,16 @@ export function ServicesPage() {
   const filteredUnits = useMemo(() => {
     const q = search.trim().toLowerCase();
     return units.filter((u) => {
+      if (typeFilter !== 'all' && u.unitType !== typeFilter) return false;
       if (stateFilter !== 'all' && u.activeState !== stateFilter) return false;
       if (q && !u.name.toLowerCase().includes(q) && !u.description.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [units, search, stateFilter]);
+  }, [units, search, stateFilter, typeFilter]);
 
   const unitsPagination = usePagination(filteredUnits, {
     defaultPageSize: 25,
-    resetKey: `${search}|${stateFilter}`,
+    resetKey: `${search}|${stateFilter}|${typeFilter}`,
   });
 
   const openLogsForUnit = (unitName: string) => {
@@ -298,6 +309,17 @@ export function ServicesPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {(['all', 'service', 'timer'] as const).map((t) => (
+                <Button
+                  key={t}
+                  size="sm"
+                  variant={typeFilter === t ? 'secondary' : 'outline'}
+                  className="h-8 text-xs"
+                  onClick={() => setTypeFilter(t)}
+                >
+                  {t === 'all' ? 'Todos tipos' : t === 'service' ? '.service' : '.timer'}
+                </Button>
+              ))}
               {(['all', 'active', 'failed', 'inactive'] as const).map((st) => (
                 <Button
                   key={st}
@@ -352,7 +374,16 @@ export function ServicesPage() {
                         const isEnabled = u.enabledState === 'enabled';
                         return (
                           <tr key={u.name} className="hover:bg-muted/30">
-                            <td className="px-4 py-2.5 font-mono font-semibold">{u.name}</td>
+                            <td className="px-4 py-2.5 font-mono font-semibold">
+                              <div className="flex items-center gap-1.5">
+                                <span>{u.name}</span>
+                                {u.unitType === 'timer' && (
+                                  <Badge variant="info" className="text-[10px]">
+                                    timer
+                                  </Badge>
+                                )}
+                              </div>
+                            </td>
                             <td className="px-4 py-2.5">
                               <Badge
                                 variant={
@@ -374,6 +405,17 @@ export function ServicesPage() {
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 text-right">
                               <div className="inline-flex gap-1">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2"
+                                  title="Detalhes (PID, RAM, próxima execução)"
+                                  aria-label={`Ver detalhes de ${u.name}`}
+                                  disabled={loadUnitDetailsMutation.isPending}
+                                  onClick={() => loadUnitDetailsMutation.mutate(u.name)}
+                                >
+                                  <Info className="h-3.5 w-3.5" />
+                                </Button>
                                 <Button
                                   size="sm"
                                   variant="ghost"
@@ -543,6 +585,16 @@ export function ServicesPage() {
           </div>
 
           <Card className="overflow-hidden">
+            {!liveJournal && journalQuery.isError ? (
+              <div className="p-4">
+                <QueryErrorCard
+                  error={journalQuery.error}
+                  title="Erro ao consultar journalctl"
+                  onRetry={() => void journalQuery.refetch()}
+                  isRetrying={journalQuery.isFetching}
+                />
+              </div>
+            ) : (
             <div className="max-h-[540px] overflow-auto bg-[#09090b] p-4 font-mono text-xs leading-relaxed">
               {!liveJournal && journalQuery.isLoading ? (
                 <p className="text-muted-foreground">Carregando logs...</p>
@@ -571,9 +623,52 @@ export function ServicesPage() {
               )}
               <div ref={journalEndRef} />
             </div>
+            )}
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* Dialog Detalhes da Unit (systemctl show) */}
+      <Dialog open={Boolean(detailsUnit)} onOpenChange={(o) => { if (!o) setDetailsUnit(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm">{detailsUnit?.name}</DialogTitle>
+            <DialogDescription className="text-xs">
+              Propriedades ao vivo via <code>systemctl show</code>.
+            </DialogDescription>
+          </DialogHeader>
+          {detailsUnit && (
+            <div className="space-y-2 font-mono text-xs">
+              {[
+                { label: 'Estado', val: `${detailsUnit.activeState} (${detailsUnit.subState})` },
+                { label: 'PID Principal', val: detailsUnit.mainPid ? String(detailsUnit.mainPid) : '—' },
+                {
+                  label: 'Memória Atual',
+                  val: detailsUnit.memoryCurrentBytes ? formatBytes(detailsUnit.memoryCurrentBytes) : '—',
+                },
+                { label: 'Ativo desde', val: detailsUnit.activeEnterTimestamp ?? '—' },
+                ...(detailsUnit.nextElapseTimestamp
+                  ? [{ label: 'Próxima execução (timer)', val: detailsUnit.nextElapseTimestamp }]
+                  : []),
+                ...(detailsUnit.lastTriggerTimestamp
+                  ? [{ label: 'Último disparo', val: detailsUnit.lastTriggerTimestamp }]
+                  : []),
+                { label: 'Arquivo da Unit', val: detailsUnit.fragmentPath ?? '—' },
+              ].map((item) => (
+                <div key={item.label} className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2">
+                  <span className="text-muted-foreground">{item.label}</span>
+                  <span className="break-all font-medium text-foreground">{item.val}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDetailsUnit(null)}>
+              Fechar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Dialog Editor de Unit File */}
       <Dialog open={unitDialogOpen} onOpenChange={setUnitDialogOpen}>

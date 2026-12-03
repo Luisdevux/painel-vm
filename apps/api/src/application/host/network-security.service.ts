@@ -1,19 +1,24 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import type {
   AddUfwRuleBody,
   CommandOutputResponse,
   Fail2BanJail,
+  LinuxLoginUser,
   ListeningPort,
   LoginHistoryEntry,
   NetworkInterfaceInfo,
   NetworkOverviewResponse,
   SecurityIntrusionsResponse,
+  SecurityPostureResponse,
   SshAuthorizedKey,
   SshIntrusionEntry,
   UfwRule,
   UfwStatus,
+  VmSshIdentityResponse,
 } from '@vmcontrol/shared';
 import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import {
@@ -367,6 +372,18 @@ export class NetworkSecurityService {
     return { sshFailedAttempts, fail2banInstalled, fail2banJails, checkedAt };
   }
 
+  async banFail2banIp(jail: string, ip: string): Promise<void> {
+    const safeIp = assertSafeIpOrCidr(ip);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(jail)) {
+      throw new ValidationError('Nome de jail Fail2Ban inválido.');
+    }
+    if (process.platform !== 'linux') return;
+    await this.runner.run('fail2ban-client', ['set', jail, 'banip', safeIp], {
+      useSudo: true,
+      timeoutMs: 8000,
+    });
+  }
+
   async unbanFail2banIp(jail: string, ip: string): Promise<void> {
     const safeIp = assertSafeIpOrCidr(ip);
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(jail)) {
@@ -486,9 +503,354 @@ export class NetworkSecurityService {
     }
   }
 
-  async runDiagnostic(tool: 'ping' | 'dig', target: string): Promise<CommandOutputResponse> {
+  private readKnownHostsList(): string[] {
+    const knownPath = path.join(os.homedir(), '.ssh', 'known_hosts');
+    try {
+      if (!fs.existsSync(knownPath)) return [];
+      const hosts = new Set<string>();
+      for (const rawLine of fs.readFileSync(knownPath, 'utf8').split('\n')) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const firstField = line.split(/\s+/)[0] ?? '';
+        if (!firstField || firstField.startsWith('|1|')) continue; // hashed host
+        for (const h of firstField.split(',')) {
+          const clean = h.replace(/^\[|\]:\d+$/g, '').trim();
+          if (clean) hosts.add(clean);
+        }
+      }
+      return Array.from(hosts).sort();
+    } catch {
+      return [];
+    }
+  }
+
+  async getSshIdentity(): Promise<VmSshIdentityResponse> {
+    const sshDir = path.join(os.homedir(), '.ssh');
+    const candidates = [
+      { pub: path.join(sshDir, 'id_ed25519.pub'), type: 'ed25519' },
+      { pub: path.join(sshDir, 'id_rsa.pub'), type: 'rsa' },
+    ];
+    const found = candidates.find((c) => fs.existsSync(c.pub));
+    const knownHosts = this.readKnownHostsList();
+    if (!found) {
+      return { exists: false, publicKey: null, fingerprint: null, keyType: null, knownHosts };
+    }
+    const publicKey = fs.readFileSync(found.pub, 'utf8').trim();
+    let fingerprint: string | null = null;
+    if (process.platform === 'linux') {
+      try {
+        const { stdout } = await this.runner.run('ssh-keygen', ['-lf', found.pub], {
+          timeoutMs: 4000,
+        });
+        fingerprint = stdout.trim() || null;
+      } catch {
+        fingerprint = null;
+      }
+    }
+    return {
+      exists: Boolean(publicKey),
+      publicKey: publicKey || null,
+      fingerprint,
+      keyType: found.type,
+      knownHosts,
+    };
+  }
+
+  async generateSshIdentity(): Promise<VmSshIdentityResponse> {
+    const sshDir = path.join(os.homedir(), '.ssh');
+    const privPath = path.join(sshDir, 'id_ed25519');
+    const pubPath = `${privPath}.pub`;
+    if (fs.existsSync(pubPath)) {
+      return this.getSshIdentity();
+    }
+    if (process.platform !== 'linux') {
+      return {
+        exists: true,
+        publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDevModeMockKeyOnly vmcontrol@dev',
+        fingerprint: '256 SHA256:dev-mock-fingerprint vmcontrol@dev (ED25519)',
+        keyType: 'ed25519',
+        knownHosts: this.readKnownHostsList(),
+      };
+    }
+    fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+    await this.runner.run(
+      'ssh-keygen',
+      ['-t', 'ed25519', '-N', '', '-C', `vmcontrol@${os.hostname()}`, '-f', privPath],
+      { timeoutMs: 10_000 },
+    );
+    return this.getSshIdentity();
+  }
+
+  async addKnownHost(rawHost: string): Promise<VmSshIdentityResponse> {
+    const host = rawHost.trim().toLowerCase();
+    if (!/^[a-z0-9](?:[a-z0-9.-]{0,178}[a-z0-9])$/.test(host) || host.includes('..')) {
+      throw new ValidationError(`Host SSH inválido: ${rawHost}`);
+    }
+    if (process.platform !== 'linux') {
+      return this.getSshIdentity();
+    }
+    const { stdout } = await this.runner.run('ssh-keyscan', ['-T', '5', host], {
+      timeoutMs: 10_000,
+    });
+    const newLines = stdout
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    if (newLines.length === 0) {
+      throw new ValidationError(`Não foi possível obter chaves SSH públicas de ${host}.`);
+    }
+    const sshDir = path.join(os.homedir(), '.ssh');
+    const knownPath = path.join(sshDir, 'known_hosts');
+    fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+    const existing = fs.existsSync(knownPath) ? fs.readFileSync(knownPath, 'utf8') : '';
+    const existingSet = new Set(existing.split('\n').map((l) => l.trim()).filter(Boolean));
+    const merged = [
+      ...existing.split('\n').filter((l) => l.trim().length > 0),
+      ...newLines.filter((l) => !existingSet.has(l)),
+    ];
+    fs.writeFileSync(knownPath, `${merged.join('\n')}\n`, { encoding: 'utf8', mode: 0o644 });
+    return this.getSshIdentity();
+  }
+
+  async getSecurityPosture(): Promise<SecurityPostureResponse> {
+    let sshPort = '22';
+    let permitRootLogin = 'prohibit-password (padrão)';
+    let passwordAuthentication = 'yes (padrão)';
+    let pubkeyAuthentication = 'yes (padrão)';
+    let ufwDefaultIncoming: string | null = null;
+    let ufwDefaultOutgoing: string | null = null;
+    const loginUsers: LinuxLoginUser[] = [];
+    const warnings: string[] = [];
+
+    if (process.platform === 'linux') {
+      // 1. Lê /etc/ssh/sshd_config e drop-ins em /etc/ssh/sshd_config.d/*.conf
+      const configFiles: string[] = [];
+      try {
+        const dropInDir = '/etc/ssh/sshd_config.d';
+        if (fs.existsSync(dropInDir)) {
+          const files = fs
+            .readdirSync(dropInDir)
+            .filter((f) => f.endsWith('.conf'))
+            .sort()
+            .map((f) => path.join(dropInDir, f));
+          configFiles.push(...files);
+        }
+      } catch {
+        // noop
+      }
+      if (fs.existsSync('/etc/ssh/sshd_config')) {
+        configFiles.push('/etc/ssh/sshd_config');
+      }
+
+      const foundDirectives = new Map<string, string>();
+      for (const file of configFiles) {
+        try {
+          const raw = fs.readFileSync(file, 'utf8');
+          for (const rawLine of raw.split('\n')) {
+            const line = rawLine.replace(/#.*$/, '').trim();
+            if (!line) continue;
+            const match = line.match(/^([A-Za-z]+)\s+(.+)$/);
+            if (!match) continue;
+            const key = match[1]!.toLowerCase();
+            // No OpenSSH, a primeira ocorrência da diretiva vence
+            if (!foundDirectives.has(key)) {
+              foundDirectives.set(key, match[2]!.trim());
+            }
+          }
+        } catch {
+          // arquivo protegido
+        }
+      }
+      if (foundDirectives.has('port')) sshPort = foundDirectives.get('port')!;
+      if (foundDirectives.has('permitrootlogin')) permitRootLogin = foundDirectives.get('permitrootlogin')!;
+      if (foundDirectives.has('passwordauthentication')) {
+        passwordAuthentication = foundDirectives.get('passwordauthentication')!;
+      }
+      if (foundDirectives.has('pubkeyauthentication')) {
+        pubkeyAuthentication = foundDirectives.get('pubkeyauthentication')!;
+      }
+
+      // 2. Política padrão do UFW via `ufw status verbose`
+      try {
+        const { stdout } = await this.runner.run('ufw', ['status', 'verbose'], {
+          useSudo: true,
+          timeoutMs: 5000,
+          allowNonZeroExit: true,
+        });
+        const defMatch = stdout.match(/Default:\s*(\w+)\s*\(incoming\),\s*(\w+)\s*\(outgoing\)/i);
+        if (defMatch) {
+          ufwDefaultIncoming = defMatch[1]!.toLowerCase();
+          ufwDefaultOutgoing = defMatch[2]!.toLowerCase();
+        }
+      } catch {
+        // noop
+      }
+
+      // 3. Usuários Linux com shell interativo e grupos privilegiados (/etc/passwd + /etc/group)
+      try {
+        const sudoUsers = new Set<string>(['root']);
+        if (fs.existsSync('/etc/group')) {
+          for (const line of fs.readFileSync('/etc/group', 'utf8').split('\n')) {
+            const [grp, , , members] = line.split(':');
+            if ((grp === 'sudo' || grp === 'admin' || grp === 'wheel') && members) {
+              for (const m of members.split(',')) {
+                if (m.trim()) sudoUsers.add(m.trim());
+              }
+            }
+          }
+        }
+        if (fs.existsSync('/etc/passwd')) {
+          for (const line of fs.readFileSync('/etc/passwd', 'utf8').split('\n')) {
+            const parts = line.split(':');
+            if (parts.length < 7) continue;
+            const username = parts[0]!;
+            const uid = Number.parseInt(parts[2]!, 10);
+            const home = parts[5]!;
+            const shell = parts[6]!.trim();
+            const nonInteractive =
+              shell.endsWith('/nologin') || shell.endsWith('/false') || shell.endsWith('/sync');
+            if (uid === 0 || (uid >= 1000 && uid < 65000 && !nonInteractive)) {
+              loginUsers.push({
+                username,
+                uid,
+                home,
+                shell,
+                isSudo: sudoUsers.has(username),
+              });
+            }
+          }
+        }
+      } catch {
+        // noop
+      }
+
+      if (passwordAuthentication.toLowerCase().startsWith('yes')) {
+        warnings.push(
+          'Autenticação SSH por senha parece habilitada — prefira exclusivamente chaves SSH (PasswordAuthentication no).',
+        );
+      }
+      if (permitRootLogin.toLowerCase() === 'yes') {
+        warnings.push('PermitRootLogin está definido como "yes" — recomenda-se "no" ou "prohibit-password".');
+      }
+      if (ufwDefaultIncoming === 'allow') {
+        warnings.push('Política padrão de entrada do UFW está como ALLOW — recomenda-se DENY.');
+      }
+    }
+
+    return {
+      sshPort,
+      permitRootLogin,
+      passwordAuthentication,
+      pubkeyAuthentication,
+      ufwDefaultIncoming,
+      ufwDefaultOutgoing,
+      loginUsers,
+      warnings,
+    };
+  }
+
+  async runDiagnostic(
+    tool: 'ping' | 'dig' | 'tcp' | 'tls',
+    target: string,
+    port?: number,
+  ): Promise<CommandOutputResponse> {
     const safeTarget = assertSafeNetworkTarget(target);
     const started = performance.now();
+
+    if (tool === 'tcp') {
+      const targetPort = port ?? 443;
+      return new Promise<CommandOutputResponse>((resolve) => {
+        const socket = net.createConnection({ host: safeTarget, port: targetPort, timeout: 5000 });
+        const finish = (ok: boolean, message: string) => {
+          socket.destroy();
+          resolve({
+            ok,
+            output: message,
+            durationMs: Math.round(performance.now() - started),
+          });
+        };
+        socket.once('connect', () => {
+          const elapsed = Math.round(performance.now() - started);
+          finish(
+            true,
+            `✅ Conexão TCP estabelecida com ${safeTarget}:${targetPort} em ${elapsed}ms\nEndereço remoto: ${socket.remoteAddress ?? safeTarget}:${socket.remotePort ?? targetPort}`,
+          );
+        });
+        socket.once('timeout', () => {
+          finish(false, `⏱️ Timeout (5000ms) tentando conectar via TCP em ${safeTarget}:${targetPort}`);
+        });
+        socket.once('error', (err) => {
+          finish(false, `❌ Falha TCP em ${safeTarget}:${targetPort}: ${err.message}`);
+        });
+      });
+    }
+
+    if (tool === 'tls') {
+      const targetPort = port ?? 443;
+      return new Promise<CommandOutputResponse>((resolve) => {
+        const socket = tls.connect(
+          {
+            host: safeTarget,
+            port: targetPort,
+            servername: net.isIP(safeTarget) ? undefined : safeTarget,
+            rejectUnauthorized: false,
+            timeout: 6000,
+          },
+          () => {
+            const cert = socket.getPeerCertificate();
+            const proto = socket.getProtocol() ?? 'desconhecido';
+            const authorized = socket.authorized;
+            const authErr = socket.authorizationError;
+            socket.end();
+
+            if (!cert || Object.keys(cert).length === 0) {
+              resolve({
+                ok: false,
+                output: `❌ Nenhum certificado TLS retornado por ${safeTarget}:${targetPort}.`,
+                durationMs: Math.round(performance.now() - started),
+              });
+              return;
+            }
+
+            const expiresMs = Date.parse(cert.valid_to);
+            const daysRemaining = Number.isFinite(expiresMs)
+              ? Math.floor((expiresMs - Date.now()) / (1000 * 60 * 60 * 24))
+              : null;
+
+            const lines = [
+              `Alvo: ${safeTarget}:${targetPort} (${proto})`,
+              `Validação Cadeia TLS: ${authorized ? '✅ Válido e confiável' : `⚠️ Não confiável (${String(authErr)})`}`,
+              `Subject (CN): ${cert.subject?.CN ?? JSON.stringify(cert.subject ?? {})}`,
+              `Emissor (Issuer): ${cert.issuer?.O ?? cert.issuer?.CN ?? JSON.stringify(cert.issuer ?? {})}`,
+              `SANs: ${cert.subjectaltname ?? '—'}`,
+              `Válido de: ${cert.valid_from ?? '—'}`,
+              `Expira em: ${cert.valid_to ?? '—'}${daysRemaining !== null ? ` (${daysRemaining} dias restantes)` : ''}`,
+            ];
+            resolve({
+              ok: authorized && (daysRemaining === null || daysRemaining >= 0),
+              output: lines.join('\n'),
+              durationMs: Math.round(performance.now() - started),
+            });
+          },
+        );
+        socket.once('timeout', () => {
+          socket.destroy();
+          resolve({
+            ok: false,
+            output: `⏱️ Timeout (6000ms) no handshake TLS com ${safeTarget}:${targetPort}.`,
+            durationMs: Math.round(performance.now() - started),
+          });
+        });
+        socket.once('error', (err) => {
+          socket.destroy();
+          resolve({
+            ok: false,
+            output: `❌ Erro TLS em ${safeTarget}:${targetPort}: ${err.message}`,
+            durationMs: Math.round(performance.now() - started),
+          });
+        });
+      });
+    }
 
     if (process.platform !== 'linux') {
       return {

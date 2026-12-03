@@ -819,4 +819,48 @@ describe('API Integration (Fase 1)', () => {
     expect(blockedLaunch.statusCode).toBe(403);
     expect(blockedLaunch.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
+
+  it('expõe operações Zero-SSH (postura, identidade SSH) e protege mutações com PIN', async () => {
+    const posture = await ctx.app.inject({ method: 'GET', url: '/api/host/network/security-posture' });
+    expect(posture.statusCode).toBe(200);
+    expect(posture.json()).toHaveProperty('sshPort');
+    expect(posture.json()).toHaveProperty('warnings');
+    expect(posture.json()).toHaveProperty('loginUsers');
+
+    const sshId = await ctx.app.inject({ method: 'GET', url: '/api/host/network/ssh-identity' });
+    expect(sshId.statusCode).toBe(200);
+    expect(sshId.json()).toHaveProperty('exists');
+    expect(sshId.json()).toHaveProperty('knownHosts');
+
+    const blockedCronEdit = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/host/cron/0',
+      payload: { schedule: '0 3 * * *', command: 'echo ok' },
+    });
+    expect(blockedCronEdit.statusCode).toBe(403);
+    expect(blockedCronEdit.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedBan = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/network/fail2ban/ban',
+      payload: { jail: 'sshd', ip: '192.0.2.10' },
+    });
+    expect(blockedBan.statusCode).toBe(403);
+    expect(blockedBan.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedGenKey = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/network/ssh-identity/generate',
+    });
+    expect(blockedGenKey.statusCode).toBe(403);
+    expect(blockedGenKey.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedCordon = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/k8s/nodes/oracle-arm/cordon',
+      payload: { unschedulable: true },
+    });
+    expect(blockedCordon.statusCode).toBe(403);
+    expect(blockedCordon.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });

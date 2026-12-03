@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   ApplyYamlBodySchema,
   ApplyYamlResultSchema,
+  CordonNodeBodySchema,
   CreateIngressBodySchema,
   CreateNamespaceBodySchema,
   CronJobSuspendBodySchema,
@@ -65,6 +66,30 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
     '/api/k8s/insights',
     { schema: { response: { 200: K8sClusterInsightsSchema } } },
     async () => deps.cluster.getClusterInsights(),
+  );
+
+  typed.post(
+    '/api/k8s/nodes/:name/cordon',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ name: z.string().min(1).max(128) }),
+        body: CordonNodeBodySchema,
+      },
+    },
+    async (request) => {
+      await deps.cluster.cordonNode(request.params.name, request.body.unschedulable);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: request.body.unschedulable ? 'k8s.node.cordon' : 'k8s.node.uncordon',
+        resource: 'node',
+        target: request.params.name,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
   );
 
   app.get(
