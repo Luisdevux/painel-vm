@@ -14,6 +14,7 @@ import type {
   DockerRegistryLoginBody,
   DockerVolume,
 } from '@vmcontrol/shared';
+import { AppError, CommandFailedError, ValidationError } from '../../domain/errors/app-error.js';
 import {
   assertNotSystemDockerNetwork,
   assertValidDockerId,
@@ -419,8 +420,14 @@ export class DockerService {
         body: createPayload,
         timeoutMs: 30_000,
       });
-    } catch {
-      // Faz pull da imagem e tenta criar novamente
+    } catch (err) {
+      // Apenas faz pull automático quando o erro for 404 (imagem ausente localmente)
+      const isImageMissing =
+        (err instanceof AppError && err.statusCode === 404) ||
+        (err instanceof Error && /no such image|404/i.test(err.message));
+      if (!isImageMissing) {
+        throw err;
+      }
       await this.pullImage(safeImage);
       created = await this.client.requestJson<{ Id: string }>({
         method: 'POST',
@@ -440,7 +447,7 @@ export class DockerService {
   async registryLogin(body: DockerRegistryLoginBody): Promise<{ ok: boolean; message: string }> {
     const server = body.server.trim();
     if (/[\r\n\0\s]/.test(server) || server.startsWith('-')) {
-      throw new Error('Endereço de registry inválido.');
+      throw new ValidationError('Endereço de registry inválido.');
     }
     // Autentica via Docker Engine API + persiste credencial via docker login --password-stdin
     await this.client.requestJson({
@@ -467,7 +474,7 @@ export class DockerService {
         child.stdin?.on('error', () => undefined);
         child.on('exit', (code) => {
           if (code === 0) resolve();
-          else reject(new Error(stderr.trim() || `docker login falhou (exit ${code})`));
+          else reject(new CommandFailedError(stderr.trim() || `docker login falhou (exit ${code})`));
         });
         child.stdin?.end(`${body.password}\n`);
       });

@@ -11,20 +11,64 @@ interface SudoContextValue {
 
 const SudoContext = createContext<SudoContextValue | null>(null);
 
+function onboardingStorageKey(email: string): string {
+  return `vmcontrol-pin-onboarding-dismissed:${email.toLowerCase()}`;
+}
+
 export function SudoProvider({ children }: { children: ReactNode }) {
   const { data: session } = useAuthSession();
   const { mutateAsync: lockSudoAsync } = useLockSudoMutation();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [isOnboardingMode, setIsOnboardingMode] = useState(false);
+  const onboardingCheckedForRef = useRef<string | null>(null);
   const resolversRef = useRef<Array<(unlocked: boolean) => void>>([]);
 
+  // Primeiro acesso: se o e-mail logado ainda não possui PIN pessoal configurado,
+  // abre o modal amigável de criação uma vez por aba/sessão
+  useEffect(() => {
+    if (!session?.authenticated || !session.email) return;
+    if (session.pinConfigured) {
+      setIsOnboardingMode(false);
+      return;
+    }
+    const emailKey = `${session.email.toLowerCase()}:${session.pinResetRequired ? 'reset' : 'new'}`;
+    if (onboardingCheckedForRef.current === emailKey) return;
+    onboardingCheckedForRef.current = emailKey;
+
+    try {
+      const dismissed = window.sessionStorage.getItem(onboardingStorageKey(session.email));
+      if (dismissed === '1' && !session.pinResetRequired) return;
+    } catch {
+      // sessionStorage indisponível
+    }
+    setIsOnboardingMode(true);
+    setDialogOpen(true);
+  }, [session?.authenticated, session?.email, session?.pinConfigured, session?.pinResetRequired]);
+
   const requestSudo = useCallback(() => {
+    setIsOnboardingMode(false);
     setDialogOpen(true);
     return new Promise<boolean>((resolve) => {
       resolversRef.current.push(resolve);
     });
   }, []);
 
+  const handleDismissOnboarding = useCallback(() => {
+    if (session?.email) {
+      try {
+        window.sessionStorage.setItem(onboardingStorageKey(session.email), '1');
+      } catch {
+        // noop
+      }
+    }
+    setIsOnboardingMode(false);
+    setDialogOpen(false);
+    const pending = resolversRef.current.splice(0);
+    pending.forEach((resolve) => resolve(false));
+  }, [session?.email]);
+
   const handleResolved = useCallback((unlocked: boolean) => {
+    setIsOnboardingMode(false);
     setDialogOpen(false);
     const pending = resolversRef.current.splice(0);
     pending.forEach((resolve) => resolve(unlocked));
@@ -50,6 +94,10 @@ export function SudoProvider({ children }: { children: ReactNode }) {
       <SudoPinDialog
         open={dialogOpen}
         pinConfigured={session?.pinConfigured}
+        userEmail={session?.email}
+        pinResetRequired={session?.pinResetRequired}
+        onboarding={isOnboardingMode}
+        onDismissOnboarding={handleDismissOnboarding}
         onResolved={handleResolved}
       />
     </SudoContext.Provider>

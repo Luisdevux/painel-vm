@@ -1,9 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { PanelPreferences } from '@vmcontrol/shared';
+
+export interface LocalUserPinEntry {
+  pinHash: string | null;
+  pinUpdatedAt: string | null;
+  pinVersion: number;
+  resetRequired: boolean;
+}
 
 export interface LocalSecurityData {
   pinHash: string | null;
   pinUpdatedAt: string | null;
+  userPins?: Record<string, LocalUserPinEntry>;
+  userPinsUpdatedAt?: string | null;
+  preferences?: Partial<PanelPreferences>;
+  preferencesUpdatedAt?: string | null;
   allowedEmails?: string[];
   allowedEmailsUpdatedAt?: string | null;
   encryptedVault?: Record<string, string>;
@@ -12,7 +24,8 @@ export interface LocalSecurityData {
 
 /**
  * Armazenamento local protegido (0600) usado como fallback caso o MongoDB Atlas
- * esteja temporariamente inacessível, garantindo que o PIN, allowlist e cofre criptografado continuem funcionais.
+ * esteja temporariamente inacessível, garantindo que PINs pessoais, allowlist,
+ * preferências e cofre criptografado continuem funcionais.
  */
 export class LocalSecurityStore {
   constructor(private readonly filePath: string) {}
@@ -20,14 +33,7 @@ export class LocalSecurityStore {
   read(): LocalSecurityData {
     try {
       if (!fs.existsSync(this.filePath)) {
-        return {
-          pinHash: null,
-          pinUpdatedAt: null,
-          allowedEmails: [],
-          allowedEmailsUpdatedAt: null,
-          encryptedVault: {},
-          encryptedVaultUpdatedAt: null,
-        };
+        return this.emptyData();
       }
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<LocalSecurityData>;
       const encryptedVault: Record<string, string> = {};
@@ -36,9 +42,29 @@ export class LocalSecurityStore {
           if (typeof v === 'string') encryptedVault[k] = v;
         }
       }
+      const userPins: Record<string, LocalUserPinEntry> = {};
+      if (raw.userPins && typeof raw.userPins === 'object') {
+        for (const [email, entry] of Object.entries(raw.userPins)) {
+          if (!entry || typeof entry !== 'object') continue;
+          const cleanEmail = email.trim().toLowerCase();
+          if (!cleanEmail) continue;
+          userPins[cleanEmail] = {
+            pinHash: typeof entry.pinHash === 'string' ? entry.pinHash : null,
+            pinUpdatedAt: typeof entry.pinUpdatedAt === 'string' ? entry.pinUpdatedAt : null,
+            pinVersion: typeof entry.pinVersion === 'number' && Number.isFinite(entry.pinVersion) ? entry.pinVersion : 0,
+            resetRequired: Boolean(entry.resetRequired),
+          };
+        }
+      }
       return {
         pinHash: typeof raw.pinHash === 'string' ? raw.pinHash : null,
         pinUpdatedAt: typeof raw.pinUpdatedAt === 'string' ? raw.pinUpdatedAt : null,
+        userPins,
+        userPinsUpdatedAt: typeof raw.userPinsUpdatedAt === 'string' ? raw.userPinsUpdatedAt : null,
+        preferences:
+          raw.preferences && typeof raw.preferences === 'object' ? raw.preferences : undefined,
+        preferencesUpdatedAt:
+          typeof raw.preferencesUpdatedAt === 'string' ? raw.preferencesUpdatedAt : null,
         allowedEmails: Array.isArray(raw.allowedEmails)
           ? raw.allowedEmails.filter((e): e is string => typeof e === 'string')
           : [],
@@ -49,36 +75,70 @@ export class LocalSecurityStore {
           typeof raw.encryptedVaultUpdatedAt === 'string' ? raw.encryptedVaultUpdatedAt : null,
       };
     } catch {
-      return {
-        pinHash: null,
-        pinUpdatedAt: null,
-        allowedEmails: [],
-        allowedEmailsUpdatedAt: null,
-        encryptedVault: {},
-        encryptedVaultUpdatedAt: null,
-      };
+      return this.emptyData();
     }
   }
 
-  write(data: LocalSecurityData): void {
+  private emptyData(): LocalSecurityData {
+    return {
+      pinHash: null,
+      pinUpdatedAt: null,
+      userPins: {},
+      userPinsUpdatedAt: null,
+      preferences: undefined,
+      preferencesUpdatedAt: null,
+      allowedEmails: [],
+      allowedEmailsUpdatedAt: null,
+      encryptedVault: {},
+      encryptedVaultUpdatedAt: null,
+    };
+  }
+
+  /**
+   * Atualiza apenas os campos fornecidos preservando atomicamente os demais domínios
+   * (PINs, allowlist, preferências e cofre AES-256-GCM).
+   */
+  patch(partial: Partial<LocalSecurityData>): void {
     const existing = this.read();
     const merged: LocalSecurityData = {
-      pinHash: data.pinHash,
-      pinUpdatedAt: data.pinUpdatedAt,
-      allowedEmails: data.allowedEmails ?? existing.allowedEmails ?? [],
+      pinHash: partial.pinHash !== undefined ? partial.pinHash : existing.pinHash,
+      pinUpdatedAt: partial.pinUpdatedAt !== undefined ? partial.pinUpdatedAt : existing.pinUpdatedAt,
+      userPins: partial.userPins !== undefined ? partial.userPins : (existing.userPins ?? {}),
+      userPinsUpdatedAt:
+        partial.userPinsUpdatedAt !== undefined
+          ? partial.userPinsUpdatedAt
+          : (existing.userPinsUpdatedAt ?? null),
+      preferences: partial.preferences !== undefined ? partial.preferences : existing.preferences,
+      preferencesUpdatedAt:
+        partial.preferencesUpdatedAt !== undefined
+          ? partial.preferencesUpdatedAt
+          : (existing.preferencesUpdatedAt ?? null),
+      allowedEmails:
+        partial.allowedEmails !== undefined ? partial.allowedEmails : (existing.allowedEmails ?? []),
       allowedEmailsUpdatedAt:
-        data.allowedEmailsUpdatedAt !== undefined
-          ? data.allowedEmailsUpdatedAt
+        partial.allowedEmailsUpdatedAt !== undefined
+          ? partial.allowedEmailsUpdatedAt
           : (existing.allowedEmailsUpdatedAt ?? null),
-      encryptedVault: data.encryptedVault ?? existing.encryptedVault ?? {},
+      encryptedVault:
+        partial.encryptedVault !== undefined
+          ? partial.encryptedVault
+          : (existing.encryptedVault ?? {}),
       encryptedVaultUpdatedAt:
-        data.encryptedVaultUpdatedAt !== undefined
-          ? data.encryptedVaultUpdatedAt
+        partial.encryptedVaultUpdatedAt !== undefined
+          ? partial.encryptedVaultUpdatedAt
           : (existing.encryptedVaultUpdatedAt ?? null),
     };
+    this.writeRaw(merged);
+  }
+
+  write(data: LocalSecurityData): void {
+    this.patch(data);
+  }
+
+  private writeRaw(merged: LocalSecurityData): void {
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmpPath = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
+    const tmpPath = `${this.filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const payload = JSON.stringify(merged, null, 2);
     try {
       fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });

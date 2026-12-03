@@ -78,9 +78,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path),
       ),
     );
-    if (activeSection && collapsedSections[activeSection.id]) {
-      setCollapsedSections((prev) => ({ ...prev, [activeSection.id]: false }));
-    }
+    if (!activeSection) return;
+    setCollapsedSections((prev) => {
+      if (!prev[activeSection.id]) return prev;
+      return { ...prev, [activeSection.id]: false };
+    });
   }, [location.pathname]);
 
   // Se o usuário ainda não personalizou o collapse do Docker e ele está indisponível, colapsa suavemente
@@ -149,7 +151,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
-      <div className="flex h-14 items-center gap-2.5 border-b px-4">
+      <div className="flex h-14 items-center gap-2.5 border-b px-4 pr-11 lg:pr-4">
         <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
           <Server className="h-4 w-4" />
         </div>
@@ -377,10 +379,22 @@ export function AppShell({ children }: { children: ReactNode }) {
                 size="sm"
                 variant="outline"
                 onClick={() => void requestSudo()}
-                className="h-8 gap-1.5 text-xs"
-                title="Desbloquear modo elevado via PIN"
+                className="relative h-8 gap-1.5 text-xs"
+                aria-label={
+                  session === undefined || session.pinConfigured
+                    ? 'Desbloquear modo elevado via PIN'
+                    : 'Configurar PIN pessoal'
+                }
+                title={
+                  session === undefined || session.pinConfigured
+                    ? 'Desbloquear modo elevado via PIN'
+                    : 'Você ainda não configurou seu PIN pessoal'
+                }
               >
                 <Shield className="h-3.5 w-3.5 text-muted-foreground" />
+                {session && !session.pinConfigured && (
+                  <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-500 sm:hidden" />
+                )}
                 <span className="hidden sm:inline">
                   {session === undefined || session.pinConfigured ? 'Modo Elevado' : 'Configurar PIN'}
                 </span>
@@ -393,18 +407,39 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
+        {/* Banner de Primeiro Acesso: PIN Pessoal ainda não configurado */}
+        {session && !session.pinConfigured && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300 lg:px-6">
+            <span className="flex items-center gap-2">
+              <Shield className="h-3.5 w-3.5 shrink-0" />
+              {session.pinResetRequired
+                ? 'Seu PIN foi resetado pelo administrador. Crie um novo PIN pessoal para usar ações administrativas.'
+                : 'Crie seu PIN pessoal (individual para o seu e-mail) para liberar ações administrativas.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void requestSudo()}
+              className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer"
+            >
+              Criar PIN agora
+            </button>
+          </div>
+        )}
+
         {/* Banner de Modo Elevado Ativo */}
         {isSudoActive && (
-          <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-600 dark:text-amber-300 lg:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-600 dark:text-amber-300 lg:px-6">
             <span className="flex items-center gap-2">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Modo elevado (PIN) ativo — ações críticas e privilegiadas liberadas por{' '}
-              <strong className="font-mono tabular-nums">{countdown}</strong>.
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Modo elevado (PIN) ativo — ações críticas e privilegiadas liberadas por{' '}
+                <strong className="font-mono tabular-nums">{countdown}</strong>.
+              </span>
             </span>
             <button
               type="button"
               onClick={() => void lockSudo()}
-              className="font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer"
+              className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer"
             >
               Bloquear agora
             </button>

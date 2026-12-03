@@ -51,8 +51,11 @@ describe('AllowedEmailsService', () => {
     await expect(svc.remove('admin2@example.com', 'admin2@example.com')).rejects.toThrow(ForbiddenError);
   });
 
-  it('previne auto-bloqueio ao ativar lista dinâmica sem e-mails no .env', async () => {
-    const svc = new AllowedEmailsService([], mongo, store);
+  it('previne auto-bloqueio ao ativar lista dinâmica sem e-mails no .env e identifica Owner corretamente', async () => {
+    const svc = new AllowedEmailsService([], mongo, store, 'admin@example.com');
+    expect(svc.isOwner('admin@example.com')).toBe(true);
+    expect(svc.isOwner('colega@example.com')).toBe(false);
+
     const updated = await svc.add('colega@example.com', 'admin@example.com');
     expect(updated.restrictionActive).toBe(true);
     expect(await svc.isEmailAllowed('admin@example.com')).toBe(true);

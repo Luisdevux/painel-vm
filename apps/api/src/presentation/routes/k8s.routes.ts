@@ -909,7 +909,7 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
     {
       preHandler: [requireSudoMiddleware],
       schema: {
-        body: z.object({ yaml: z.string().min(10).max(200_000) }),
+        body: z.object({ yaml: z.string().min(10).max(512 * 1024) }),
         response: { 200: K8sYamlDiffResponseSchema },
       },
     },

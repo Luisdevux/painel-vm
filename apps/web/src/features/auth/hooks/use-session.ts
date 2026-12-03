@@ -24,9 +24,17 @@ export function useSetupPinMutation() {
     mutationFn: authApi.setupPin,
     onSuccess: () => {
       qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
-        prev ? { ...prev, pinConfigured: true } : prev,
+        prev
+          ? {
+              ...prev,
+              pinConfigured: true,
+              pinResetRequired: false,
+              pinUpdatedAt: new Date().toISOString(),
+            }
+          : prev,
       );
       void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.allowedEmails });
     },
   });
 }
@@ -37,9 +45,17 @@ export function useChangePinMutation() {
     mutationFn: authApi.changePin,
     onSuccess: () => {
       qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
-        prev ? { ...prev, sudoActive: false, sudoExpiresAt: null } : prev,
+        prev
+          ? {
+              ...prev,
+              sudoActive: false,
+              sudoExpiresAt: null,
+              pinUpdatedAt: new Date().toISOString(),
+            }
+          : prev,
       );
       void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.allowedEmails });
     },
   });
 }

@@ -69,12 +69,7 @@ export class EncryptedSettingsService {
   }
 
   private persistLocal(updatedAtIso: string | null): void {
-    const current = this.localStore.read();
-    this.localStore.write({
-      pinHash: current.pinHash,
-      pinUpdatedAt: current.pinUpdatedAt,
-      allowedEmails: current.allowedEmails,
-      allowedEmailsUpdatedAt: current.allowedEmailsUpdatedAt,
+    this.localStore.patch({
       encryptedVault: { ...this.cache },
       encryptedVaultUpdatedAt: updatedAtIso,
     });

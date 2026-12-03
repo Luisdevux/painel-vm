@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const SnippetCategorySchema = z.enum(['host', 'rcon', 'k8s']);
+export const SnippetCategorySchema = z.enum(['host', 'rcon', 'k8s', 'docker']);
 
 export const CommandSnippetSchema = z.object({
   id: z.string(),
@@ -20,6 +20,9 @@ export const CreateSnippetBodySchema = z.object({
   requiresSudo: z.boolean().default(false),
 });
 
+export const UpdateSnippetBodySchema = CreateSnippetBodySchema;
+
 export type SnippetCategory = z.infer<typeof SnippetCategorySchema>;
 export type CommandSnippet = z.infer<typeof CommandSnippetSchema>;
 export type CreateSnippetBody = z.infer<typeof CreateSnippetBodySchema>;
+export type UpdateSnippetBody = z.infer<typeof UpdateSnippetBodySchema>;

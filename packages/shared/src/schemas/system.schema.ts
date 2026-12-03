@@ -32,6 +32,18 @@ export const SystemStatusSchema = z.object({
   }),
 });
 
+export const DefaultDeployRuntimeSchema = z.enum(['auto', 'k3s', 'docker']);
+
+export const PanelPreferencesSchema = z.object({
+  sudoTtlSeconds: z.number().int().min(300).max(3600).default(900),
+  metricsRetentionDays: z.number().int().min(7).max(90).default(30),
+  displayTimezone: z.string().trim().min(1).max(64).default('America/Sao_Paulo'),
+  defaultDeployRuntime: DefaultDeployRuntimeSchema.default('auto'),
+  showBeginnerTips: z.boolean().default(true),
+});
+
+export const UpdatePanelPreferencesBodySchema = PanelPreferencesSchema.partial();
+
 export const ErrorCodeSchema = z.enum([
   'VALIDATION_ERROR',
   'UNAUTHORIZED',
@@ -58,5 +70,8 @@ export const ErrorResponseSchema = z.object({
 
 export type MongoConnectionStatus = z.infer<typeof MongoConnectionStatusSchema>;
 export type SystemStatus = z.infer<typeof SystemStatusSchema>;
+export type DefaultDeployRuntime = z.infer<typeof DefaultDeployRuntimeSchema>;
+export type PanelPreferences = z.infer<typeof PanelPreferencesSchema>;
+export type UpdatePanelPreferencesBody = z.infer<typeof UpdatePanelPreferencesBodySchema>;
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;

@@ -38,6 +38,7 @@ import { CloudflareMonitorService } from './application/monitoring/cloudflare.se
 import { DiskService } from './application/monitoring/disk.service.js';
 import { HealthCheckService } from './application/monitoring/health-check.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
+import { PanelPreferencesService } from './application/system/panel-preferences.service.js';
 import { SystemStatusService } from './application/system/system-status.service.js';
 import type { AppEnv } from './config/env.js';
 import { ForbiddenError } from './domain/errors/app-error.js';
@@ -174,14 +175,23 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const localStore = new LocalSecurityStore(env.localSecurityStoreAbs);
   const cryptoVault = new CryptoVault(env.SUDO_COOKIE_SECRET);
   const encryptedSettings = new EncryptedSettingsService(cryptoVault, mongo, localStore);
-  const allowedEmailsService = new AllowedEmailsService(env.allowedEmails, mongo, localStore);
+  const panelPreferences = new PanelPreferencesService(env.SUDO_TTL_SECONDS, mongo, localStore);
+  const allowedEmailsService = new AllowedEmailsService(
+    env.allowedEmails,
+    mongo,
+    localStore,
+    env.NODE_ENV !== 'production' && env.DEV_AUTH_BYPASS ? env.DEV_USER_EMAIL : undefined,
+  );
   const cfJwt = new CloudflareJwtService({
     teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
     audience: env.CF_ACCESS_AUD,
     allowedEmails: env.allowedEmails,
     isEmailAllowed: (email) => allowedEmailsService.isEmailAllowed(email),
   });
-  const sudoPin = new SudoPinService(env.SUDO_COOKIE_SECRET, env.SUDO_TTL_SECONDS, mongo, localStore);
+  const sudoPin = new SudoPinService(env.SUDO_COOKIE_SECRET, env.SUDO_TTL_SECONDS, mongo, localStore, {
+    isOwner: (email) => allowedEmailsService.isOwner(email),
+    getTtlSeconds: () => panelPreferences.getCached().sudoTtlSeconds,
+  });
   const audit = new AuditService(mongo);
   const systemStatus = new SystemStatusService(env, mongo);
   const metricsCollector = new MetricsCollector(
@@ -245,7 +255,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
 
   // Rotas autenticadas da API
   const originGuard = createOriginGuard(env);
-  const authenticate = createAuthMiddleware(env, cfJwt, sudoPin);
+  const authenticate = createAuthMiddleware(env, cfJwt, sudoPin, allowedEmailsService);
 
   await app.register(async (protectedApp) => {
     protectedApp.addHook('onRequest', originGuard);
@@ -257,7 +267,11 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       allowedEmails: allowedEmailsService,
       audit,
     });
-    await registerSystemRoutes(protectedApp, systemStatus);
+    await registerSystemRoutes(protectedApp, {
+      systemStatus,
+      preferences: panelPreferences,
+      audit,
+    });
     await registerMetricsRoutes(protectedApp, {
       collector: metricsCollector,
       processes: processService,

@@ -36,7 +36,11 @@ describe('Frontend Core Components & Formatters', () => {
       authenticated: true,
       email: 'admin@example.com',
       authMode: 'cloudflare' as const,
+      isOwner: true,
       pinConfigured: true,
+      pinResetRequired: false,
+      pinUpdatedAt: null,
+      sudoTtlSeconds: 900,
     };
     expect(isSudoValid(undefined)).toBe(false);
     expect(isSudoValid({ ...base, sudoActive: false, sudoExpiresAt: null })).toBe(false);

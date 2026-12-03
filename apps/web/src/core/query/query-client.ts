@@ -17,6 +17,7 @@ export const queryKeys = {
   },
   system: {
     status: ['system', 'status'] as const,
+    preferences: ['system', 'preferences'] as const,
   },
   metrics: {
     latest: ['metrics', 'latest'] as const,

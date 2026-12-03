@@ -3,6 +3,7 @@ import type {
   AllowedEmailsResponse,
   AuthSession,
   ChangePinBody,
+  ResetUserPinResponse,
   SetupPinBody,
   SudoStatus,
   UnlockSudoBody,
@@ -22,5 +23,9 @@ export const authApi = {
   removeAllowedEmail: (email: string) =>
     apiClient.delete<AllowedEmailsResponse>(
       `/api/auth/allowed-emails/${encodeURIComponent(email)}`,
+    ),
+  resetUserPin: (email: string) =>
+    apiClient.post<ResetUserPinResponse>(
+      `/api/auth/allowed-emails/${encodeURIComponent(email)}/reset-pin`,
     ),
 };

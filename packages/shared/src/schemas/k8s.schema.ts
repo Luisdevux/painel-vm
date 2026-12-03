@@ -268,7 +268,7 @@ export const K8sYamlQuerySchema = z.object({
 export const K8sJobSchema = z.object({
   namespace: z.string(),
   name: z.string(),
-  status: z.enum(['Active', 'Succeeded', 'Failed']),
+  status: z.enum(['Active', 'Pending', 'Succeeded', 'Failed']),
   completions: z.number().int().nullable(),
   succeeded: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),

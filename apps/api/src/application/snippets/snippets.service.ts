@@ -1,4 +1,4 @@
-import type { CommandSnippet, CreateSnippetBody } from '@vmcontrol/shared';
+import type { CommandSnippet, CreateSnippetBody, UpdateSnippetBody } from '@vmcontrol/shared';
 import { DbUnavailableError, NotFoundError } from '../../domain/errors/app-error.js';
 import { CommandSnippetModel } from '../../infrastructure/database/models/command-snippet.model.js';
 import type { MongoManager } from '../../infrastructure/database/mongo.js';
@@ -41,6 +41,37 @@ export class SnippetsService {
       description: created.description,
       requiresSudo: created.requiresSudo,
       createdAt: created.createdAt.toISOString(),
+    };
+  }
+
+  async update(id: string, body: UpdateSnippetBody): Promise<CommandSnippet> {
+    if (!this.mongo.isConnected()) {
+      throw new DbUnavailableError('MongoDB Atlas desconectado — não foi possível atualizar o snippet.');
+    }
+    const updated = await CommandSnippetModel.findByIdAndUpdate(
+      id,
+      {
+        $set: {
+          name: body.name,
+          category: body.category,
+          command: body.command,
+          description: body.description ?? '',
+          requiresSudo: body.requiresSudo,
+        },
+      },
+      { new: true },
+    ).lean();
+    if (!updated) {
+      throw new NotFoundError('Snippet não encontrado.');
+    }
+    return {
+      id: String(updated._id),
+      name: updated.name,
+      category: updated.category,
+      command: updated.command,
+      description: updated.description,
+      requiresSudo: updated.requiresSudo,
+      createdAt: updated.createdAt.toISOString(),
     };
   }
 

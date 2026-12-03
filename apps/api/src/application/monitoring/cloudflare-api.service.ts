@@ -28,7 +28,18 @@ const VAULT_CF_KEY = 'cloudflare:api';
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
 
 export class CloudflareApiService {
+  private tunnelLock: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly vault: EncryptedSettingsService) {}
+
+  private async withTunnelLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.tunnelLock.catch(() => undefined).then(fn);
+    this.tunnelLock = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
 
   private async getStored(): Promise<StoredCfConfig | null> {
     return this.vault.getSecret<StoredCfConfig | null>(VAULT_CF_KEY, null);
@@ -98,7 +109,18 @@ export class CloudflareApiService {
       if (!res.ok || !json.success) {
         const msg =
           json.errors?.map((e) => e.message).join('; ') || `Cloudflare API HTTP ${res.status}`;
-        throw new AppError(res.status >= 400 && res.status < 600 ? res.status : 502, 'COMMAND_FAILED', msg);
+        // Nunca repassa 401/403 do Cloudflare como status de autenticação do painel
+        const mappedStatus =
+          res.status === 401 || res.status === 403
+            ? 502
+            : res.status >= 400 && res.status < 500
+              ? 400
+              : 502;
+        const prefix =
+          res.status === 401 || res.status === 403
+            ? `Token da API Cloudflare sem permissão ou inválido (HTTP ${res.status}): `
+            : '';
+        throw new AppError(mappedStatus, 'COMMAND_FAILED', `${prefix}${msg}`);
       }
       return json.result as T;
     } finally {
@@ -138,6 +160,10 @@ export class CloudflareApiService {
   }
 
   async saveTunnelRoutes(routes: CloudflareTunnelRoute[]): Promise<CloudflareTunnelRoute[]> {
+    return this.withTunnelLock(() => this.saveTunnelRoutesUnlocked(routes));
+  }
+
+  private async saveTunnelRoutesUnlocked(routes: CloudflareTunnelRoute[]): Promise<CloudflareTunnelRoute[]> {
     const cfg = await this.requireConfig();
     const currentRes = await this.cfRequest<{
       config?: {
@@ -277,46 +303,91 @@ export class CloudflareApiService {
     dnsCreated: boolean;
     dnsMessage: string;
   }> {
-    const cfg = await this.requireConfig();
-    const { routes } = await this.getTunnelRoutes();
-    const hostLower = body.hostname.trim().toLowerCase();
+    return this.withTunnelLock(async () => {
+      const cfg = await this.requireConfig();
+      const { routes } = await this.getTunnelRoutes();
+      const hostLower = body.hostname.trim().toLowerCase();
 
-    const filtered = routes.filter(
-      (r) => !(r.hostname.toLowerCase() === hostLower && (r.path ?? '') === (body.path?.trim() ?? '')),
-    );
-    const nextRoutes: CloudflareTunnelRoute[] = [
-      {
-        hostname: hostLower,
-        service: body.service.trim(),
-        ...(body.path?.trim() ? { path: body.path.trim() } : {}),
-      },
-      ...filtered,
-    ];
-    await this.saveTunnelRoutes(nextRoutes);
-
-    let dnsCreated = false;
-    let dnsMessage = 'Criação automática de DNS desativada.';
-    if (body.createDnsCname) {
-      const targetCname = `${cfg.tunnelId}.cfargotunnel.com`;
-      const existing = await this.listDnsRecords();
-      const alreadyExists = existing.records.some(
-        (r) => r.name.toLowerCase() === hostLower && (r.type === 'CNAME' || r.type === 'A'),
+      const filtered = routes.filter(
+        (r) => !(r.hostname.toLowerCase() === hostLower && (r.path ?? '') === (body.path?.trim() ?? '')),
       );
-      if (alreadyExists) {
-        dnsMessage = `Registro DNS para ${hostLower} já existia e foi mantido.`;
-      } else {
-        await this.createDnsRecord({
-          type: 'CNAME',
-          name: hostLower,
-          content: targetCname,
-          proxied: true,
-          ttl: 1,
-        });
-        dnsCreated = true;
-        dnsMessage = `CNAME proxied criado: ${hostLower} → ${targetCname}`;
-      }
-    }
+      const nextRoutes: CloudflareTunnelRoute[] = [
+        {
+          hostname: hostLower,
+          service: body.service.trim(),
+          ...(body.path?.trim() ? { path: body.path.trim() } : {}),
+        },
+        ...filtered,
+      ];
+      await this.saveTunnelRoutesUnlocked(nextRoutes);
 
-    return { routes: nextRoutes, dnsCreated, dnsMessage };
+      let dnsCreated = false;
+      let dnsMessage = 'Criação automática de DNS desativada.';
+      if (body.createDnsCname) {
+        const targetCname = `${cfg.tunnelId}.cfargotunnel.com`;
+        const existing = await this.listDnsRecords();
+        const alreadyExists = existing.records.some(
+          (r) => r.name.toLowerCase() === hostLower && (r.type === 'CNAME' || r.type === 'A'),
+        );
+        if (alreadyExists) {
+          dnsMessage = `Registro DNS para ${hostLower} já existia e foi mantido.`;
+        } else {
+          await this.createDnsRecord({
+            type: 'CNAME',
+            name: hostLower,
+            content: targetCname,
+            proxied: true,
+            ttl: 1,
+          });
+          dnsCreated = true;
+          dnsMessage = `CNAME proxied criado: ${hostLower} → ${targetCname}`;
+        }
+      }
+
+      return { routes: nextRoutes, dnsCreated, dnsMessage };
+    });
+  }
+
+  async unpublishAppRoute(
+    hostname: string,
+    deleteDnsRecord = true,
+  ): Promise<{ routeRemoved: boolean; dnsDeleted: boolean; message: string }> {
+    return this.withTunnelLock(async () => {
+      const cfg = await this.getStored();
+      if (!cfg || !cfg.apiToken || !cfg.accountId || !cfg.tunnelId || !cfg.zoneId) {
+        return { routeRemoved: false, dnsDeleted: false, message: 'Cloudflare API não configurada.' };
+      }
+      const hostLower = hostname.trim().toLowerCase();
+      const { routes } = await this.getTunnelRoutes();
+      const remaining = routes.filter((r) => r.hostname.toLowerCase() !== hostLower);
+      const routeRemoved = remaining.length < routes.length;
+      if (routeRemoved) {
+        await this.saveTunnelRoutesUnlocked(remaining);
+      }
+
+      let dnsDeleted = false;
+      if (deleteDnsRecord) {
+        const targetCname = `${cfg.tunnelId}.cfargotunnel.com`.toLowerCase();
+        const existing = await this.listDnsRecords();
+        const matches = existing.records.filter(
+          (r) =>
+            r.type === 'CNAME' &&
+            r.name.toLowerCase() === hostLower &&
+            r.content.toLowerCase() === targetCname,
+        );
+        for (const rec of matches) {
+          await this.deleteDnsRecord(rec.id);
+          dnsDeleted = true;
+        }
+      }
+
+      return {
+        routeRemoved,
+        dnsDeleted,
+        message: routeRemoved
+          ? `Rota de túnel ${hostLower} removida${dnsDeleted ? ' junto com o CNAME DNS' : ''}.`
+          : `Nenhuma rota de túnel encontrada para ${hostLower}.`,
+      };
+    });
   }
 }

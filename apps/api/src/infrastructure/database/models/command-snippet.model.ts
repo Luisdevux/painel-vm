@@ -14,7 +14,7 @@ export interface CommandSnippetDoc {
 const CommandSnippetSchema = new Schema<CommandSnippetDoc>(
   {
     name: { type: String, required: true, trim: true, maxlength: 80 },
-    category: { type: String, enum: ['host', 'rcon', 'k8s'], required: true, index: true },
+    category: { type: String, enum: ['host', 'rcon', 'k8s', 'docker'], required: true, index: true },
     command: { type: String, required: true, trim: true, maxlength: 500 },
     description: { type: String, trim: true, maxlength: 240 },
     requiresSudo: { type: Boolean, default: false },

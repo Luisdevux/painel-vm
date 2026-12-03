@@ -10,6 +10,20 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+export interface EmailPinStatusLookup {
+  pinConfigured: boolean;
+  pinResetRequired: boolean;
+  pinUpdatedAt: string | null;
+  pinLockedUntil: string | null;
+}
+
+const DEFAULT_PIN_STATUS: EmailPinStatusLookup = {
+  pinConfigured: false,
+  pinResetRequired: false,
+  pinUpdatedAt: null,
+  pinLockedUntil: null,
+};
+
 /**
  * Gerencia a allowlist dinâmica de e-mails autorizados a acessar o painel após o Cloudflare Access.
  * Combina os e-mails imutáveis do .env (owner/anti-lockout) com e-mails dinâmicos persistidos
@@ -17,6 +31,7 @@ function normalizeEmail(email: string): string {
  */
 export class AllowedEmailsService {
   private readonly envEmails: ReadonlySet<string>;
+  private readonly devOwnerEmail: string | null;
   private dynamicEmails = new Set<string>();
   private hydratedFromDb = false;
 
@@ -24,10 +39,13 @@ export class AllowedEmailsService {
     initialEnvEmails: readonly string[],
     private readonly mongo: MongoManager,
     private readonly localStore: LocalSecurityStore,
+    devOwnerEmail?: string,
   ) {
     this.envEmails = new Set(
       initialEnvEmails.map(normalizeEmail).filter((e) => Boolean(e) && SIMPLE_EMAIL_RE.test(e)),
     );
+    const cleanDev = devOwnerEmail ? normalizeEmail(devOwnerEmail) : '';
+    this.devOwnerEmail = cleanDev && SIMPLE_EMAIL_RE.test(cleanDev) ? cleanDev : null;
     const local = this.localStore.read().allowedEmails ?? [];
     for (const email of local) {
       const clean = normalizeEmail(email);
@@ -35,6 +53,18 @@ export class AllowedEmailsService {
         this.dynamicEmails.add(clean);
       }
     }
+  }
+
+  isOwner(email: string): boolean {
+    const clean = normalizeEmail(email);
+    if (!clean) return false;
+    if (this.envEmails.size > 0) {
+      return this.envEmails.has(clean);
+    }
+    if (this.devOwnerEmail) {
+      return clean === this.devOwnerEmail;
+    }
+    return true;
   }
 
   private async syncFromStorage(force = false): Promise<void> {
@@ -49,15 +79,19 @@ export class AllowedEmailsService {
       const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
       if (doc && Array.isArray(doc.allowedEmails)) {
         const mongoUpdatedMs = doc.allowedEmailsUpdatedAt ? doc.allowedEmailsUpdatedAt.getTime() : 0;
-        // Se houver alteração local mais recente (feita offline), promove para o MongoDB sem sobrescrever
-        if (localUpdatedMs > mongoUpdatedMs) {
+        // Se houver alteração local mais recente (feita offline) ou Mongo ainda não inicializado, promove local
+        if (
+          localUpdatedMs > mongoUpdatedMs ||
+          (mongoUpdatedMs === 0 && doc.allowedEmails.length === 0 && this.dynamicEmails.size > 0)
+        ) {
           const sortedLocal = Array.from(this.dynamicEmails).sort();
+          const promoteDate = localUpdatedMs > 0 ? new Date(localUpdatedMs) : new Date();
           void PanelSettingModel.findOneAndUpdate(
             { key: 'global' },
             {
               $set: {
                 allowedEmails: sortedLocal,
-                allowedEmailsUpdatedAt: new Date(localUpdatedMs),
+                allowedEmailsUpdatedAt: promoteDate,
               },
             },
             { upsert: true },
@@ -66,15 +100,17 @@ export class AllowedEmailsService {
           return;
         }
 
-        const next = new Set<string>();
-        for (const e of doc.allowedEmails) {
-          const clean = normalizeEmail(e);
-          if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
-            next.add(clean);
+        if (mongoUpdatedMs > 0 || (doc.allowedEmails.length > 0 && localUpdatedMs === 0)) {
+          const next = new Set<string>();
+          for (const e of doc.allowedEmails) {
+            const clean = normalizeEmail(e);
+            if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
+              next.add(clean);
+            }
           }
+          this.dynamicEmails = next;
+          this.persistLocal(mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : null);
         }
-        this.dynamicEmails = next;
-        this.persistLocal(mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : null);
       }
       this.hydratedFromDb = true;
     } catch {
@@ -83,10 +119,7 @@ export class AllowedEmailsService {
   }
 
   private persistLocal(updatedAtIso?: string | null): void {
-    const current = this.localStore.read();
-    this.localStore.write({
-      pinHash: current.pinHash,
-      pinUpdatedAt: current.pinUpdatedAt,
+    this.localStore.patch({
       allowedEmails: Array.from(this.dynamicEmails).sort(),
       allowedEmailsUpdatedAt:
         updatedAtIso !== undefined ? updatedAtIso : new Date().toISOString(),
@@ -120,16 +153,33 @@ export class AllowedEmailsService {
     return this.envEmails.has(clean) || this.dynamicEmails.has(clean);
   }
 
-  async list(): Promise<AllowedEmailsResponse> {
+  async list(
+    pinStatusLookup?: (email: string) => EmailPinStatusLookup,
+  ): Promise<AllowedEmailsResponse> {
     await this.syncFromStorage(true);
 
+    const lookup = pinStatusLookup ?? (() => DEFAULT_PIN_STATUS);
     const entries: AllowedEmailEntry[] = [];
     for (const email of Array.from(this.envEmails).sort()) {
-      entries.push({ email, source: 'env', removable: false });
+      const pinStatus = lookup(email);
+      entries.push({
+        email,
+        source: 'env',
+        isOwner: true,
+        removable: false,
+        ...pinStatus,
+      });
     }
     for (const email of Array.from(this.dynamicEmails).sort()) {
       if (this.envEmails.has(email)) continue;
-      entries.push({ email, source: 'panel', removable: true });
+      const pinStatus = lookup(email);
+      entries.push({
+        email,
+        source: 'panel',
+        isOwner: this.isOwner(email),
+        removable: true,
+        ...pinStatus,
+      });
     }
 
     return {
@@ -138,7 +188,11 @@ export class AllowedEmailsService {
     };
   }
 
-  async add(rawEmail: string, actorEmail?: string): Promise<AllowedEmailsResponse> {
+  async add(
+    rawEmail: string,
+    actorEmail?: string,
+    pinStatusLookup?: (email: string) => EmailPinStatusLookup,
+  ): Promise<AllowedEmailsResponse> {
     await this.syncFromStorage(true);
     const clean = normalizeEmail(rawEmail);
     if (!SIMPLE_EMAIL_RE.test(clean) || clean.length > 180) {
@@ -161,10 +215,14 @@ export class AllowedEmailsService {
 
     this.dynamicEmails.add(clean);
     await this.persistAll();
-    return this.list();
+    return this.list(pinStatusLookup);
   }
 
-  async remove(rawEmail: string, actorEmail: string): Promise<AllowedEmailsResponse> {
+  async remove(
+    rawEmail: string,
+    actorEmail: string,
+    pinStatusLookup?: (email: string) => EmailPinStatusLookup,
+  ): Promise<AllowedEmailsResponse> {
     await this.syncFromStorage(true);
     const clean = normalizeEmail(rawEmail);
     const actor = normalizeEmail(actorEmail);
@@ -183,6 +241,6 @@ export class AllowedEmailsService {
 
     this.dynamicEmails.delete(clean);
     await this.persistAll();
-    return this.list();
+    return this.list(pinStatusLookup);
   }
 }

@@ -1,4 +1,4 @@
-import { PatchStrategy, setHeaderOptions, type V1Container } from '@kubernetes/client-node';
+import { PatchStrategy, setHeaderOptions, type V1Container, type V1Pod } from '@kubernetes/client-node';
 import type {
   K8sJob,
   K8sPod,
@@ -53,6 +53,52 @@ function sumPodUsage(containers: Array<{ usage: { cpu: string; memory: string } 
   return {
     cpu: `${cpuMc}m`,
     mem: memMi >= 1024 ? `${(memMi / 1024).toFixed(2)}Gi` : `${memMi}Mi`,
+  };
+}
+
+function mapPodSummary(
+  p: V1Pod,
+  usage?: { cpu: string; mem: string },
+): K8sPod {
+  const pNs = p.metadata?.namespace ?? 'default';
+  const pName = p.metadata?.name ?? 'unknown';
+  const statuses = p.status?.containerStatuses ?? [];
+  const containers = statuses.map((cs) => {
+    const state = cs.state?.running
+      ? 'Running'
+      : cs.state?.waiting
+        ? 'Waiting'
+        : cs.state?.terminated
+          ? 'Terminated'
+          : 'Unknown';
+    const reason = cs.state?.waiting?.reason ?? cs.state?.terminated?.reason ?? null;
+    return {
+      name: cs.name,
+      image: cs.image,
+      ready: cs.ready,
+      state,
+      reason,
+      restarts: cs.restartCount ?? 0,
+    };
+  });
+  const ready = containers.length > 0 && containers.every((c) => c.ready);
+  const restarts = containers.reduce((sum, c) => sum + c.restarts, 0);
+  const owner = p.metadata?.ownerReferences?.[0];
+
+  return {
+    namespace: pNs,
+    name: pName,
+    phase: p.status?.phase ?? 'Unknown',
+    ready,
+    restarts,
+    nodeName: p.spec?.nodeName ?? null,
+    podIp: p.status?.podIP ?? null,
+    ownerKind: owner?.kind ?? null,
+    ownerName: owner?.name ?? null,
+    cpuUsage: usage?.cpu ?? null,
+    memUsage: usage?.mem ?? null,
+    containers,
+    createdAt: toIso(p.metadata?.creationTimestamp),
   };
 }
 
@@ -363,45 +409,7 @@ export class K8sWorkloadService {
         .map((p) => {
           const pNs = p.metadata?.namespace ?? 'default';
           const pName = p.metadata?.name ?? 'unknown';
-          const statuses = p.status?.containerStatuses ?? [];
-          const containers = statuses.map((cs) => {
-            const state = cs.state?.running
-              ? 'Running'
-              : cs.state?.waiting
-                ? 'Waiting'
-                : cs.state?.terminated
-                  ? 'Terminated'
-                  : 'Unknown';
-            const reason = cs.state?.waiting?.reason ?? cs.state?.terminated?.reason ?? null;
-            return {
-              name: cs.name,
-              image: cs.image,
-              ready: cs.ready,
-              state,
-              reason,
-              restarts: cs.restartCount ?? 0,
-            };
-          });
-          const ready = containers.length > 0 && containers.every((c) => c.ready);
-          const restarts = containers.reduce((sum, c) => sum + c.restarts, 0);
-          const owner = p.metadata?.ownerReferences?.[0];
-          const usage = metricMap.get(`${pNs}/${pName}`);
-
-          return {
-            namespace: pNs,
-            name: pName,
-            phase: p.status?.phase ?? 'Unknown',
-            ready,
-            restarts,
-            nodeName: p.spec?.nodeName ?? null,
-            podIp: p.status?.podIP ?? null,
-            ownerKind: owner?.kind ?? null,
-            ownerName: owner?.name ?? null,
-            cpuUsage: usage?.cpu ?? null,
-            memUsage: usage?.mem ?? null,
-            containers,
-            createdAt: toIso(p.metadata?.creationTimestamp),
-          };
+          return mapPodSummary(p, metricMap.get(`${pNs}/${pName}`));
         })
         .sort((a, b) => a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name));
     } catch (err) {
@@ -412,20 +420,25 @@ export class K8sWorkloadService {
   async describePod(namespace: string, name: string): Promise<K8sPodDescribe> {
     const ns = assertValidK8sName(namespace, 'namespace');
     const safeName = assertValidK8sName(name, 'pod');
-    const { core } = this.provider.requireClients();
+    const { core, metrics } = this.provider.requireClients();
 
     try {
-      const [podRaw, eventsRes, pods] = await Promise.all([
+      const [podRaw, eventsRes, metricsRes] = await Promise.all([
         core.readNamespacedPod({ namespace: ns, name: safeName }),
         core.listNamespacedEvent({
           namespace: ns,
           fieldSelector: `involvedObject.name=${safeName},involvedObject.kind=Pod`,
         }),
-        this.listPods(ns),
+        metrics.getPodMetrics(ns).catch(() => ({ items: [] })),
       ]);
 
-      const podSummary = pods.find((p) => p.name === safeName);
-      if (!podSummary) throw new NotFoundError(`Pod ${ns}/${safeName} não encontrado.`);
+      const podMetric = (metricsRes.items ?? []).find(
+        (m) => m.metadata.namespace === ns && m.metadata.name === safeName,
+      );
+      const podSummary = mapPodSummary(
+        podRaw,
+        podMetric ? sumPodUsage(podMetric.containers ?? []) : undefined,
+      );
 
       const volumes = (podRaw.spec?.volumes ?? []).map((v) => {
         const sourceType = Object.keys(v).find((k) => k !== 'name') ?? 'unknown';
@@ -536,7 +549,7 @@ export class K8sWorkloadService {
           const succeeded = j.status?.succeeded ?? 0;
           const failed = j.status?.failed ?? 0;
           const status: K8sJob['status'] =
-            active > 0 ? 'Active' : succeeded > 0 ? 'Succeeded' : failed > 0 ? 'Failed' : 'Active';
+            active > 0 ? 'Active' : succeeded > 0 ? 'Succeeded' : failed > 0 ? 'Failed' : 'Pending';
           const ownerCron = j.metadata?.ownerReferences?.find((r) => r.kind === 'CronJob')?.name ?? null;
           return {
             namespace: j.metadata?.namespace ?? 'default',

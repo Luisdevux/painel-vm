@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { ValidationError } from '../errors/app-error.js';
 
 const SYSTEMD_UNIT_RE = /^[a-zA-Z0-9@_.-]{1,128}$/;
@@ -103,13 +104,20 @@ export function assertSafeIpOrCidr(value: string): string {
   if (!IP_OR_CIDR_RE.test(trimmed) || trimmed.includes('..') || trimmed.startsWith('-')) {
     throw new ValidationError(`Endereço IP ou CIDR inválido: ${value}`);
   }
-  const [addr, maskRaw] = trimmed.split('/');
-  if (!addr || (!addr.includes('.') && !addr.includes(':'))) {
+  const [addr, maskRaw, extra] = trimmed.split('/');
+  if (extra !== undefined || !addr) {
     throw new ValidationError(`Endereço IP ou CIDR inválido: ${value}`);
   }
+  const ipVersion = net.isIP(addr);
+  if (ipVersion === 0) {
+    throw new ValidationError(`Endereço IP inválido: ${addr}`);
+  }
   if (maskRaw !== undefined) {
+    if (!/^\d{1,3}$/.test(maskRaw)) {
+      throw new ValidationError(`Máscara CIDR inválida: /${maskRaw}`);
+    }
     const mask = Number.parseInt(maskRaw, 10);
-    const maxMask = addr.includes(':') ? 128 : 32;
+    const maxMask = ipVersion === 6 ? 128 : 32;
     if (!Number.isInteger(mask) || mask < 0 || mask > maxMask) {
       throw new ValidationError(`Máscara CIDR inválida: /${maskRaw}`);
     }

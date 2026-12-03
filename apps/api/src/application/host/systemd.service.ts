@@ -78,6 +78,27 @@ export function parseJournalJsonLines(stdout: string): JournalEntry[] {
   return entries;
 }
 
+const PROTECTED_STOP_UNITS = new Set([
+  'vmcontrol.service',
+  'vmcontrol',
+  'cloudflared.service',
+  'cloudflared',
+  'ssh.service',
+  'ssh',
+  'sshd.service',
+  'sshd',
+  'docker.service',
+  'docker',
+  'containerd.service',
+  'containerd',
+]);
+
+const PROTECTED_DELETE_UNITS = new Set([
+  ...PROTECTED_STOP_UNITS,
+  'k3s.service',
+  'k3s',
+]);
+
 export class SystemdService {
   constructor(private readonly runner: CommandRunner) {}
 
@@ -103,11 +124,11 @@ export class SystemdService {
   async performAction(unit: string, action: SystemdAction): Promise<void> {
     const safeUnit = assertSafeSystemdUnit(unit);
     if (
-      (safeUnit === 'vmcontrol.service' || safeUnit === 'vmcontrol') &&
+      PROTECTED_STOP_UNITS.has(safeUnit.toLowerCase()) &&
       (action === 'stop' || action === 'disable')
     ) {
       throw new ForbiddenError(
-        'Por segurança, não é permitido parar ou desabilitar o próprio vmcontrol.service pelo painel (use restart).',
+        `Por segurança anti-lockout, não é permitido parar ou desabilitar ${safeUnit} pelo painel (use restart se necessário).`,
       );
     }
     if (process.platform !== 'linux') return;
@@ -140,9 +161,13 @@ export class SystemdService {
     if ((exitCode ?? 0) !== 0 && !isCustom) {
       throw new NotFoundError(`Unit file não encontrada: ${fullName}`);
     }
-    const content = isCustom
-      ? fs.readFileSync(customPath, 'utf8')
-      : stdout.replace(/^#\s+\/.*\n/, '');
+    const cleanedCat = stdout.replace(/^#\s+\/.*\n/, '');
+    const content =
+      cleanedCat.trim().length > 0
+        ? cleanedCat
+        : isCustom
+          ? fs.readFileSync(customPath, 'utf8')
+          : '';
 
     return {
       name: fullName,
@@ -199,7 +224,7 @@ export class SystemdService {
 
   async deleteUnitFile(unit: string): Promise<void> {
     const safeName = assertSafeSystemdUnit(unit);
-    if (safeName === 'vmcontrol.service' || safeName === 'vmcontrol' || safeName === 'k3s.service' || safeName === 'ssh.service') {
+    if (PROTECTED_DELETE_UNITS.has(safeName.toLowerCase())) {
       throw new ForbiddenError(`Unit crítica protegida contra exclusão: ${safeName}`);
     }
     const targetPath = `/etc/systemd/system/${safeName}`;

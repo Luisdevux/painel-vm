@@ -106,6 +106,15 @@ function redactSecretFields(obj: Record<string, unknown>): void {
   }
 }
 
+function isK8sNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; statusCode?: unknown; body?: unknown; response?: { statusCode?: unknown } };
+  if (rec.code === 404 || rec.statusCode === 404 || rec.response?.statusCode === 404) return true;
+  if (typeof rec.body === 'string' && rec.body.includes('"code":404')) return true;
+  if (err instanceof Error && /\b404\b|not\s+found/i.test(err.message)) return true;
+  return false;
+}
+
 export class K8sYamlService {
   constructor(private readonly provider: K8sClientProvider) {}
 
@@ -161,7 +170,10 @@ export class K8sYamlService {
             },
           });
           exists = true;
-        } catch {
+        } catch (readErr) {
+          if (!isK8sNotFoundError(readErr)) {
+            throw readErr;
+          }
           exists = false;
         }
 
@@ -233,7 +245,10 @@ export class K8sYamlService {
         }
         exists = true;
         currentYaml = dumpYaml(clean, { noRefs: true, lineWidth: 120 });
-      } catch {
+      } catch (readErr) {
+        if (!isK8sNotFoundError(readErr)) {
+          throw normalizeK8sError(readErr, `Falha ao ler estado atual de ${spec.kind}/${spec.metadata.name}`);
+        }
         exists = false;
         currentYaml = '';
       }

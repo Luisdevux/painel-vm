@@ -15,7 +15,7 @@ import type {
   UfwRule,
   UfwStatus,
 } from '@vmcontrol/shared';
-import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import {
   assertSafeIpOrCidr,
   assertSafeNetworkTarget,
@@ -240,11 +240,22 @@ export class NetworkSecurityService {
   async banIpUfw(ip: string, comment?: string): Promise<UfwStatus> {
     const safeIp = assertSafeIpOrCidr(ip);
     if (process.platform !== 'linux') return this.readUfw();
-    const args = ['insert', '1', 'deny', 'from', safeIp, 'to', 'any'];
-    if (comment?.trim()) {
-      args.push('comment', comment.trim().replace(/[\r\n"']/g, ''));
+    const cleanComment = comment?.trim().replace(/[\r\n"']/g, '');
+    const insertArgs = ['insert', '1', 'deny', 'from', safeIp, 'to', 'any'];
+    const fallbackArgs = ['deny', 'from', safeIp, 'to', 'any'];
+    if (cleanComment) {
+      insertArgs.push('comment', cleanComment);
+      fallbackArgs.push('comment', cleanComment);
     }
-    await this.runner.run('ufw', args, { useSudo: true, timeoutMs: 10_000 });
+    const res = await this.runner.run('ufw', insertArgs, {
+      useSudo: true,
+      timeoutMs: 10_000,
+      allowNonZeroExit: true,
+    });
+    if ((res.exitCode ?? 0) !== 0) {
+      // Quando ainda não há regras numeradas no UFW, `insert 1` retorna erro de posição inválida
+      await this.runner.run('ufw', fallbackArgs, { useSudo: true, timeoutMs: 10_000 });
+    }
     return this.readUfw();
   }
 
@@ -432,6 +443,11 @@ export class NetworkSecurityService {
     const parsedKeys = parseAuthorizedKeys(content);
     if (!parsedKeys.some((k) => k.index === index)) {
       throw new NotFoundError('Chave SSH não encontrada.');
+    }
+    if (parsedKeys.length <= 1) {
+      throw new ForbiddenError(
+        'Não é permitido remover a última chave SSH autorizada (proteção anti-lockout).',
+      );
     }
     const lines = content.split('\n');
     lines.splice(index, 1);

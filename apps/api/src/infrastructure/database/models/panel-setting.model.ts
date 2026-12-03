@@ -1,4 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
+import type { PanelPreferences } from '@vmcontrol/shared';
 
 export interface MinecraftSettingSubdoc {
   namespace: string;
@@ -9,11 +10,24 @@ export interface MinecraftSettingSubdoc {
   backupsDir: string;
 }
 
+export interface UserPinSubdoc {
+  email: string;
+  pinHash: string | null;
+  pinUpdatedAt: Date | null;
+  pinVersion: number;
+  resetRequired: boolean;
+  updatedBy: string | null;
+}
+
 export interface PanelSettingDoc {
   key: 'global';
   pinHash: string | null;
   pinUpdatedAt: Date | null;
+  userPins: UserPinSubdoc[];
+  userPinsUpdatedAt: Date | null;
   metricsRetentionDays: number;
+  preferences: PanelPreferences | null;
+  preferencesUpdatedAt: Date | null;
   allowedEmails: string[];
   allowedEmailsUpdatedAt: Date | null;
   healthChecksSeeded: boolean;
@@ -35,12 +49,28 @@ const MinecraftSettingSchema = new Schema<MinecraftSettingSubdoc>(
   { _id: false },
 );
 
+const UserPinSchema = new Schema<UserPinSubdoc>(
+  {
+    email: { type: String, required: true },
+    pinHash: { type: String, default: null },
+    pinUpdatedAt: { type: Date, default: null },
+    pinVersion: { type: Number, default: 1 },
+    resetRequired: { type: Boolean, default: false },
+    updatedBy: { type: String, default: null },
+  },
+  { _id: false },
+);
+
 const PanelSettingSchema = new Schema<PanelSettingDoc>(
   {
     key: { type: String, required: true, unique: true, default: 'global' },
     pinHash: { type: String, default: null },
     pinUpdatedAt: { type: Date, default: null },
+    userPins: { type: [UserPinSchema], default: [] },
+    userPinsUpdatedAt: { type: Date, default: null },
     metricsRetentionDays: { type: Number, default: 30 },
+    preferences: { type: Schema.Types.Mixed, default: null },
+    preferencesUpdatedAt: { type: Date, default: null },
     allowedEmails: { type: [String], default: [] },
     allowedEmailsUpdatedAt: { type: Date, default: null },
     healthChecksSeeded: { type: Boolean, default: false },

@@ -368,16 +368,32 @@ describe('API Integration (Fase 1)', () => {
       payload: { email: 'Novo@Example.com' },
     });
     expect(added.statusCode).toBe(200);
-    expect(added.json().emails).toContainEqual({
-      email: 'novo@example.com',
-      source: 'panel',
-      removable: true,
+    expect(added.json().emails).toContainEqual(
+      expect.objectContaining({
+        email: 'novo@example.com',
+        source: 'panel',
+        isOwner: false,
+        removable: true,
+        pinConfigured: false,
+      }),
+    );
+    expect(added.json().emails).toContainEqual(
+      expect.objectContaining({
+        email: 'tester@vmcontrol.local',
+        source: 'panel',
+        isOwner: true,
+        removable: true,
+        pinConfigured: true,
+      }),
+    );
+
+    const resetRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/allowed-emails/novo%40example.com/reset-pin',
+      headers: { cookie: cookiePair },
     });
-    expect(added.json().emails).toContainEqual({
-      email: 'tester@vmcontrol.local',
-      source: 'panel',
-      removable: true,
-    });
+    expect(resetRes.statusCode).toBe(200);
+    expect(resetRes.json()).toEqual({ ok: true, email: 'novo@example.com' });
 
     const removed = await ctx.app.inject({
       method: 'DELETE',
@@ -385,9 +401,62 @@ describe('API Integration (Fase 1)', () => {
       headers: { cookie: cookiePair },
     });
     expect(removed.statusCode).toBe(200);
-    expect(removed.json().emails).toEqual([
-      { email: 'tester@vmcontrol.local', source: 'panel', removable: true },
-    ]);
+    expect(removed.json().emails).toHaveLength(1);
+    expect(removed.json().emails[0]).toMatchObject({
+      email: 'tester@vmcontrol.local',
+      source: 'panel',
+      removable: true,
+    });
+  });
+
+  it('expõe e atualiza preferências globais do painel (Owner + PIN)', async () => {
+    const initial = await ctx.app.inject({ method: 'GET', url: '/api/system/preferences' });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toMatchObject({
+      showBeginnerTips: true,
+      defaultDeployRuntime: 'auto',
+    });
+
+    const blocked = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/preferences',
+      payload: { sudoTtlSeconds: 1800 },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    const updated = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/preferences',
+      headers: { cookie: cookiePair },
+      payload: { sudoTtlSeconds: 1800, showBeginnerTips: false, defaultDeployRuntime: 'k3s' },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({
+      sudoTtlSeconds: 1800,
+      showBeginnerTips: false,
+      defaultDeployRuntime: 'k3s',
+    });
+
+    const sess = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/auth/session',
+      headers: { cookie: cookiePair },
+    });
+    expect(sess.json().sudoTtlSeconds).toBe(1800);
   });
 
   it('responde degradação graciosa do Docker Engine e exige PIN em mutações Docker', async () => {

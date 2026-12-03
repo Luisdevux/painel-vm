@@ -422,8 +422,7 @@ export class GitReposService {
     const updateLogPath = this.getUpdateLogPath();
     const { uid, gid } = this.getServiceUidGid();
 
-    await this.runGit(this.selfRepoReal, ['reset', '--hard', targetCommit], 20_000);
-    // Armazena script dentro de .vmcontrol/update (visível fora do PrivateTmp do systemd) e se auto-limpa ao concluir
+    // Executa git reset --hard DENTRO do script transitório para não corromper o repo caso systemd-run falhe
     const rebuildScript = path.join(updateDir, `${unitName}.sh`);
     fs.writeFileSync(
       rebuildScript,
@@ -434,6 +433,7 @@ export class GitReposService {
         `cd "${this.selfRepoReal}"`,
         'export NVM_DIR="$HOME/.nvm"',
         '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"',
+        `git reset --hard "${targetCommit}"`,
         'echo "↩️ [rollback] Reinstalando dependências e recompilando commit $(git rev-parse --short HEAD)..."',
         'npm ci --no-audit --no-fund',
         'npm run build',

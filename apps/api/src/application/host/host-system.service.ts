@@ -192,6 +192,34 @@ export class HostSystemService {
     }
   }
 
+  private async syncSwapFstab(enabled: boolean): Promise<void> {
+    const fstabPath = '/etc/fstab';
+    if (!fs.existsSync(fstabPath)) return;
+    const raw = fs.readFileSync(fstabPath, 'utf8');
+    const keptLines = raw
+      .split('\n')
+      .filter((line) => !/^\s*\/swapfile\s+/.test(line));
+    while (keptLines.length > 0 && keptLines[keptLines.length - 1] === '') {
+      keptLines.pop();
+    }
+    if (enabled) {
+      keptLines.push('/swapfile none swap sw 0 0');
+    }
+    const nextContent = `${keptLines.join('\n')}\n`;
+    const tmpPath = path.join(os.tmpdir(), `vmcontrol-fstab-${crypto.randomUUID()}`);
+    try {
+      fs.writeFileSync(tmpPath, nextContent, { encoding: 'utf8', mode: 0o644 });
+      await this.runner.run('cp', [tmpPath, fstabPath], { useSudo: true, timeoutMs: 8000 });
+      await this.runner.run('chmod', ['0644', fstabPath], { useSudo: true, timeoutMs: 5000 });
+    } finally {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // noop
+      }
+    }
+  }
+
   async resizeSwap(sizeGb: number): Promise<string> {
     if (!Number.isInteger(sizeGb) || sizeGb < 0 || sizeGb > 32) {
       throw new ValidationError('Tamanho de swap deve ser entre 0 e 32 GB.');
@@ -225,7 +253,8 @@ export class HostSystemService {
       if (fs.existsSync(swapPath)) {
         await this.runner.run('unlink', [swapPath], { useSudo: true, timeoutMs: 10_000 });
       }
-      return 'Swapfile desativado e removido.';
+      await this.syncSwapFstab(false);
+      return 'Swapfile desativado, removido e limpo do /etc/fstab.';
     }
     if (fs.existsSync(swapPath)) {
       await this.runner.run('unlink', [swapPath], { useSudo: true, timeoutMs: 10_000 });
@@ -237,7 +266,8 @@ export class HostSystemService {
     await this.runner.run('chmod', ['0600', swapPath], { useSudo: true, timeoutMs: 5000 });
     await this.runner.run('mkswap', [swapPath], { useSudo: true, timeoutMs: 30_000 });
     await this.runner.run('swapon', [swapPath], { useSudo: true, timeoutMs: 30_000 });
-    return `Swapfile /swapfile recriado com ${sizeGb} GB e ativado com sucesso.`;
+    await this.syncSwapFstab(true);
+    return `Swapfile /swapfile recriado com ${sizeGb} GB, ativado e persistido em /etc/fstab.`;
   }
 
   private async inspectKeepAlive(): Promise<OracleKeepAliveControl> {

@@ -1,42 +1,109 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Info, KeyRound, Lock, Mail, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  Bell,
+  Check,
+  Cloud,
+  Database,
+  Eye,
+  EyeOff,
+  HardDrive,
+  Info,
+  KeyRound,
+  Lock,
+  Mail,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Save,
+  Search,
+  Shield,
+  ShieldCheck,
+  SlidersHorizontal,
+  Terminal,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import type { SnippetCategory } from '@vmcontrol/shared';
+import type {
+  CommandSnippet,
+  DefaultDeployRuntime,
+  SnippetCategory,
+} from '@vmcontrol/shared';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
+import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { DataTablePagination } from '@/components/ui/data-table-pagination';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
+import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
+import { formatDateTime } from '@/core/utils/format';
 import { authApi } from '@/features/auth/api/auth.api';
 import {
+  isSudoValid,
   useAuthSession,
   useChangePinMutation,
   useSetupPinMutation,
 } from '@/features/auth/hooks/use-session';
+import {
+  usePanelPreferences,
+  useSystemStatus,
+  useUpdatePanelPreferences,
+} from '@/features/overview/hooks/use-overview';
 import { snippetsApi } from '../api/snippets.api';
+
+const COMMON_TIMEZONES = [
+  'America/Sao_Paulo',
+  'America/Manaus',
+  'America/Fortaleza',
+  'America/New_York',
+  'Europe/Lisbon',
+  'Europe/London',
+  'UTC',
+];
+
+const SUDO_TTL_OPTIONS = [
+  { value: 300, label: '5 minutos (alta segurança)' },
+  { value: 900, label: '15 minutos (padrão)' },
+  { value: 1800, label: '30 minutos' },
+  { value: 3600, label: '60 minutos' },
+];
+
+const RETENTION_OPTIONS = [7, 14, 30, 60, 90];
 
 export function SettingsPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const { requestSudo, lockSudo } = useSudo();
   const { data: session } = useAuthSession();
+  const { data: sysStatus } = useSystemStatus();
+  const prefsQuery = usePanelPreferences();
+  const updatePrefs = useUpdatePanelPreferences();
   const setupPin = useSetupPinMutation();
   const changePin = useChangePinMutation();
 
+  const isOwner = Boolean(session?.isOwner);
+  const sudoActive = isSudoValid(session);
+
+  // --- PIN pessoal ---
   const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
+  const [showPins, setShowPins] = useState(false);
 
-  const [snipName, setSnipName] = useState('');
-  const [snipCategory, setSnipCategory] = useState<SnippetCategory>('host');
-  const [snipCmd, setSnipCmd] = useState('');
+  // --- Whitelist & Usuários ---
   const [newEmail, setNewEmail] = useState('');
-
   const allowedEmailsQuery = useQuery({
     queryKey: queryKeys.auth.allowedEmails,
     queryFn: authApi.listAllowedEmails,
@@ -48,7 +115,7 @@ export function SettingsPage() {
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.auth.allowedEmails, updated);
       setNewEmail('');
-      toast.success('E-mail autorizado em tempo real (sem precisar reiniciar).');
+      toast.success('E-mail autorizado! No primeiro acesso, a pessoa criará seu próprio PIN pessoal.');
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao autorizar e-mail.');
@@ -59,12 +126,66 @@ export function SettingsPage() {
     mutationFn: (email: string) => authApi.removeAllowedEmail(email),
     onSuccess: (updated, email) => {
       qc.setQueryData(queryKeys.auth.allowedEmails, updated);
-      toast.success(`Acesso revogado para ${email}.`);
+      toast.success(`Acesso revogado e PIN removido para ${email}.`);
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover e-mail.');
     },
   });
+
+  const resetPinMutation = useMutation({
+    mutationFn: (email: string) => authApi.resetUserPin(email),
+    onSuccess: (_res, email) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.allowedEmails });
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+      toast.success(`PIN de ${email} resetado! No próximo acesso será solicitado um novo PIN.`);
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao resetar PIN do usuário.');
+    },
+  });
+
+  // --- Preferências do Painel ---
+  const [sudoTtlSeconds, setSudoTtlSeconds] = useState(900);
+  const [metricsRetentionDays, setMetricsRetentionDays] = useState(30);
+  const [displayTimezone, setDisplayTimezone] = useState('America/Sao_Paulo');
+  const [defaultDeployRuntime, setDefaultDeployRuntime] = useState<DefaultDeployRuntime>('auto');
+  const [showBeginnerTips, setShowBeginnerTips] = useState(true);
+
+  useEffect(() => {
+    if (!prefsQuery.data) return;
+    setSudoTtlSeconds(prefsQuery.data.sudoTtlSeconds);
+    setMetricsRetentionDays(prefsQuery.data.metricsRetentionDays);
+    setDisplayTimezone(prefsQuery.data.displayTimezone);
+    setDefaultDeployRuntime(prefsQuery.data.defaultDeployRuntime);
+    setShowBeginnerTips(prefsQuery.data.showBeginnerTips);
+  }, [prefsQuery.data]);
+
+  const handleSavePrefs = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await updatePrefs.mutateAsync({
+        sudoTtlSeconds,
+        metricsRetentionDays,
+        displayTimezone: displayTimezone.trim() || 'America/Sao_Paulo',
+        defaultDeployRuntime,
+        showBeginnerTips,
+      });
+      toast.success('Preferências globais salvas com sucesso!');
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar preferências.');
+    }
+  };
+
+  // --- Snippets ---
+  const [snipName, setSnipName] = useState('');
+  const [snipCategory, setSnipCategory] = useState<SnippetCategory>('host');
+  const [snipCmd, setSnipCmd] = useState('');
+  const [snipDesc, setSnipDesc] = useState('');
+  const [snipRequiresSudo, setSnipRequiresSudo] = useState(false);
+  const [editingSnippetId, setEditingSnippetId] = useState<string | null>(null);
+  const [snipSearch, setSnipSearch] = useState('');
+  const [snipCatFilter, setSnipCatFilter] = useState<SnippetCategory | 'all'>('all');
 
   const snippetsQuery = useQuery({
     queryKey: queryKeys.snippets.list,
@@ -72,12 +193,38 @@ export function SettingsPage() {
   });
   const snippets = snippetsQuery.data ?? [];
 
+  const filteredSnippets = useMemo(() => {
+    const q = snipSearch.trim().toLowerCase();
+    return snippets.filter((s) => {
+      if (snipCatFilter !== 'all' && s.category !== snipCatFilter) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.command.toLowerCase().includes(q) ||
+        (s.description ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [snippets, snipSearch, snipCatFilter]);
+
+  const snippetsPagination = usePagination(filteredSnippets, {
+    defaultPageSize: 8,
+    resetKey: `${snipSearch}|${snipCatFilter}`,
+  });
+
+  const resetSnippetForm = () => {
+    setSnipName('');
+    setSnipCategory('host');
+    setSnipCmd('');
+    setSnipDesc('');
+    setSnipRequiresSudo(false);
+    setEditingSnippetId(null);
+  };
+
   const createSnippet = useMutation({
     mutationFn: snippetsApi.create,
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.snippets.list });
-      setSnipName('');
-      setSnipCmd('');
+      resetSnippetForm();
       toast.success('Snippet salvo no MongoDB Atlas.');
     },
     onError: (err) => {
@@ -85,9 +232,23 @@ export function SettingsPage() {
     },
   });
 
+  const updateSnippet = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: Parameters<typeof snippetsApi.update>[1] }) =>
+      snippetsApi.update(id, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.snippets.list });
+      resetSnippetForm();
+      toast.success('Snippet atualizado com sucesso.');
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao atualizar snippet.');
+    },
+  });
+
   const deleteSnippet = useMutation({
     mutationFn: snippetsApi.remove,
-    onSuccess: () => {
+    onSuccess: (_res, id) => {
+      if (editingSnippetId === id) resetSnippetForm();
       void qc.invalidateQueries({ queryKey: queryKeys.snippets.list });
       toast.success('Snippet removido.');
     },
@@ -96,10 +257,23 @@ export function SettingsPage() {
     },
   });
 
+  const startEditSnippet = (snippet: CommandSnippet) => {
+    setEditingSnippetId(snippet.id);
+    setSnipName(snippet.name);
+    setSnipCategory(snippet.category);
+    setSnipCmd(snippet.command);
+    setSnipDesc(snippet.description ?? '');
+    setSnipRequiresSudo(snippet.requiresSudo);
+  };
+
   const handlePinSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (newPin.length < 6) {
       toast.error('O PIN precisa ter pelo menos 6 caracteres.');
+      return;
+    }
+    if (/\s/.test(newPin)) {
+      toast.error('O PIN não pode conter espaços.');
       return;
     }
     if (newPin !== confirmPin) {
@@ -109,10 +283,10 @@ export function SettingsPage() {
     try {
       if (session?.pinConfigured) {
         await changePin.mutateAsync({ currentPin, newPin });
-        toast.success('PIN alterado com sucesso!');
+        toast.success('Seu PIN pessoal foi alterado! Sessão elevada reiniciada por segurança.');
       } else {
         await setupPin.mutateAsync({ pin: newPin });
-        toast.success('PIN configurado com sucesso!');
+        toast.success('PIN pessoal configurado com sucesso!');
       }
       setCurrentPin('');
       setNewPin('');
@@ -125,286 +299,797 @@ export function SettingsPage() {
   const handleSnippetSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!snipName.trim() || !snipCmd.trim()) return;
-    createSnippet.mutate({
+    const payload = {
       name: snipName.trim(),
       category: snipCategory,
       command: snipCmd.trim(),
-      requiresSudo: false,
-    });
+      description: snipDesc.trim() || undefined,
+      requiresSudo: snipRequiresSudo,
+    };
+    if (editingSnippetId) {
+      updateSnippet.mutate({ id: editingSnippetId, body: payload });
+    } else {
+      createSnippet.mutate(payload);
+    }
   };
+
+  const mongoStatus = sysStatus?.services.mongodb.status ?? 'disabled';
 
   return (
     <div>
       <PageHeader
         title="Configurações & Segurança"
-        description="Gerencie seu PIN de modo elevado e comandos favoritos persistidos no MongoDB Atlas."
+        description="Gerencie seu PIN pessoal, usuários autorizados (Zero Trust), preferências globais e snippets."
       />
 
-      <div className="space-y-6">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-primary" />
-              E-mails Autorizados (Whitelist Zero Trust)
-            </CardTitle>
-            <CardDescription>
-              Libere ou revogue e-mails em tempo real sem reiniciar o servidor. Persistido no MongoDB Atlas com
-              cache local protegido (0600) e proteção anti-lockout.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
-              <Info className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
-                Lembrete: além de liberar o e-mail abaixo, adicione-o também na política{' '}
-                <strong>Acesso Admin</strong> do Cloudflare Zero Trust para que ele consiga receber o código OTP de
-                login.
-              </span>
-            </div>
+      <Tabs defaultValue="account" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="account" className="gap-1.5">
+            <KeyRound className="h-3.5 w-3.5" /> Minha Conta & PIN
+          </TabsTrigger>
+          <TabsTrigger value="users" className="gap-1.5">
+            <Users className="h-3.5 w-3.5" /> Usuários & Acessos
+            {allowedEmailsData && (
+              <Badge variant="secondary" className="ml-1 h-4 px-1.5 font-mono text-[10px]">
+                {allowedEmailsData.emails.length}
+              </Badge>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="preferences" className="gap-1.5">
+            <SlidersHorizontal className="h-3.5 w-3.5" /> Preferências
+          </TabsTrigger>
+          <TabsTrigger value="snippets" className="gap-1.5">
+            <Terminal className="h-3.5 w-3.5" /> Snippets & Integrações
+          </TabsTrigger>
+        </TabsList>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (newEmail.trim()) addEmailMutation.mutate(newEmail.trim());
-              }}
-              className="flex flex-col gap-2 sm:flex-row"
-            >
-              <Input
-                type="email"
-                placeholder="novo.admin@exemplo.com"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                className="font-mono text-xs"
-              />
-              <Button
-                type="submit"
-                size="sm"
-                className="shrink-0"
-                disabled={!newEmail.trim() || addEmailMutation.isPending}
-              >
-                <Plus className="h-4 w-4" /> Liberar E-mail (PIN)
-              </Button>
-            </form>
-
-            {allowedEmailsQuery.isError ? (
-              <QueryErrorCard
-                error={allowedEmailsQuery.error}
-                title="Erro ao carregar whitelist de e-mails"
-                onRetry={() => void allowedEmailsQuery.refetch()}
-                isRetrying={allowedEmailsQuery.isFetching}
-              />
-            ) : allowedEmailsQuery.isLoading ? (
-              <Skeleton className="h-20 w-full" />
-            ) : (
-              <div className="divide-y rounded-lg border">
-                {!allowedEmailsData?.emails.length ? (
-                  <p className="px-4 py-4 text-center text-xs text-muted-foreground">
-                    Nenhuma restrição adicional de e-mail configurada (qualquer usuário aprovado pelo Cloudflare
-                    Access pode entrar).
-                  </p>
+        {/* ABA 1: MINHA CONTA & PIN PESSOAL */}
+        <TabsContent value="account">
+          <div className="grid items-start gap-6 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <UserCheck className="h-4 w-4 text-primary" />
+                  Sessão Atual
+                </CardTitle>
+                <CardDescription>
+                  Cada e-mail autorizado usa seu próprio PIN individual, mantendo auditoria isolada.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {session === undefined ? (
+                  <Skeleton className="h-36 w-full" />
                 ) : (
-                  allowedEmailsData.emails.map((item) => {
-                    const isSelf = session?.email.toLowerCase() === item.email.toLowerCase();
-                    return (
-                      <div
-                        key={item.email}
-                        className="flex items-center justify-between gap-2 px-3 py-2.5 font-mono text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {item.source === 'env' ? (
-                            <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                          ) : (
-                            <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                          )}
-                          <span className="truncate font-medium">{item.email}</span>
-                          <Badge variant={item.source === 'env' ? 'secondary' : 'outline'} className="text-[10px]">
-                            {item.source === 'env' ? 'Owner (.env)' : 'Painel'}
-                          </Badge>
-                          {isSelf && (
-                            <Badge variant="success" className="text-[10px]">
-                              Você
-                            </Badge>
-                          )}
-                        </div>
-                        {item.removable && !isSelf ? (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                            disabled={removeEmailMutation.isPending}
-                            title="Revogar acesso (PIN)"
-                            aria-label={`Revogar acesso de ${item.email}`}
-                            onClick={async () => {
-                              if (await confirm(`Revogar o acesso do e-mail ${item.email}?`)) {
-                                removeEmailMutation.mutate(item.email);
-                              }
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        ) : (
-                          <span className="text-[10px] text-muted-foreground">Protegido</span>
-                        )}
+                  <>
+                    <div className="space-y-2.5 rounded-lg border bg-muted/30 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted-foreground">E-mail autenticado</span>
+                        <span className="font-mono font-medium text-foreground break-all">{session.email}</span>
                       </div>
-                    );
-                  })
-                )}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <div className="grid items-start gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4" />
-              {session === undefined
-                ? 'PIN do Modo Elevado'
-                : session.pinConfigured
-                  ? 'Alterar PIN do Modo Elevado'
-                  : 'Configurar PIN Inicial'}
-            </CardTitle>
-            <CardDescription>
-              Armazenado com hash scrypt no MongoDB Atlas e em cache local protegido (chmod 600).
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {session === undefined ? (
-              <Skeleton className="h-44 w-full" />
-            ) : (
-              <form onSubmit={(e) => void handlePinSubmit(e)} className="space-y-3">
-                {session.pinConfigured && (
-                  <div className="space-y-1">
-                    <label className="text-xs text-muted-foreground">PIN atual</label>
-                    <Input
-                      type="password"
-                      value={currentPin}
-                      onChange={(e) => setCurrentPin(e.target.value)}
-                      placeholder="••••••"
-                      className="font-mono"
-                    />
-                  </div>
-                )}
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">Novo PIN (mín. 6 caracteres)</label>
-                  <Input
-                    type="password"
-                    value={newPin}
-                    onChange={(e) => setNewPin(e.target.value)}
-                    placeholder="••••••"
-                    className="font-mono"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">Confirmar novo PIN</label>
-                  <Input
-                    type="password"
-                    value={confirmPin}
-                    onChange={(e) => setConfirmPin(e.target.value)}
-                    placeholder="••••••"
-                    className="font-mono"
-                  />
-                </div>
-                <Button type="submit" disabled={setupPin.isPending || changePin.isPending}>
-                  {session.pinConfigured ? 'Atualizar PIN' : 'Salvar PIN'}
-                </Button>
-              </form>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Snippets de Comandos (MongoDB Atlas)</CardTitle>
-            <CardDescription>
-              Atalhos reutilizáveis para o Terminal Host, Kubernetes e Console RCON.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <form onSubmit={handleSnippetSubmit} className="space-y-2.5">
-              <div className="flex gap-2">
-                <Input
-                  placeholder="Nome do snippet (ex: Status K3s)"
-                  value={snipName}
-                  onChange={(e) => setSnipName(e.target.value)}
-                />
-                <select
-                  value={snipCategory}
-                  onChange={(e) => setSnipCategory(e.target.value as SnippetCategory)}
-                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
-                >
-                  <option value="host">Host</option>
-                  <option value="k8s">K8s</option>
-                  <option value="rcon">RCON</option>
-                </select>
-              </div>
-              <div className="flex gap-2">
-                <Input
-                  placeholder="Comando (ex: systemctl status k3s --no-pager)"
-                  value={snipCmd}
-                  onChange={(e) => setSnipCmd(e.target.value)}
-                  className="font-mono text-xs"
-                />
-                <Button type="submit" size="sm" disabled={createSnippet.isPending}>
-                  <Plus className="h-4 w-4" /> Salvar
-                </Button>
-              </div>
-            </form>
-
-            <div className="space-y-2">
-              {snippetsQuery.isError ? (
-                <QueryErrorCard
-                  error={snippetsQuery.error}
-                  title="Erro ao carregar snippets"
-                  onRetry={() => void snippetsQuery.refetch()}
-                  isRetrying={snippetsQuery.isFetching}
-                />
-              ) : snippetsQuery.isLoading ? (
-                <Skeleton className="h-24 w-full" />
-              ) : snippets.length === 0 ? (
-                <p className="py-4 text-center text-xs text-muted-foreground">
-                  Nenhum snippet salvo ainda.
-                </p>
-              ) : (
-                snippets.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium">{s.name}</span>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {s.category}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Papel no painel</span>
+                        <Badge variant={session.isOwner ? 'default' : 'secondary'}>
+                          {session.isOwner ? 'Owner (Administrador Principal)' : 'Operador'}
                         </Badge>
                       </div>
-                      <code className="block truncate font-mono text-xs text-muted-foreground">
-                        {s.command}
-                      </code>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Autenticação</span>
+                        <Badge variant={session.authMode === 'cloudflare' ? 'success' : 'warning'}>
+                          {session.authMode === 'cloudflare' ? 'Cloudflare Zero Trust SSO' : 'Modo Desenvolvimento'}
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted-foreground">PIN pessoal</span>
+                        {session.pinConfigured ? (
+                          <Badge variant="success">Configurado</Badge>
+                        ) : session.pinResetRequired ? (
+                          <Badge variant="warning">Resetado — defina um novo PIN</Badge>
+                        ) : (
+                          <Badge variant="warning">Pendente (1º acesso)</Badge>
+                        )}
+                      </div>
+                      {session.pinUpdatedAt && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-muted-foreground">Última atualização do PIN</span>
+                          <span className="font-mono text-foreground">{formatDateTime(session.pinUpdatedAt)}</span>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Duração do Modo Elevado</span>
+                        <span className="font-mono text-foreground">
+                          {Math.round((session.sudoTtlSeconds ?? 900) / 60)} min
+                        </span>
+                      </div>
                     </div>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Remover snippet ${s.name}`}
-                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                      disabled={deleteSnippet.isPending}
-                      onClick={async () => {
-                        if (await confirm(`Remover snippet "${s.name}"?`)) {
-                          deleteSnippet.mutate(s.id);
-                        }
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {sudoActive ? (
+                        <Button variant="outline" size="sm" onClick={() => void lockSudo()}>
+                          <Lock className="h-3.5 w-3.5" /> Bloquear Modo Elevado agora
+                        </Button>
+                      ) : (
+                        <Button variant="outline" size="sm" onClick={() => void requestSudo()}>
+                          <Shield className="h-3.5 w-3.5" />{' '}
+                          {session.pinConfigured ? 'Desbloquear Modo Elevado' : 'Criar e Ativar PIN'}
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-primary" />
+                  {session === undefined
+                    ? 'Meu PIN Pessoal'
+                    : session.pinConfigured
+                      ? 'Alterar Meu PIN Pessoal'
+                      : 'Criar Meu PIN Pessoal'}
+                </CardTitle>
+                <CardDescription>
+                  Armazenado com hash criptográfico scrypt no MongoDB Atlas + cache local 0600. Alterar o PIN revoga imediatamente sua sessão elevada atual.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {session === undefined ? (
+                  <Skeleton className="h-44 w-full" />
+                ) : (
+                  <form onSubmit={(e) => void handlePinSubmit(e)} className="space-y-3">
+                    {session.pinConfigured && (
+                      <div className="space-y-1">
+                        <label htmlFor="settings-current-pin" className="text-xs font-medium text-muted-foreground">
+                          PIN atual
+                        </label>
+                        <div className="relative">
+                          <Input
+                            id="settings-current-pin"
+                            type={showPins ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            value={currentPin}
+                            onChange={(e) => setCurrentPin(e.target.value)}
+                            placeholder="••••••"
+                            className="pr-10 font-mono"
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => setShowPins((v) => !v)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                            aria-label={showPins ? 'Ocultar PINs' : 'Mostrar PINs'}
+                          >
+                            {showPins ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <label htmlFor="settings-new-pin" className="text-xs font-medium text-muted-foreground">
+                        Novo PIN pessoal (mín. 6 caracteres, sem espaços)
+                      </label>
+                      <div className="relative">
+                        <Input
+                          id="settings-new-pin"
+                          type={showPins ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={newPin}
+                          onChange={(e) => setNewPin(e.target.value)}
+                          placeholder="••••••"
+                          className="pr-10 font-mono"
+                        />
+                        {!session.pinConfigured && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => setShowPins((v) => !v)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                            aria-label={showPins ? 'Ocultar PINs' : 'Mostrar PINs'}
+                          >
+                            {showPins ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="settings-confirm-pin" className="text-xs font-medium text-muted-foreground">
+                        Confirmar novo PIN
+                      </label>
+                      <Input
+                        id="settings-confirm-pin"
+                        type={showPins ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={confirmPin}
+                        onChange={(e) => setConfirmPin(e.target.value)}
+                        placeholder="••••••"
+                        className="font-mono"
+                      />
+                    </div>
+                    <Button type="submit" disabled={setupPin.isPending || changePin.isPending}>
+                      <Save className="h-4 w-4" />
+                      {session.pinConfigured ? 'Atualizar Meu PIN' : 'Salvar Meu PIN'}
                     </Button>
-                  </div>
-                ))
+                  </form>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {/* ABA 2: USUÁRIOS & ACESSOS (OWNER) */}
+        <TabsContent value="users">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-primary" />
+                Usuários Autorizados & PINs Individuais
+              </CardTitle>
+              <CardDescription>
+                Libere ou revogue e-mails em tempo real sem reiniciar o servidor. Cada pessoa cria seu próprio PIN pessoal no primeiro acesso — você nunca precisa compartilhar o seu.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
+                <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Lembrete: além de liberar o e-mail abaixo, adicione-o também na política{' '}
+                  <strong>Acesso Admin</strong> do Cloudflare Zero Trust para que ele receba o código OTP de login. Se um usuário esquecer o PIN, o Owner pode usar <strong>Resetar PIN</strong> sem ver o PIN anterior.
+                </span>
+              </div>
+
+              {isOwner ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (newEmail.trim()) addEmailMutation.mutate(newEmail.trim());
+                  }}
+                  className="flex flex-col gap-2 sm:flex-row"
+                >
+                  <Input
+                    type="email"
+                    placeholder="novo.operador@exemplo.com"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    className="shrink-0"
+                    disabled={!newEmail.trim() || addEmailMutation.isPending}
+                  >
+                    <Plus className="h-4 w-4" /> Liberar E-mail (PIN)
+                  </Button>
+                </form>
+              ) : (
+                <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  Somente o administrador principal (<strong>Owner</strong>) pode adicionar/revogar usuários ou resetar PINs.
+                </div>
               )}
-            </div>
-          </CardContent>
-        </Card>
-        </div>
-      </div>
+
+              {allowedEmailsQuery.isError ? (
+                <QueryErrorCard
+                  error={allowedEmailsQuery.error}
+                  title="Erro ao carregar whitelist de e-mails"
+                  onRetry={() => void allowedEmailsQuery.refetch()}
+                  isRetrying={allowedEmailsQuery.isFetching}
+                />
+              ) : allowedEmailsQuery.isLoading ? (
+                <Skeleton className="h-24 w-full" />
+              ) : (
+                <div className="divide-y rounded-lg border">
+                  {!allowedEmailsData?.emails.length ? (
+                    <p className="px-4 py-4 text-center text-xs text-muted-foreground">
+                      Nenhuma restrição adicional de e-mail configurada (qualquer usuário aprovado pelo Cloudflare Access pode entrar).
+                    </p>
+                  ) : (
+                    allowedEmailsData.emails.map((item) => {
+                      const isSelf = session?.email.toLowerCase() === item.email.toLowerCase();
+                      const isLocked = Boolean(item.pinLockedUntil);
+                      return (
+                        <div
+                          key={item.email}
+                          className="flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex min-w-0 items-center gap-2 font-mono text-xs">
+                              {item.isOwner ? (
+                                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                              ) : (
+                                <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                              )}
+                              <span className="truncate font-semibold text-foreground">{item.email}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant={item.isOwner ? 'secondary' : 'outline'} className="text-[10px]">
+                                {item.source === 'env'
+                                  ? 'Owner (.env)'
+                                  : item.isOwner
+                                    ? 'Owner'
+                                    : 'Operador'}
+                              </Badge>
+                              {isSelf && (
+                                <Badge variant="success" className="text-[10px]">
+                                  Você
+                                </Badge>
+                              )}
+                              {isLocked ? (
+                                <Badge variant="destructive" className="text-[10px]">
+                                  PIN Bloqueado (tentativas)
+                                </Badge>
+                              ) : item.pinConfigured ? (
+                                <Badge variant="success" className="text-[10px]">
+                                  PIN ativo
+                                </Badge>
+                              ) : item.pinResetRequired ? (
+                                <Badge variant="warning" className="text-[10px]">
+                                  Reset solicitado
+                                </Badge>
+                              ) : (
+                                <Badge variant="warning" className="text-[10px]">
+                                  Aguardando 1º PIN
+                                </Badge>
+                              )}
+                              {item.pinUpdatedAt && (
+                                <span className="text-[11px] text-muted-foreground">
+                                  Atualizado em {formatDateTime(item.pinUpdatedAt)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            {isOwner && !isSelf && (item.pinConfigured || isLocked) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 text-xs"
+                                disabled={resetPinMutation.isPending}
+                                onClick={async () => {
+                                  if (
+                                    await confirm(
+                                      `Resetar o PIN pessoal de ${item.email}? A sessão elevada atual desse usuário será revogada e ele precisará criar um novo PIN no próximo acesso.`,
+                                    )
+                                  ) {
+                                    resetPinMutation.mutate(item.email);
+                                  }
+                                }}
+                              >
+                                <RotateCcw className="h-3 w-3" /> Resetar PIN
+                              </Button>
+                            )}
+
+                            {isOwner && item.removable && !isSelf ? (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 text-xs text-muted-foreground hover:text-destructive"
+                                disabled={removeEmailMutation.isPending}
+                                aria-label={`Revogar acesso de ${item.email}`}
+                                onClick={async () => {
+                                  if (
+                                    await confirm(
+                                      `Revogar o acesso do e-mail ${item.email} e apagar o PIN pessoal associado?`,
+                                    )
+                                  ) {
+                                    removeEmailMutation.mutate(item.email);
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Revogar
+                              </Button>
+                            ) : (
+                              <span className="px-1 text-[11px] text-muted-foreground">
+                                {item.isOwner || isSelf ? 'Protegido' : 'Somente leitura'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* ABA 3: PREFERÊNCIAS GLOBAIS DO PAINEL */}
+        <TabsContent value="preferences">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4 text-primary" />
+                Preferências Globais do Painel
+              </CardTitle>
+              <CardDescription>
+                Personalize o tempo de validade do Modo Elevado (PIN), fuso horário, motor padrão de deploy e dicas didáticas para iniciantes.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {prefsQuery.isError ? (
+                <QueryErrorCard
+                  error={prefsQuery.error}
+                  title="Erro ao carregar preferências"
+                  onRetry={() => void prefsQuery.refetch()}
+                  isRetrying={prefsQuery.isFetching}
+                />
+              ) : prefsQuery.isLoading ? (
+                <Skeleton className="h-56 w-full" />
+              ) : (
+                <form onSubmit={(e) => void handleSavePrefs(e)} className="space-y-5">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label htmlFor="pref-sudo-ttl" className="text-xs font-medium text-foreground">
+                        Duração do Modo Elevado (PIN)
+                      </label>
+                      <select
+                        id="pref-sudo-ttl"
+                        disabled={!isOwner}
+                        value={sudoTtlSeconds}
+                        onChange={(e) => setSudoTtlSeconds(Number(e.target.value))}
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                      >
+                        {SUDO_TTL_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Tempo até o PIN expirar automaticamente após desbloquear ações críticas.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="pref-retention" className="text-xs font-medium text-foreground">
+                        Retenção de Métricas Históricas
+                      </label>
+                      <select
+                        id="pref-retention"
+                        disabled={!isOwner}
+                        value={metricsRetentionDays}
+                        onChange={(e) => setMetricsRetentionDays(Number(e.target.value))}
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                      >
+                        {RETENTION_OPTIONS.map((days) => (
+                          <option key={days} value={days}>
+                            {days} dias no MongoDB Atlas
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Janela de retenção para histórico de CPU, RAM, Disco e gráficos.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="pref-tz" className="text-xs font-medium text-foreground">
+                        Fuso Horário de Exibição
+                      </label>
+                      <select
+                        id="pref-tz"
+                        disabled={!isOwner}
+                        value={COMMON_TIMEZONES.includes(displayTimezone) ? displayTimezone : 'UTC'}
+                        onChange={(e) => setDisplayTimezone(e.target.value)}
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs"
+                      >
+                        {COMMON_TIMEZONES.map((tz) => (
+                          <option key={tz} value={tz}>
+                            {tz}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Usado para traduzir agendamentos UTC (como backups automáticos) para o seu horário local.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="pref-runtime" className="text-xs font-medium text-foreground">
+                        Motor Padrão na App Store & Deploy
+                      </label>
+                      <select
+                        id="pref-runtime"
+                        disabled={!isOwner}
+                        value={defaultDeployRuntime}
+                        onChange={(e) => setDefaultDeployRuntime(e.target.value as DefaultDeployRuntime)}
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                      >
+                        <option value="auto">Automático (detectar K3s / Docker)</option>
+                        <option value="k3s">Kubernetes (K3s)</option>
+                        <option value="docker">Docker Compose</option>
+                      </select>
+                      <p className="text-[11px] text-muted-foreground">
+                        Escolhe qual runtime vem pré-selecionado ao subir novos aplicativos pelo assistente.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/30 p-3.5">
+                    <div className="space-y-0.5">
+                      <label htmlFor="pref-tips" className="text-xs font-semibold text-foreground">
+                        Exibir dicas explicativas para iniciantes (ícones de ajuda ?)
+                      </label>
+                      <p className="text-[11px] text-muted-foreground">
+                        Mostra explicações rápidas em português simples sobre termos como Pod, Ingress, PVC, Cron, Fail2Ban e Chmod.
+                      </p>
+                    </div>
+                    <Switch
+                      id="pref-tips"
+                      disabled={!isOwner}
+                      checked={showBeginnerTips}
+                      onCheckedChange={setShowBeginnerTips}
+                    />
+                  </div>
+
+                  {isOwner ? (
+                    <Button type="submit" disabled={updatePrefs.isPending}>
+                      <Save className="h-4 w-4" />
+                      {updatePrefs.isPending ? 'Salvando...' : 'Salvar Preferências (PIN)'}
+                    </Button>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Somente o Owner pode alterar as preferências globais do painel.
+                    </p>
+                  )}
+                </form>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* ABA 4: SNIPPETS & INTEGRAÇÕES */}
+        <TabsContent value="snippets">
+          <div className="grid items-start gap-6 lg:grid-cols-3">
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <CardTitle className="flex items-center justify-between gap-2">
+                  <span>Snippets de Comandos (MongoDB Atlas)</span>
+                  {editingSnippetId && (
+                    <Badge variant="warning" className="text-[10px]">
+                      Editando snippet
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CardDescription>
+                  Atalhos reutilizáveis para Terminal Host, Kubernetes, Docker e Console RCON.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <form onSubmit={handleSnippetSubmit} className="space-y-2.5 rounded-lg border bg-muted/20 p-3">
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input
+                      placeholder="Nome do snippet (ex: Status K3s)"
+                      value={snipName}
+                      onChange={(e) => setSnipName(e.target.value)}
+                    />
+                    <select
+                      aria-label="Categoria do snippet"
+                      value={snipCategory}
+                      onChange={(e) => setSnipCategory(e.target.value as SnippetCategory)}
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:w-32"
+                    >
+                      <option value="host">Host</option>
+                      <option value="k8s">K8s</option>
+                      <option value="docker">Docker</option>
+                      <option value="rcon">RCON</option>
+                    </select>
+                  </div>
+                  <Input
+                    placeholder="Comando (ex: systemctl status k3s --no-pager)"
+                    value={snipCmd}
+                    onChange={(e) => setSnipCmd(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                      <Switch checked={snipRequiresSudo} onCheckedChange={setSnipRequiresSudo} />
+                      <span>Indicar que exige sudo / root</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {editingSnippetId && (
+                        <Button type="button" variant="outline" size="sm" onClick={resetSnippetForm}>
+                          <X className="h-3.5 w-3.5" /> Cancelar
+                        </Button>
+                      )}
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={
+                          !snipName.trim() ||
+                          !snipCmd.trim() ||
+                          createSnippet.isPending ||
+                          updateSnippet.isPending
+                        }
+                      >
+                        {editingSnippetId ? (
+                          <>
+                            <Check className="h-4 w-4" /> Atualizar
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="h-4 w-4" /> Salvar
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+
+                {/* Filtros de busca */}
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      placeholder="Filtrar snippets por nome ou comando..."
+                      value={snipSearch}
+                      onChange={(e) => setSnipSearch(e.target.value)}
+                      className="h-8 pl-8 text-xs"
+                    />
+                  </div>
+                  <select
+                    aria-label="Filtrar por categoria"
+                    value={snipCatFilter}
+                    onChange={(e) => setSnipCatFilter(e.target.value as SnippetCategory | 'all')}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="all">Todas categorias</option>
+                    <option value="host">Host</option>
+                    <option value="k8s">K8s</option>
+                    <option value="docker">Docker</option>
+                    <option value="rcon">RCON</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2">
+                  {snippetsQuery.isError ? (
+                    <QueryErrorCard
+                      error={snippetsQuery.error}
+                      title="Erro ao carregar snippets"
+                      onRetry={() => void snippetsQuery.refetch()}
+                      isRetrying={snippetsQuery.isFetching}
+                    />
+                  ) : snippetsQuery.isLoading ? (
+                    <Skeleton className="h-24 w-full" />
+                  ) : snippetsPagination.pageItems.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-muted-foreground">
+                      {snippets.length === 0
+                        ? 'Nenhum snippet salvo ainda.'
+                        : 'Nenhum snippet encontrado para o filtro atual.'}
+                    </p>
+                  ) : (
+                    <>
+                      {snippetsPagination.pageItems.map((s) => (
+                        <div
+                          key={s.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-medium">{s.name}</span>
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {s.category}
+                              </Badge>
+                              {s.requiresSudo && (
+                                <Badge variant="warning" className="font-mono text-[10px]">
+                                  sudo
+                                </Badge>
+                              )}
+                            </div>
+                            <code className="block truncate font-mono text-xs text-muted-foreground">
+                              {s.command}
+                            </code>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Editar snippet ${s.name}`}
+                              title="Editar snippet"
+                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                              onClick={() => startEditSnippet(s)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Remover snippet ${s.name}`}
+                              title="Remover snippet"
+                              className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                              disabled={deleteSnippet.isPending}
+                              onClick={async () => {
+                                if (await confirm(`Remover snippet "${s.name}"?`)) {
+                                  deleteSnippet.mutate(s.id);
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                      <DataTablePagination
+                        page={snippetsPagination.page}
+                        pageSize={snippetsPagination.pageSize}
+                        total={snippetsPagination.total}
+                        onPageChange={snippetsPagination.setPage}
+                        onPageSizeChange={snippetsPagination.setPageSize}
+                        pageSizeOptions={[8, 16, 32]}
+                        hideWhenSinglePage
+                      />
+                    </>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Integrações do Painel</CardTitle>
+                <CardDescription>
+                  Atalhos rápidos para os módulos externos conectados a esta VM.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5 text-xs">
+                <div className="flex items-center justify-between rounded-lg border px-3 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <Database className="h-4 w-4 text-emerald-500" />
+                    <span className="font-medium">MongoDB Atlas</span>
+                  </div>
+                  <Badge variant={mongoStatus === 'connected' ? 'success' : 'secondary'}>
+                    {mongoStatus}
+                  </Badge>
+                </div>
+
+                <Link
+                  to="/monitoring?tab=cloudflare"
+                  className="flex items-center justify-between rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent/50"
+                >
+                  <div className="flex items-center gap-2">
+                    <Cloud className="h-4 w-4 text-sky-500" />
+                    <div>
+                      <p className="font-medium text-foreground">Cloudflare Tunnel & DNS</p>
+                      <p className="text-[11px] text-muted-foreground">Rotas públicas e CNAMEs</p>
+                    </div>
+                  </div>
+                  <span className="text-primary">Abrir →</span>
+                </Link>
+
+                <Link
+                  to="/monitoring?tab=alerts"
+                  className="flex items-center justify-between rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent/50"
+                >
+                  <div className="flex items-center gap-2">
+                    <Bell className="h-4 w-4 text-amber-500" />
+                    <div>
+                      <p className="font-medium text-foreground">Alertas Discord & Telegram</p>
+                      <p className="text-[11px] text-muted-foreground">Regras de CPU, RAM, Disco e Pods</p>
+                    </div>
+                  </div>
+                  <span className="text-primary">Abrir →</span>
+                </Link>
+
+                <Link
+                  to="/backups"
+                  className="flex items-center justify-between rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent/50"
+                >
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="h-4 w-4 text-violet-500" />
+                    <div>
+                      <p className="font-medium text-foreground">Backups S3 / R2</p>
+                      <p className="text-[11px] text-muted-foreground">Snapshots off-site automáticos</p>
+                    </div>
+                  </div>
+                  <span className="text-primary">Abrir →</span>
+                </Link>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
