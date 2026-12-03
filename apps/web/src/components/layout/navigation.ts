@@ -20,6 +20,7 @@ import {
   Package,
   Rocket,
   Server,
+  Store,
   Terminal,
   type LucideIcon,
 } from 'lucide-react';
@@ -209,6 +210,25 @@ export const NAV_SECTIONS: NavSection[] = [
     id: 'apps',
     title: 'Aplicações',
     items: [
+      {
+        label: 'App Store & Deploy',
+        path: '/deploy',
+        icon: Store,
+        keywords: [
+          'appstore',
+          'subir',
+          'deploy',
+          'instalar',
+          'wizard',
+          'n8n',
+          'postgres',
+          'grafana',
+          'wordpress',
+          'docker',
+          'k3s',
+          'https',
+        ],
+      },
       {
         label: 'Hub Minecraft',
         path: '/minecraft',

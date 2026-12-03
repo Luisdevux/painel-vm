@@ -13,3 +13,4 @@ export * from './schemas/alerts.schema.js';
 export * from './schemas/git.schema.js';
 export * from './schemas/backups.schema.js';
 export * from './schemas/databases.schema.js';
+export * from './schemas/deploy.schema.js';

@@ -779,4 +779,44 @@ describe('API Integration (Fase 1)', () => {
     expect(blockedDelete.statusCode).toBe(403);
     expect(blockedDelete.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
+
+  it('expõe App Store & Deploy Guiado (catalog, preview) e protege launch/undeploy com PIN', async () => {
+    const cat = await ctx.app.inject({ method: 'GET', url: '/api/deploy/catalog' });
+    expect(cat.statusCode).toBe(200);
+    expect(cat.json().items.length).toBeGreaterThanOrEqual(8);
+    expect(cat.json()).toHaveProperty('runtimes');
+
+    const preview = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/deploy/preview',
+      payload: {
+        runtime: 'k3s',
+        templateId: 'n8n',
+        name: 'demo-n8n',
+        namespace: 'apps',
+        image: 'n8nio/n8n:latest',
+        port: 5678,
+        enableStorage: true,
+        exposePublic: true,
+        publicHostname: 'n8n.exemplo.com',
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().files[0].content).toContain('kind: Deployment');
+    expect(preview.json().files[0].content).toContain('kind: Ingress');
+
+    const blockedLaunch = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/deploy/launch',
+      payload: {
+        runtime: 'k3s',
+        templateId: 'n8n',
+        name: 'demo-n8n',
+        image: 'n8nio/n8n:latest',
+        port: 5678,
+      },
+    });
+    expect(blockedLaunch.statusCode).toBe(403);
+    expect(blockedLaunch.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });

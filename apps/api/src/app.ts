@@ -9,7 +9,9 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { AppCatalogService } from './application/apps/app-catalog.service.js';
 import { DatabaseService } from './application/apps/database.service.js';
+import { GuidedDeployService } from './application/apps/guided-deploy.service.js';
 import { MinecraftService } from './application/apps/minecraft.service.js';
 import { ProjectsService } from './application/apps/projects.service.js';
 import { AuditService } from './application/audit/audit.service.js';
@@ -60,6 +62,7 @@ import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerBackupsRoutes } from './presentation/routes/backups.routes.js';
 import { registerDatabasesRoutes } from './presentation/routes/databases.routes.js';
+import { registerDeployRoutes } from './presentation/routes/deploy.routes.js';
 import { registerDockerRoutes } from './presentation/routes/docker.routes.js';
 import { registerFilesRoutes } from './presentation/routes/files.routes.js';
 import { registerGitRoutes } from './presentation/routes/git.routes.js';
@@ -230,6 +233,18 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const projectsService = new ProjectsService(k8sCluster, k8sWorkloads, k8sConfigNet);
   const snippets = new SnippetsService(mongo);
   const cloudflareApiService = new CloudflareApiService(encryptedSettings);
+  const appCatalogService = new AppCatalogService();
+  const guidedDeployService = new GuidedDeployService({
+    catalog: appCatalogService,
+    k8sProvider,
+    k8sCluster,
+    k8sYaml,
+    dockerService,
+    dockerCompose: dockerComposeService,
+    cloudflareMonitor,
+    cloudflareApi: cloudflareApiService,
+    healthChecks: healthCheckService,
+  });
   const backupService = new BackupService(
     encryptedSettings,
     mongo,
@@ -330,6 +345,11 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerAppsRoutes(protectedApp, {
       minecraft: minecraftService,
       projects: projectsService,
+      audit,
+    });
+    await registerDeployRoutes(protectedApp, {
+      catalog: appCatalogService,
+      deploy: guidedDeployService,
       audit,
     });
     await registerHostTerminalWs(protectedApp, {

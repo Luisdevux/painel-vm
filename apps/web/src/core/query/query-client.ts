@@ -95,6 +95,10 @@ export const queryKeys = {
     minecraftJson: (fileName: string) => ['apps', 'minecraft', 'json', fileName] as const,
     minecraftBackups: ['apps', 'minecraft', 'backups'] as const,
   },
+  deploy: {
+    catalog: ['deploy', 'catalog'] as const,
+    managedApps: ['deploy', 'apps'] as const,
+  },
   audit: {
     list: (params: Record<string, unknown> | number) => ['audit', 'list', params] as const,
   },

@@ -66,6 +66,11 @@ const DockerResourcesPage = lazy(() =>
 const FilesPage = lazy(() =>
   import('@/features/files/pages/FilesPage').then((m) => ({ default: m.FilesPage })),
 );
+const AppStoreDeployPage = lazy(() =>
+  import('@/features/deploy/pages/AppStoreDeployPage').then((m) => ({
+    default: m.AppStoreDeployPage,
+  })),
+);
 const MinecraftHubPage = lazy(() =>
   import('@/features/apps/pages/MinecraftHubPage').then((m) => ({ default: m.MinecraftHubPage })),
 );
@@ -118,6 +123,7 @@ function RoutedContent() {
           <Route path="/docker/stacks" element={<DockerStacksPage />} />
           <Route path="/docker/resources" element={<DockerResourcesPage />} />
           <Route path="/files" element={<FilesPage />} />
+          <Route path="/deploy" element={<AppStoreDeployPage />} />
           <Route path="/minecraft" element={<MinecraftHubPage />} />
           <Route path="/projects" element={<ProjectsHubPage />} />
           <Route path="/databases" element={<DatabasesPage />} />

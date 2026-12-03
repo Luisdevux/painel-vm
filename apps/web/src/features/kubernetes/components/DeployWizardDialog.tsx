@@ -51,8 +51,26 @@ export function DeployWizardDialog({
   const [showPreview, setShowPreview] = useState(false);
 
   useEffect(() => {
-    if (open && defaultNamespace) {
-      setNamespace(defaultNamespace);
+    if (open) {
+      if (defaultNamespace) setNamespace(defaultNamespace);
+    } else {
+      setName('');
+      setImage('nginx:alpine');
+      setReplicas('1');
+      setPort('80');
+      setCpuReq('50m');
+      setMemReq('64Mi');
+      setCpuLim('300m');
+      setMemLim('256Mi');
+      setEnvText('');
+      setImagePullSecret('');
+      setCreateService(true);
+      setCreateIngress(false);
+      setIngressHost('');
+      setCreatePvc(false);
+      setPvcSize('1Gi');
+      setPvcMountPath('/data');
+      setShowPreview(false);
     }
   }, [open, defaultNamespace]);
 
@@ -93,7 +111,7 @@ spec:
     const envYaml =
       envPairs.length > 0
         ? `\n          env:\n${envPairs
-            .map((e) => `            - name: ${e.key}\n              value: ${JSON.stringify(e.value)}`)
+            .map((e) => `            - name: ${JSON.stringify(e.key)}\n              value: ${JSON.stringify(e.value)}`)
             .join('\n')}`
         : '';
 
@@ -128,7 +146,7 @@ spec:
     spec:${pullSecYaml}
       containers:
         - name: ${safeName}
-          image: ${image.trim() || 'nginx:alpine'}
+          image: ${JSON.stringify(image.trim() || 'nginx:alpine')}
           ports:
             - containerPort: ${portNum}${envYaml}${volMountYaml}
           resources:
@@ -164,7 +182,7 @@ metadata:
 spec:
   ingressClassName: traefik
   rules:
-    - host: ${ingressHost.trim()}
+    - host: ${JSON.stringify(ingressHost.trim())}
       http:
         paths:
           - path: /
@@ -196,6 +214,8 @@ spec:
     pvcSize,
     pvcMountPath,
   ]);
+
+  const ingressHostMissing = createIngress && !ingressHost.trim();
 
   const deployMutation = useMutation({
     mutationFn: (dryRun: boolean) => k8sApi.applyYaml({ yaml: generatedYaml, dryRun }),
@@ -332,8 +352,14 @@ spec:
 
           <div className="space-y-2 rounded-lg border p-3">
             <div className="flex items-center justify-between">
-              <span>Criar Service ClusterIP</span>
-              <Switch checked={createService || createIngress} onCheckedChange={setCreateService} />
+              <span className={createIngress ? 'text-muted-foreground' : ''}>
+                Criar Service ClusterIP {createIngress ? '(obrigatório com Ingress)' : ''}
+              </span>
+              <Switch
+                checked={createService || createIngress}
+                disabled={createIngress}
+                onCheckedChange={setCreateService}
+              />
             </div>
             <div className="flex items-center justify-between">
               <span>Criar Ingress Traefik (HTTP/HTTPS)</span>
@@ -393,13 +419,13 @@ spec:
           </Button>
           <Button
             variant="outline"
-            disabled={!name.trim() || !image.trim() || deployMutation.isPending}
+            disabled={!name.trim() || !image.trim() || ingressHostMissing || deployMutation.isPending}
             onClick={() => deployMutation.mutate(true)}
           >
             Validar (Dry-Run)
           </Button>
           <Button
-            disabled={!name.trim() || !image.trim() || deployMutation.isPending}
+            disabled={!name.trim() || !image.trim() || ingressHostMissing || deployMutation.isPending}
             onClick={() => deployMutation.mutate(false)}
           >
             <Rocket className="h-3.5 w-3.5" /> Implantar (PIN)
