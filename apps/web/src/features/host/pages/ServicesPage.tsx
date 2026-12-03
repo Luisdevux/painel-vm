@@ -309,29 +309,45 @@ export function ServicesPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {(['all', 'service', 'timer'] as const).map((t) => (
-                <Button
-                  key={t}
-                  size="sm"
-                  variant={typeFilter === t ? 'secondary' : 'outline'}
-                  className="h-8 text-xs"
-                  onClick={() => setTypeFilter(t)}
-                >
-                  {t === 'all' ? 'Todos tipos' : t === 'service' ? '.service' : '.timer'}
-                </Button>
-              ))}
-              {(['all', 'active', 'failed', 'inactive'] as const).map((st) => (
-                <Button
-                  key={st}
-                  size="sm"
-                  variant={stateFilter === st ? 'default' : 'outline'}
-                  className="h-8 text-xs capitalize"
-                  onClick={() => setStateFilter(st)}
-                >
-                  {st}
-                </Button>
-              ))}
-              <Button size="sm" variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+              <div className="flex items-center rounded-md border bg-card p-0.5">
+                {(['all', 'service', 'timer'] as const).map((t) => (
+                  <Button
+                    key={t}
+                    size="sm"
+                    variant={typeFilter === t ? 'secondary' : 'ghost'}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => setTypeFilter(t)}
+                  >
+                    {t === 'all' ? 'Todos tipos' : t === 'service' ? '.service' : '.timer'}
+                  </Button>
+                ))}
+              </div>
+              <div className="flex items-center rounded-md border bg-card p-0.5">
+                {(['all', 'active', 'failed', 'inactive'] as const).map((st) => (
+                  <Button
+                    key={st}
+                    size="sm"
+                    variant={stateFilter === st ? 'default' : 'ghost'}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => setStateFilter(st)}
+                  >
+                    {st === 'all'
+                      ? 'Todos'
+                      : st === 'active'
+                        ? 'Ativos'
+                        : st === 'failed'
+                          ? 'Falhos'
+                          : 'Inativos'}
+                  </Button>
+                ))}
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label="Atualizar lista de serviços"
+                onClick={() => void refetch()}
+                disabled={isFetching}
+              >
                 <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
               </Button>
             </div>

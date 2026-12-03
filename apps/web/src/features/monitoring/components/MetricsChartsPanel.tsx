@@ -267,7 +267,7 @@ export function MetricsChartsPanel() {
               <CardDescription>Total vs. System e I/O Wait</CardDescription>
             </CardHeader>
             <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={236} minWidth={0}>
                 <AreaChart data={chartData} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
                   <defs>
                     <linearGradient id="cpuGrad" x1="0" y1="0" x2="0" y2="1">
@@ -302,7 +302,7 @@ export function MetricsChartsPanel() {
               <CardDescription>Consumo efetivo (sem cache recuperável) vs. uso de Swapfile</CardDescription>
             </CardHeader>
             <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={236} minWidth={0}>
                 <AreaChart data={chartData} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
                   <defs>
                     <linearGradient id="memGrad" x1="0" y1="0" x2="0" y2="1">
@@ -343,7 +343,7 @@ export function MetricsChartsPanel() {
               <CardDescription>Throughput de bloco em tempo real via /proc/diskstats</CardDescription>
             </CardHeader>
             <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={236} minWidth={0}>
                 <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="diskReadGrad" x1="0" y1="0" x2="0" y2="1">
@@ -385,7 +385,7 @@ export function MetricsChartsPanel() {
               <CardDescription>Tendência de ocupação da partição raiz (alerta padrão em 85%)</CardDescription>
             </CardHeader>
             <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={236} minWidth={0}>
                 <AreaChart data={chartData} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
                   <defs>
                     <linearGradient id="diskPctGrad" x1="0" y1="0" x2="0" y2="1">
@@ -418,7 +418,7 @@ export function MetricsChartsPanel() {
               <CardDescription>Taxa agregada das interfaces externas da VM</CardDescription>
             </CardHeader>
             <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={236} minWidth={0}>
                 <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="rxGrad" x1="0" y1="0" x2="0" y2="1">
@@ -456,7 +456,7 @@ export function MetricsChartsPanel() {
               <CardDescription>Linha tracejada indica o limiar 1.20 do Oracle Keep-Alive</CardDescription>
             </CardHeader>
             <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={236} minWidth={0}>
                 <LineChart data={chartData} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
                   <XAxis dataKey="time" tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} minTickGap={24} />
@@ -504,14 +504,14 @@ export function MetricsChartsPanel() {
               <div className="space-y-1.5 font-mono text-xs tabular-nums">
                 {topConsumers.data.processes.slice(0, 8).map((p) => (
                   <div key={p.pid} className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5">
-                    <div className="min-w-0 truncate">
-                      <span className="text-muted-foreground">#{p.pid}</span>{' '}
-                      <span className="font-semibold" title={p.command}>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0 text-muted-foreground">#{p.pid}</span>
+                      <span className="min-w-0 truncate font-semibold" title={p.command}>
                         {p.command.slice(0, 48)}
                       </span>
                     </div>
                     <div className="shrink-0 text-right">
-                      <span className="text-sky-400">{p.cpuPercent.toFixed(1)}%</span> ·{' '}
+                      <span className="text-sky-600 dark:text-sky-400">{p.cpuPercent.toFixed(1)}%</span> ·{' '}
                       <span>{formatBytes(p.rssBytes)}</span>
                     </div>
                   </div>
@@ -547,12 +547,14 @@ export function MetricsChartsPanel() {
                     key={`${pod.namespace}-${pod.name}`}
                     className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5"
                   >
-                    <div className="min-w-0 truncate">
-                      <span className="text-muted-foreground">{pod.namespace}/</span>
-                      <span className="font-semibold">{pod.name}</span>
+                    <div className="flex min-w-0 items-center">
+                      <span className="shrink-0 text-muted-foreground">{pod.namespace}/</span>
+                      <span className="min-w-0 truncate font-semibold" title={pod.name}>
+                        {pod.name}
+                      </span>
                     </div>
                     <div className="shrink-0 text-right">
-                      <span className="text-sky-400">{pod.cpuUsage ?? '—'}</span> ·{' '}
+                      <span className="text-sky-600 dark:text-sky-400">{pod.cpuUsage ?? '—'}</span> ·{' '}
                       <span>{pod.memUsage ?? '—'}</span>
                     </div>
                   </div>

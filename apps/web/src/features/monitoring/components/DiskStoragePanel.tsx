@@ -37,8 +37,8 @@ export function DiskStoragePanel() {
     <div className="space-y-4">
       {/* Ações de limpeza */}
       <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
+        <CardHeader className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="min-w-0">
             <CardTitle className="flex items-center gap-2">
               <HardDrive className="h-4 w-4" />
               Espaço Recuperável & Manutenção
@@ -47,14 +47,15 @@ export function DiskStoragePanel() {
               Ações de limpeza exigem desbloqueio via PIN (modo elevado) e ficam registradas em Auditoria.
             </CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="outline" className="h-8 px-2.5 text-xs" onClick={() => void refetch()} disabled={isFetching}>
               <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
               Reescanear
             </Button>
             <Button
               size="sm"
               variant="outline"
+              className="h-8 px-2.5 text-xs"
               disabled={cleanup.isPending}
               onClick={async () => {
                 if (
@@ -74,6 +75,7 @@ export function DiskStoragePanel() {
             <Button
               size="sm"
               variant="outline"
+              className="h-8 px-2.5 text-xs"
               disabled={cleanup.isPending}
               onClick={async () => {
                 if (
@@ -93,6 +95,7 @@ export function DiskStoragePanel() {
             <Button
               size="sm"
               variant="outline"
+              className="h-8 px-2.5 text-xs"
               disabled={cleanup.isPending}
               onClick={async () => {
                 if (
@@ -112,6 +115,7 @@ export function DiskStoragePanel() {
             <Button
               size="sm"
               variant="destructive"
+              className="h-8 px-2.5 text-xs"
               disabled={cleanup.isPending}
               onClick={async () => {
                 if (

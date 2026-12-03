@@ -137,7 +137,6 @@ export function SystemMaintenancePage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Sistema & Manutenção"
         description="Identidade do servidor, fuso horário, Swapfile, /etc/hosts, Oracle Keep-Alive, logs do kernel (dmesg) e reinicialização."
         actions={
@@ -167,7 +166,7 @@ export function SystemMaintenancePage() {
       )}
 
       <Tabs defaultValue="system" className="space-y-4">
-        <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+        <TabsList>
           <TabsTrigger value="system" className="gap-1.5">
             <HardDrive className="h-3.5 w-3.5" /> Sistema, Swap &amp; Keep-Alive
           </TabsTrigger>

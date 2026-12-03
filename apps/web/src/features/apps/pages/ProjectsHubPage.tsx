@@ -92,7 +92,6 @@ export function ProjectsHubPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Hub Projetos & CI/CD"
         description="Visão consolidada e automática de todos os namespaces de aplicação, rotas HTTPS e runners descobertos no K3s."
         actions={
@@ -103,7 +102,7 @@ export function ProjectsHubPage() {
       />
 
       {/* KPIs */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <Card>
           <CardHeader className="pb-1">
             <CardTitle className="text-xs font-medium text-muted-foreground">Projetos (Namespaces)</CardTitle>

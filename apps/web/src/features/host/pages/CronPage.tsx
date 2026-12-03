@@ -56,7 +56,11 @@ export function describeCronExpression(expr: string): string {
   if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === '*' && mon === '*') {
     const timeStr = `${hour.padStart(2, '0')}:${min.padStart(2, '0')}`;
     if (dow === '*') return `Executa todo dia às ${timeStr}.`;
-    if (/^[0-6]$/.test(dow)) return `Executa toda ${WEEKDAYS[Number(dow)]} às ${timeStr}.`;
+    if (/^[0-6]$/.test(dow)) {
+      const idx = Number(dow);
+      const art = idx === 0 || idx === 6 ? 'todo' : 'toda';
+      return `Executa ${art} ${WEEKDAYS[idx]} às ${timeStr}.`;
+    }
   }
   return `Agendamento personalizado: min=${min}, hora=${hour}, dia=${dom}, mês=${mon}, semana=${dow}.`;
 }
@@ -179,7 +183,6 @@ export function CronPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        className="mb-0"
         title="Cron & Agendamentos"
         description={`Crie, edite, pause e teste tarefas agendadas da crontab do usuário ${data?.user ?? 'ubuntu'} sem abrir terminal SSH.`}
       />
@@ -300,7 +303,7 @@ export function CronPage() {
                 {pagination.pageItems.map((job) => (
                   <div
                     key={`${job.index}-${job.raw}`}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5"
+                    className="flex flex-col gap-3 rounded-lg border p-3.5 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">

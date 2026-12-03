@@ -131,7 +131,6 @@ export function DockerStacksPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Docker Compose Stacks"
         description="Descubra, crie e opere stacks docker-compose.yml + .env com validação YAML segura (CORE_SCHEMA) e execução sem shell."
         actions={

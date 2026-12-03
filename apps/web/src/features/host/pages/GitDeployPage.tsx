@@ -181,7 +181,6 @@ export function GitDeployPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        className="mb-0"
         title="Git Hub & Auto-Deploy do Painel"
         description="Atualize o próprio painel com 1 clique (systemd-run), faça rollback e opere repositórios em /aplicacoes sem SSH."
         actions={
@@ -291,12 +290,12 @@ export function GitDeployPage() {
                 {su.recentCommits.map((c, idx) => (
                   <div
                     key={c.hash}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-xs"
+                    className="flex flex-col gap-2 rounded border px-2.5 py-2 font-mono text-xs sm:flex-row sm:items-center sm:justify-between"
                   >
-                    <div className="min-w-0 flex-1 truncate">
+                    <div className="min-w-0 flex-1 break-words">
                       <span className="font-semibold text-primary">{c.shortHash}</span>{' '}
                       <span>{c.subject}</span>
-                      <span className="ml-2 text-[10px] text-muted-foreground">
+                      <span className="ml-2 whitespace-nowrap text-[10px] text-muted-foreground">
                         {formatDateTime(c.date)}
                       </span>
                     </div>
@@ -383,7 +382,7 @@ export function GitDeployPage() {
                 </Button>
               </div>
               {sshIdentityQuery.data.fingerprint && (
-                <div className="font-mono text-[11px] text-muted-foreground">
+                <div className="break-all font-mono text-[11px] text-muted-foreground">
                   Fingerprint: {sshIdentityQuery.data.fingerprint}
                 </div>
               )}

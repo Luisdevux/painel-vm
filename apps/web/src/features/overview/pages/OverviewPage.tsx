@@ -100,7 +100,6 @@ export function OverviewPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        className="mb-0"
         title="Visão Geral da VM"
         description="Telemetria em tempo real, saúde do ecossistema e segurança do host Oracle ARM64."
         actions={
@@ -287,7 +286,7 @@ export function OverviewPage() {
               <Skeleton className="h-14 w-full" />
             ) : (
               <>
-                <div className="flex items-baseline justify-between">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                   <span className="font-mono text-3xl font-bold tabular-nums">
                     {metrics.memory.usedPercent.toFixed(1)}%
                   </span>
@@ -317,7 +316,7 @@ export function OverviewPage() {
               <Skeleton className="h-14 w-full" />
             ) : (
               <>
-                <div className="flex items-baseline justify-between">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                   <span className="font-mono text-3xl font-bold tabular-nums">
                     {metrics.disk.totalBytes > 0 ? `${metrics.disk.usedPercent.toFixed(1)}%` : '—'}
                   </span>

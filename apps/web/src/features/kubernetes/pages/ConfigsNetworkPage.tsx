@@ -475,11 +475,11 @@ export function ConfigsNetworkPage() {
         title="Configs, Secrets & Rede K3s"
         description="Gestão segura de ConfigMaps, Secrets mascarados por padrão, Ingresses Traefik e Services."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex max-w-full items-center gap-2">
             <select
               value={selectedNs}
               onChange={(e) => setSelectedNs(e.target.value)}
-              className="h-9 rounded-md border border-input bg-background px-3 font-mono text-xs"
+              className="h-9 min-w-0 max-w-full flex-1 rounded-md border border-input bg-background px-3 font-mono text-xs sm:flex-initial"
             >
               <option value="all">Todos namespaces (Configs: {activeSingleNs})</option>
               {namespaces.map((ns) => (

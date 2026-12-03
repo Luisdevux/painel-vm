@@ -9,7 +9,6 @@ export function DomainsCloudflarePage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Domínios & Cloudflare Tunnel"
         description="Publique aplicações com HTTPS automático, gerencie rotas do túnel e registros DNS sem abrir portas no firewall da VM."
         actions={

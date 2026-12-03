@@ -475,7 +475,7 @@ export function MinecraftHubPage() {
           {/* Barra de Status & Energia */}
           <Card>
             <CardContent className="flex flex-col gap-4 p-4 lg:flex-row lg:items-center lg:justify-between">
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Gamepad2 className="h-4 w-4 text-primary" />
                   <span className="font-mono text-sm font-semibold">
@@ -496,7 +496,7 @@ export function MinecraftHubPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
                   size="sm"
                   variant="outline"

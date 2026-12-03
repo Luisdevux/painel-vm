@@ -213,7 +213,6 @@ export function DockerContainersPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Docker Containers"
         description="Gestão completa via Docker Engine API (/var/run/docker.sock): ciclo de vida, CPU/RAM, Inspect, Logs e Exec TTY."
         actions={

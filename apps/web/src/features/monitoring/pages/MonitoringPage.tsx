@@ -45,7 +45,7 @@ export function MonitoringPage() {
       />
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
-        <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+        <TabsList>
           <TabsTrigger value="metrics" className="gap-1.5">
             <Activity className="h-3.5 w-3.5" />
             Séries Temporais &amp; Live

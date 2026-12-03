@@ -158,7 +158,6 @@ export function PackagesPowerPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Pacotes APT (Ubuntu)"
         description="Atualizações de segurança com stream em tempo real via WebSocket, reparo de dependências (-f) e busca/instalação de pacotes."
         actions={
@@ -241,7 +240,7 @@ export function PackagesPowerPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           {data?.rebootRequired && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+            <div className="flex flex-col gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 flex-1">
                 <strong>Reinicialização recomendada (/var/run/reboot-required):</strong> atualizações de kernel ou
                 bibliotecas críticas exigem reboot para entrar em vigor
@@ -253,7 +252,7 @@ export function PackagesPowerPage() {
                 )}
                 .
               </div>
-              <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" asChild>
+              <Button size="sm" variant="outline" className="h-7 w-fit shrink-0 text-xs" asChild>
                 <Link to="/host/system">
                   <Power className="h-3 w-3" /> Ir para Reinicialização
                 </Link>

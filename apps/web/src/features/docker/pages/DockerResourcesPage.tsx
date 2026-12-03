@@ -209,7 +209,6 @@ export function DockerResourcesPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Docker Imagens, Volumes & Redes"
         description="Pull e limpeza de imagens Docker, gestão de volumes persistentes e redes isoladas."
         actions={

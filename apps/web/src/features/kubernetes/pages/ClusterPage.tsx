@@ -143,7 +143,6 @@ export function ClusterPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        className="mb-0"
         title="Cluster K3s & Events"
         description="Visão geral do nó, alocação Requests/Limits, Helm releases, certificados TLS, backup do datastore e eventos."
         actions={
@@ -205,7 +204,7 @@ export function ClusterPage() {
       ) : (
         <>
           {/* KPIs */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {[
               {
                 label: 'Pods',
@@ -288,7 +287,7 @@ export function ClusterPage() {
                       </div>
                       <div className="grid gap-4 md:grid-cols-2">
                         <div className="space-y-1.5">
-                          <div className="flex justify-between text-[11px]">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]">
                             <span className="text-muted-foreground">CPU Requests / Limits</span>
                             <span>
                               Req: <strong>{formatCpuMillis(a.cpuRequestedMillis)}</strong> ({cpuReqPct}%) · Lim:{' '}
@@ -306,7 +305,7 @@ export function ClusterPage() {
                           </div>
                         </div>
                         <div className="space-y-1.5">
-                          <div className="flex justify-between text-[11px]">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]">
                             <span className="text-muted-foreground">RAM Requests / Limits</span>
                             <span>
                               Req: <strong>{formatBytes(a.memRequestedBytes)}</strong> ({memReqPct}%) · Lim:{' '}
@@ -607,7 +606,7 @@ export function ClusterPage() {
                 className="h-8 text-xs"
                 onClick={() => setEventFilter(t)}
               >
-                {t}
+                {t === 'all' ? 'Todos' : t}
               </Button>
             ))}
           </div>

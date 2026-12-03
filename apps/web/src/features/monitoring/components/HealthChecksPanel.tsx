@@ -261,7 +261,7 @@ export function HealthChecksPanel() {
                         </p>
                       ) : (
                         <div className="h-44">
-                          <ResponsiveContainer width="100%" height="100%">
+                          <ResponsiveContainer width="100%" height={176} minWidth={0}>
                             <AreaChart
                               data={historyQuery.data.points.map((pt) => ({
                                 time: new Date(pt.ts).toLocaleTimeString('pt-BR', {

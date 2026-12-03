@@ -270,7 +270,6 @@ export function BackupsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        className="mb-0"
         title="Central de Backups Off-Site (S3 / R2 / B2)"
         description="Snapshots agendados com cliente SigV4 nativo, criptografia opcional AES-256-GCM, retenção automática e restore 1-clique."
         actions={
@@ -312,7 +311,13 @@ export function BackupsPage() {
             </div>
           )}
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Políticas de Backup ({ov?.policies.length ?? 0})</h2>
+              <p className="text-xs text-muted-foreground">
+                Agendamentos automáticos com retenção por contagem de cópias no bucket.
+              </p>
+            </div>
             <Button size="sm" onClick={() => setPolicyOpen(true)}>
               <Plus className="h-3.5 w-3.5" /> Nova Política (PIN)
             </Button>
@@ -397,7 +402,13 @@ export function BackupsPage() {
                         }
                         className="text-[10px]"
                       >
-                        {p.lastStatus}
+                        {p.lastStatus === 'success'
+                          ? 'Sucesso'
+                          : p.lastStatus === 'error'
+                            ? 'Erro'
+                            : p.lastStatus === 'running'
+                              ? 'Rodando'
+                              : 'Nunca'}
                       </Badge>
                     </div>
                     {p.lastError && <p className="font-mono text-[11px] text-rose-500">{p.lastError}</p>}
@@ -431,14 +442,14 @@ export function BackupsPage() {
                     {runsPagination.pageItems.map((r) => (
                       <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             {r.status === 'success' ? (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                             ) : (
-                              <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                              <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
                             )}
                             <strong>{r.policyName}</strong>
-                            <span className="text-muted-foreground">{formatBytes(r.sizeBytes)}</span>
+                            <span className="whitespace-nowrap text-muted-foreground">{formatBytes(r.sizeBytes)}</span>
                             {r.encrypted && <Badge variant="outline">AES-256</Badge>}
                           </div>
                           <div className="truncate text-[11px] text-muted-foreground">

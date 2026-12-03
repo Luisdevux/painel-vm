@@ -191,8 +191,9 @@ export function AlertsPanel() {
         </CardHeader>
         <CardContent className="space-y-4">
           <form onSubmit={handleCreateChannel} className="space-y-2.5 rounded-lg border bg-muted/20 p-3">
-            <div className="grid gap-2 sm:grid-cols-[180px_1fr_auto]">
+            <div className="grid gap-2 sm:grid-cols-[190px_1fr]">
               <select
+                aria-label="Tipo de canal"
                 value={chType}
                 onChange={(e) => setChType(e.target.value as AlertChannelType)}
                 className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
@@ -207,9 +208,6 @@ export function AlertsPanel() {
                 placeholder="Nome do canal (ex: Discord Infra Ops)"
                 className="text-xs"
               />
-              <Button type="submit" size="sm" className="h-9" disabled={createChannel.isPending || !chName.trim()}>
-                <Plus className="h-3.5 w-3.5" /> Salvar Canal (PIN)
-              </Button>
             </div>
 
             {chType === 'telegram' ? (
@@ -260,6 +258,12 @@ export function AlertsPanel() {
                 )}
               </div>
             )}
+
+            <div className="flex justify-end">
+              <Button type="submit" size="sm" className="h-8 w-full sm:w-auto" disabled={createChannel.isPending || !chName.trim()}>
+                <Plus className="h-3.5 w-3.5" /> Salvar Canal (PIN)
+              </Button>
+            </div>
           </form>
 
           {!data?.channels.length ? (

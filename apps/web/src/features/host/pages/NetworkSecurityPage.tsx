@@ -302,7 +302,7 @@ export function NetworkSecurityPage() {
         <Skeleton className="h-72 w-full" />
       ) : (
         <Tabs defaultValue="ports" className="space-y-4">
-          <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+          <TabsList>
             <TabsTrigger value="ports" className="gap-1.5">
               <Network className="h-3.5 w-3.5" /> Portas & Interfaces
             </TabsTrigger>
@@ -341,14 +341,14 @@ export function NetworkSecurityPage() {
                     <CardTitle>Portas em Escuta ({data?.ports.length ?? 0})</CardTitle>
                     <CardDescription>Sockets TCP/UDP ativos no host via ss -tulpn</CardDescription>
                   </div>
-                  <div className="relative w-full sm:w-56">
+                  <div className="relative w-full sm:w-64">
                     <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
                     <Input
                       value={portSearch}
                       onChange={(e) => setPortSearch(e.target.value)}
                       placeholder="Filtrar porta ou processo..."
                       aria-label="Filtrar portas em escuta"
-                      className="h-7 pl-8 font-mono text-xs"
+                      className="h-8 pl-8 font-mono text-xs"
                     />
                   </div>
                 </CardHeader>
