@@ -105,18 +105,18 @@ export function DockerLogsDialog({ container, onClose }: Props) {
   return (
     <Dialog open={Boolean(container)} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-4xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-mono text-sm">
-            Logs — {container?.name}
+        <DialogHeader className="pr-6">
+          <DialogTitle className="flex flex-wrap items-center gap-2 font-mono text-sm">
+            <span className="truncate">Logs — {container?.name}</span>
             <Badge variant={connected ? 'success' : 'secondary'}>
               {connected ? 'Ao vivo' : 'Desconectado'}
             </Badge>
           </DialogTitle>
-          <DialogDescription className="font-mono text-xs">{container?.image}</DialogDescription>
+          <DialogDescription className="truncate font-mono text-xs">{container?.image}</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1">
+          <div className="relative min-w-[160px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input
               value={filter}

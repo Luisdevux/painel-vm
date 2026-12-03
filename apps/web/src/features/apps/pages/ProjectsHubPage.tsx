@@ -23,6 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
@@ -91,6 +92,7 @@ export function ProjectsHubPage() {
   return (
     <div className="space-y-4">
       <PageHeader
+        className="mb-0"
         title="Hub Projetos & CI/CD"
         description="Visão consolidada e automática de todos os namespaces de aplicação, rotas HTTPS e runners descobertos no K3s."
         actions={
@@ -154,7 +156,14 @@ export function ProjectsHubPage() {
       </div>
 
       {/* Lista de Projetos Dinâmicos */}
-      {projectsQuery.isLoading ? (
+      {projectsQuery.isError ? (
+        <QueryErrorCard
+          error={projectsQuery.error}
+          title="Erro ao carregar projetos e namespaces"
+          onRetry={() => void projectsQuery.refetch()}
+          isRetrying={projectsQuery.isFetching}
+        />
+      ) : projectsQuery.isLoading ? (
         <Skeleton className="h-72 w-full" />
       ) : !projectsQuery.data?.connected ? (
         <Card>
@@ -205,9 +214,17 @@ export function ProjectsHubPage() {
                             <Globe className="h-3 w-3" /> {host || '*'}
                           </Badge>
                         ) : (
-                          <Button key={`${ing.name}-${host}`} size="sm" variant="outline" className="h-7 font-mono text-xs" asChild>
-                            <a href={`https://${host}`} target="_blank" rel="noopener noreferrer">
-                              <Globe className="h-3 w-3" /> {host} <ExternalLink className="h-3 w-3 opacity-60" />
+                          <Button
+                            key={`${ing.name}-${host}`}
+                            size="sm"
+                            variant="outline"
+                            className="h-7 max-w-full font-mono text-xs"
+                            asChild
+                          >
+                            <a href={`https://${host}`} target="_blank" rel="noopener noreferrer" className="max-w-full">
+                              <Globe className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{host}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0 opacity-60" />
                             </a>
                           </Button>
                         ),

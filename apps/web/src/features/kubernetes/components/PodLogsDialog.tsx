@@ -197,7 +197,7 @@ export function PodLogsDialog({ pod, workloadTarget, onClose }: PodLogsDialogPro
               <span className="font-mono text-[11px]">--previous</span>
             </label>
           )}
-          <div className="relative flex-1">
+          <div className="relative min-w-[160px] flex-1">
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               placeholder="Filtrar linhas de log..."

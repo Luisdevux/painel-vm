@@ -24,6 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
@@ -130,10 +131,11 @@ export function DockerStacksPage() {
   return (
     <div className="space-y-4">
       <PageHeader
+        className="mb-0"
         title="Docker Compose Stacks"
         description="Descubra, crie e opere stacks docker-compose.yml + .env com validação YAML segura (CORE_SCHEMA) e execução sem shell."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="outline"
@@ -149,6 +151,7 @@ export function DockerStacksPage() {
             <Button
               size="sm"
               variant="outline"
+              aria-label="Atualizar stacks Docker"
               onClick={() => void qc.invalidateQueries({ queryKey: queryKeys.docker.stacks })}
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -157,7 +160,16 @@ export function DockerStacksPage() {
         }
       />
 
-      {!overviewQuery.isLoading && !available && <DockerUnavailableCard overview={overviewQuery.data} />}
+      {overviewQuery.isError ? (
+        <QueryErrorCard
+          error={overviewQuery.error}
+          title="Erro ao consultar Docker Engine"
+          onRetry={() => void overviewQuery.refetch()}
+          isRetrying={overviewQuery.isFetching}
+        />
+      ) : (
+        !overviewQuery.isLoading && !available && <DockerUnavailableCard overview={overviewQuery.data} />
+      )}
 
       {/* Catálogo de Templates 1-Clique */}
       {templatesQuery.data && templatesQuery.data.length > 0 && (
@@ -211,7 +223,14 @@ export function DockerStacksPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
-            {stacksQuery.isLoading ? (
+            {stacksQuery.isError ? (
+              <QueryErrorCard
+                error={stacksQuery.error}
+                title="Erro ao listar stacks Compose"
+                onRetry={() => void stacksQuery.refetch()}
+                isRetrying={stacksQuery.isFetching}
+              />
+            ) : stacksQuery.isLoading ? (
               <Skeleton className="h-48 w-full" />
             ) : !stacksQuery.data?.length ? (
               <p className="py-10 text-center text-xs text-muted-foreground">
@@ -327,11 +346,12 @@ export function DockerStacksPage() {
         <Card>
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex-1">
+              <div className="min-w-[160px] flex-1">
                 <Input
                   value={stackName}
                   onChange={(e) => setStackName(e.target.value)}
                   placeholder="nome-da-stack (ex: postgres-dev)"
+                  aria-label="Nome da stack Compose"
                   className="h-8 font-mono text-xs"
                 />
               </div>

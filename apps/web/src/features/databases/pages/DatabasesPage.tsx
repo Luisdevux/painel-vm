@@ -97,6 +97,7 @@ export function DatabasesPage() {
   return (
     <div className="space-y-4">
       <PageHeader
+        className="mb-0"
         title="Bancos de Dados (Explorer & Dump/Restore)"
         description="Auto-descoberta de MongoDB, PostgreSQL e Redis rodando no K3s e Docker — inspeção, dump direto, envio para S3/R2 e restore sem túnel SSH."
         actions={

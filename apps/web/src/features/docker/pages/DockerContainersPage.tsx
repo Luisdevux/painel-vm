@@ -4,6 +4,7 @@ import {
   Container,
   FileText,
   Info,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
@@ -32,6 +33,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -205,6 +213,7 @@ export function DockerContainersPage() {
   return (
     <div className="space-y-4">
       <PageHeader
+        className="mb-0"
         title="Docker Containers"
         description="Gestão completa via Docker Engine API (/var/run/docker.sock): ciclo de vida, CPU/RAM, Inspect, Logs e Exec TTY."
         actions={
@@ -226,14 +235,21 @@ export function DockerContainersPage() {
                 </Button>
               </>
             )}
-            <Button size="sm" variant="outline" onClick={refreshAll}>
+            <Button size="sm" variant="outline" onClick={refreshAll} aria-label="Atualizar containers Docker">
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
         }
       />
 
-      {overviewQuery.isLoading ? (
+      {overviewQuery.isError ? (
+        <QueryErrorCard
+          error={overviewQuery.error}
+          title="Erro ao consultar Docker Engine"
+          onRetry={() => void overviewQuery.refetch()}
+          isRetrying={overviewQuery.isFetching}
+        />
+      ) : overviewQuery.isLoading ? (
         <Skeleton className="h-44 w-full" />
       ) : !available ? (
         <DockerUnavailableCard overview={ov} />
@@ -362,13 +378,14 @@ export function DockerContainersPage() {
                               </div>
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                              <div className="inline-flex items-center gap-0.5">
+                              <div className="inline-flex items-center gap-1">
                                 {!running && !paused && (
                                   <Button
                                     size="icon"
                                     variant="ghost"
                                     className="h-7 w-7 text-emerald-500"
                                     title="Iniciar (PIN)"
+                                    aria-label={`Iniciar container ${c.name}`}
                                     disabled={busy}
                                     onClick={() => actionMutation.mutate({ id: c.id, action: 'start' })}
                                   >
@@ -381,6 +398,7 @@ export function DockerContainersPage() {
                                     variant="ghost"
                                     className="h-7 w-7 text-emerald-500"
                                     title="Retomar (PIN)"
+                                    aria-label={`Retomar container ${c.name}`}
                                     disabled={busy}
                                     onClick={() => actionMutation.mutate({ id: c.id, action: 'unpause' })}
                                   >
@@ -388,82 +406,89 @@ export function DockerContainersPage() {
                                   </Button>
                                 )}
                                 {running && (
-                                  <>
-                                    <Button
-                                      size="icon"
-                                      variant="ghost"
-                                      className="h-7 w-7"
-                                      title="Pausar (PIN)"
-                                      disabled={busy}
-                                      onClick={() => actionMutation.mutate({ id: c.id, action: 'pause' })}
-                                    >
-                                      <Pause className="h-3.5 w-3.5" />
-                                    </Button>
-                                    <Button
-                                      size="icon"
-                                      variant="ghost"
-                                      className="h-7 w-7"
-                                      title="Reiniciar (PIN)"
-                                      disabled={busy}
-                                      onClick={() => actionMutation.mutate({ id: c.id, action: 'restart' })}
-                                    >
-                                      <RotateCw className="h-3.5 w-3.5" />
-                                    </Button>
-                                    <Button
-                                      size="icon"
-                                      variant="ghost"
-                                      className="h-7 w-7 text-amber-500"
-                                      title="Parar (PIN)"
-                                      disabled={busy}
-                                      onClick={() => actionMutation.mutate({ id: c.id, action: 'stop' })}
-                                    >
-                                      <Square className="h-3.5 w-3.5" />
-                                    </Button>
-                                  </>
-                                )}
-                                <Button
-                                  size="icon"
-                                  variant="ghost"
-                                  className="h-7 w-7"
-                                  title="Inspect"
-                                  onClick={() => setInspectTarget(c)}
-                                >
-                                  <Info className="h-3.5 w-3.5" />
-                                </Button>
-                                <Button
-                                  size="icon"
-                                  variant="ghost"
-                                  className="h-7 w-7"
-                                  title="Logs ao vivo"
-                                  onClick={() => setLogsTarget(c)}
-                                >
-                                  <FileText className="h-3.5 w-3.5" />
-                                </Button>
-                                {running && (
                                   <Button
                                     size="icon"
                                     variant="ghost"
-                                    className="h-7 w-7"
-                                    title="Terminal Exec (PIN)"
-                                    onClick={() => void handleOpenExec(c)}
+                                    className="h-7 w-7 text-amber-500"
+                                    title="Parar (PIN)"
+                                    aria-label={`Parar container ${c.name}`}
+                                    disabled={busy}
+                                    onClick={() => actionMutation.mutate({ id: c.id, action: 'stop' })}
                                   >
-                                    <Terminal className="h-3.5 w-3.5" />
+                                    <Square className="h-3.5 w-3.5" />
                                   </Button>
                                 )}
                                 <Button
                                   size="icon"
                                   variant="ghost"
-                                  className="h-7 w-7 text-rose-500"
-                                  title="Remover (PIN)"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    if (await confirm(`Remover container "${c.name}"?`)) {
-                                      removeMutation.mutate({ id: c.id, force: running });
-                                    }
-                                  }}
+                                  className="h-7 w-7"
+                                  title="Logs ao vivo"
+                                  aria-label={`Ver logs de ${c.name}`}
+                                  onClick={() => setLogsTarget(c)}
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <FileText className="h-3.5 w-3.5" />
                                 </Button>
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <Button
+                                      size="icon"
+                                      variant="outline"
+                                      className="h-7 w-7"
+                                      aria-label={`Mais ações para ${c.name}`}
+                                      title="Mais ações"
+                                    >
+                                      <MoreHorizontal className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="end">
+                                    {running && (
+                                      <DropdownMenuItem onSelect={() => void handleOpenExec(c)}>
+                                        <Terminal className="h-3.5 w-3.5" /> Terminal Exec (PIN)
+                                      </DropdownMenuItem>
+                                    )}
+                                    <DropdownMenuItem onSelect={() => setInspectTarget(c)}>
+                                      <Info className="h-3.5 w-3.5" /> Inspect JSON
+                                    </DropdownMenuItem>
+                                    {running && (
+                                      <>
+                                        <DropdownMenuItem
+                                          disabled={busy}
+                                          onSelect={() => actionMutation.mutate({ id: c.id, action: 'restart' })}
+                                        >
+                                          <RotateCw className="h-3.5 w-3.5" /> Reiniciar (PIN)
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem
+                                          disabled={busy}
+                                          onSelect={() => actionMutation.mutate({ id: c.id, action: 'pause' })}
+                                        >
+                                          <Pause className="h-3.5 w-3.5" /> Pausar (PIN)
+                                        </DropdownMenuItem>
+                                      </>
+                                    )}
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem
+                                      className="text-rose-500 focus:text-rose-500"
+                                      disabled={busy}
+                                      onSelect={() => {
+                                        void (async () => {
+                                          if (
+                                            await confirm({
+                                              title: `Remover container "${c.name}"?`,
+                                              description: running
+                                                ? 'O container está em execução e será encerrado à força.'
+                                                : 'O container parado será removido permanentemente.',
+                                              confirmLabel: 'Remover Container',
+                                            })
+                                          ) {
+                                            removeMutation.mutate({ id: c.id, force: running });
+                                          }
+                                        })();
+                                      }}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" /> Remover (PIN)
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
                               </div>
                             </td>
                           </tr>

@@ -209,10 +209,11 @@ export function DockerResourcesPage() {
   return (
     <div className="space-y-4">
       <PageHeader
+        className="mb-0"
         title="Docker Imagens, Volumes & Redes"
         description="Pull e limpeza de imagens Docker, gestão de volumes persistentes e redes isoladas."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {available && (
               <Button
                 size="sm"
@@ -227,14 +228,21 @@ export function DockerResourcesPage() {
                 <Sparkles className="h-3.5 w-3.5" /> System Prune (PIN)
               </Button>
             )}
-            <Button size="sm" variant="outline" onClick={refreshAll}>
+            <Button size="sm" variant="outline" onClick={refreshAll} aria-label="Atualizar recursos Docker">
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
         }
       />
 
-      {overviewQuery.isLoading ? (
+      {overviewQuery.isError ? (
+        <QueryErrorCard
+          error={overviewQuery.error}
+          title="Erro ao consultar Docker Engine"
+          onRetry={() => void overviewQuery.refetch()}
+          isRetrying={overviewQuery.isFetching}
+        />
+      ) : overviewQuery.isLoading ? (
         <Skeleton className="h-44 w-full" />
       ) : !available ? (
         <DockerUnavailableCard overview={overviewQuery.data} />

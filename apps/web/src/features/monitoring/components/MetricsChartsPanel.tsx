@@ -17,6 +17,7 @@ import type { HostMetricSnapshot, MetricsRange } from '@vmcontrol/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { formatBytes, formatBytesPerSec } from '@/core/utils/format';
@@ -48,7 +49,7 @@ export function MetricsChartsPanel() {
   const [liveConnected, setLiveConnected] = useState(false);
   const [livePoints, setLivePoints] = useState<HostMetricSnapshot[]>([]);
 
-  const { data, isLoading, isError } = useMetricsHistory(range, liveMode);
+  const { data, isLoading, isError, error, refetch, isFetching } = useMetricsHistory(range, liveMode);
   const topConsumers = useTopConsumers();
 
   // Stream Live WebSocket (2s) com reconexão automática exponencial quando liveMode está ativo
@@ -169,7 +170,7 @@ export function MetricsChartsPanel() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border bg-card p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border bg-card p-1">
             {RANGES.map((item) => (
               <Button
                 key={item.value}
@@ -245,11 +246,12 @@ export function MetricsChartsPanel() {
           <Skeleton className="h-72 w-full" />
         </div>
       ) : isError ? (
-        <Card className="border-destructive/30">
-          <CardContent className="py-12 text-center text-sm text-destructive">
-            Não foi possível carregar o histórico de telemetria. Tente novamente em instantes.
-          </CardContent>
-        </Card>
+        <QueryErrorCard
+          error={error}
+          title="Erro ao carregar histórico de telemetria"
+          onRetry={() => void refetch()}
+          isRetrying={isFetching}
+        />
       ) : chartData.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-sm text-muted-foreground">
@@ -480,14 +482,21 @@ export function MetricsChartsPanel() {
       )}
 
       {/* Top Consumidores (Host Processos + K8s Pods) */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid items-start gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">Top Processos (CPU / RAM)</CardTitle>
             <CardDescription>Atualizado a cada 10 segundos</CardDescription>
           </CardHeader>
           <CardContent>
-            {topConsumers.isLoading ? (
+            {topConsumers.isError ? (
+              <QueryErrorCard
+                error={topConsumers.error}
+                title="Erro ao consultar top processos"
+                onRetry={() => void topConsumers.refetch()}
+                isRetrying={topConsumers.isFetching}
+              />
+            ) : topConsumers.isLoading ? (
               <Skeleton className="h-44 w-full" />
             ) : !topConsumers.data?.processes.length ? (
               <p className="py-6 text-center text-xs text-muted-foreground">Sem processos listados.</p>
@@ -518,7 +527,14 @@ export function MetricsChartsPanel() {
             <CardDescription>Ordenado por consumo de memória e CPU</CardDescription>
           </CardHeader>
           <CardContent>
-            {topConsumers.isLoading ? (
+            {topConsumers.isError ? (
+              <QueryErrorCard
+                error={topConsumers.error}
+                title="Erro ao consultar métricas de pods K3s"
+                onRetry={() => void topConsumers.refetch()}
+                isRetrying={topConsumers.isFetching}
+              />
+            ) : topConsumers.isLoading ? (
               <Skeleton className="h-44 w-full" />
             ) : !topConsumers.data?.pods.length ? (
               <p className="py-6 text-center text-xs text-muted-foreground">

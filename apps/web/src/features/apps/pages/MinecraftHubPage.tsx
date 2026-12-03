@@ -1136,7 +1136,7 @@ export function MinecraftHubPage() {
           )}
 
           <div className="space-y-3 text-xs">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="font-medium text-muted-foreground">Namespace</label>
                 <Input
@@ -1164,7 +1164,7 @@ export function MinecraftHubPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="font-medium text-muted-foreground">Workload</label>
                 <Input

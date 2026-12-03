@@ -288,6 +288,7 @@ export function WorkloadsPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="Filtrar por namespace"
               value={selectedNs}
               onChange={(e) => setSelectedNs(e.target.value)}
               className="h-9 rounded-md border border-input bg-background px-3 font-mono text-xs"
@@ -302,7 +303,7 @@ export function WorkloadsPage() {
             <Button size="sm" onClick={() => setDeployOpen(true)}>
               <Rocket className="h-3.5 w-3.5" /> Novo Deploy
             </Button>
-            <Button size="sm" variant="outline" onClick={invalidateAll}>
+            <Button size="sm" variant="outline" onClick={invalidateAll} aria-label="Atualizar workloads e pods">
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
@@ -882,7 +883,14 @@ export function WorkloadsPage() {
             <DialogDescription>Escolha uma revisão anterior de ReplicaSet para restaurar (PIN).</DialogDescription>
           </DialogHeader>
           <div className="max-h-72 space-y-2 overflow-auto">
-            {revisionsQuery.isLoading ? (
+            {revisionsQuery.isError ? (
+              <QueryErrorCard
+                error={revisionsQuery.error}
+                title="Erro ao carregar histórico de revisões"
+                onRetry={() => void revisionsQuery.refetch()}
+                isRetrying={revisionsQuery.isFetching}
+              />
+            ) : revisionsQuery.isLoading ? (
               <Skeleton className="h-28 w-full" />
             ) : !revisionsQuery.data?.length ? (
               <p className="text-xs text-muted-foreground">Nenhuma revisão encontrada.</p>
@@ -890,10 +898,10 @@ export function WorkloadsPage() {
               revisionsQuery.data.map((rev) => (
                 <div
                   key={rev.replicaSetName}
-                  className="flex items-center justify-between gap-2 rounded-lg border p-2.5 font-mono text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 font-mono text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <strong>Rev #{rev.revision}</strong>
                       {rev.isCurrent && <Badge variant="success">Atual</Badge>}
                       <span className="text-[11px] text-muted-foreground">
@@ -907,7 +915,18 @@ export function WorkloadsPage() {
                       size="sm"
                       variant="outline"
                       disabled={rollbackMutation.isPending}
-                      onClick={() => rollbackMutation.mutate(rev.revision)}
+                      onClick={async () => {
+                        if (
+                          await confirm({
+                            title: `Restaurar revisão #${rev.revision}?`,
+                            description: `Deployment ${rollbackTarget?.namespace}/${rollbackTarget?.name} voltará para: ${rev.images.join(', ')}`,
+                            confirmLabel: 'Confirmar Rollback',
+                            variant: 'default',
+                          })
+                        ) {
+                          rollbackMutation.mutate(rev.revision);
+                        }
+                      }}
                     >
                       Restaurar
                     </Button>

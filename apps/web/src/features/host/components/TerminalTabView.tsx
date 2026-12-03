@@ -2,33 +2,54 @@ import { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 're
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { RotateCw } from 'lucide-react';
+import { KeyRound, Lock, RotateCw } from 'lucide-react';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 
 export interface TerminalTabHandle {
   sendInput: (text: string) => void;
   clear: () => void;
   focus: () => void;
+  fit: () => void;
 }
 
 interface TerminalTabViewProps {
   asRoot: boolean;
   visible: boolean;
+  fullscreen?: boolean;
 }
 
-type ConnState = 'connecting' | 'connected' | 'closed' | 'error';
+type ConnState = 'locked' | 'connecting' | 'connected' | 'closed' | 'error';
 
 export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProps>(
-  function TerminalTabView({ asRoot, visible }, ref) {
+  function TerminalTabView({ asRoot, visible, fullscreen = false }, ref) {
+    const { data: session } = useAuthSession();
     const { requestSudo } = useSudo();
+    const sudoUnlocked = isSudoValid(session);
+
     const containerRef = useRef<HTMLDivElement | null>(null);
     const termRef = useRef<Terminal | null>(null);
     const fitRef = useRef<FitAddon | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
-    const [connState, setConnState] = useState<ConnState>('connecting');
+    const [connState, setConnState] = useState<ConnState>(sudoUnlocked ? 'connecting' : 'locked');
     const [reconnectKey, setReconnectKey] = useState(0);
+
+    const sendResize = () => {
+      const term = termRef.current;
+      const fit = fitRef.current;
+      const ws = wsRef.current;
+      if (!term || !fit) return;
+      try {
+        fit.fit();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+      } catch {
+        // Elemento oculto
+      }
+    };
 
     useImperativeHandle(ref, () => ({
       sendInput: (text: string) => {
@@ -39,9 +60,15 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
       },
       clear: () => termRef.current?.clear(),
       focus: () => termRef.current?.focus(),
+      fit: () => sendResize(),
     }));
 
     useEffect(() => {
+      if (!sudoUnlocked) {
+        setConnState('locked');
+        return;
+      }
+
       const el = containerRef.current;
       if (!el) return;
 
@@ -49,7 +76,7 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
       const term = new Terminal({
         cursorBlink: true,
         fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
-        fontSize: 13,
+        fontSize: window.innerWidth < 640 ? 12 : 13,
         lineHeight: 1.35,
         theme: {
           background: '#09090b',
@@ -157,25 +184,21 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
         fitRef.current = null;
         wsRef.current = null;
       };
-    }, [asRoot, reconnectKey, requestSudo]);
+    }, [asRoot, reconnectKey, requestSudo, sudoUnlocked]);
 
     useEffect(() => {
-      if (visible && fitRef.current) {
-        const id = setTimeout(() => {
-          try {
-            fitRef.current?.fit();
-            termRef.current?.focus();
-          } catch {
-            // noop
-          }
-        }, 50);
-        return () => clearTimeout(id);
+      if (visible && sudoUnlocked && fitRef.current) {
+        const id = window.setTimeout(() => {
+          sendResize();
+          termRef.current?.focus();
+        }, 60);
+        return () => window.clearTimeout(id);
       }
-    }, [visible]);
+    }, [visible, fullscreen, sudoUnlocked]);
 
     return (
       <div className={visible ? 'flex h-full flex-col' : 'hidden'}>
-        <div className="flex items-center justify-between border-b bg-muted/30 px-3 py-1.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs">
           <div className="flex items-center gap-2">
             <Badge
               variant={
@@ -183,34 +206,71 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
                   ? 'success'
                   : connState === 'connecting'
                     ? 'info'
-                    : 'destructive'
+                    : connState === 'locked'
+                      ? 'warning'
+                      : 'destructive'
               }
             >
               {connState === 'connected'
                 ? 'Conectado'
                 : connState === 'connecting'
                   ? 'Conectando...'
-                  : connState === 'error'
-                    ? 'Erro'
-                    : 'Desconectado'}
+                  : connState === 'locked'
+                    ? 'PIN Bloqueado'
+                    : connState === 'error'
+                      ? 'Erro'
+                      : 'Desconectado'}
             </Badge>
             <span className="font-mono text-muted-foreground">
               {asRoot ? 'Sessão privilegiada (root)' : 'Sessão padrão (ubuntu)'}
             </span>
           </div>
 
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-6 gap-1 px-2 text-xs"
-            onClick={() => setReconnectKey((k) => k + 1)}
-          >
-            <RotateCw className="h-3 w-3" />
-            Reconectar
-          </Button>
+          {sudoUnlocked ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 gap-1 px-2 text-xs"
+              onClick={() => setReconnectKey((k) => k + 1)}
+            >
+              <RotateCw className="h-3 w-3" />
+              Reconectar
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 gap-1 px-2 text-xs"
+              onClick={() => void requestSudo()}
+            >
+              <KeyRound className="h-3 w-3" />
+              Desbloquear PIN
+            </Button>
+          )}
         </div>
 
-        <div ref={containerRef} className="min-h-[460px] flex-1 bg-[#09090b] p-2" />
+        {!sudoUnlocked ? (
+          <div className="flex min-h-[420px] flex-1 flex-col items-center justify-center gap-3 bg-[#09090b] p-6 text-center text-zinc-300">
+            <div className="rounded-full border border-amber-500/30 bg-amber-500/10 p-3 text-amber-400">
+              <Lock className="h-6 w-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-zinc-100">Terminal protegido pelo PIN pessoal</p>
+              <p className="max-w-sm text-xs text-zinc-400">
+                Desbloqueie sua sessão Sudo para abrir o shell PTY nativo na VM sem sair do painel.
+              </p>
+            </div>
+            <Button size="sm" onClick={() => void requestSudo()}>
+              <KeyRound className="h-3.5 w-3.5" />
+              Desbloquear e Conectar
+            </Button>
+          </div>
+        ) : (
+          <div
+            ref={containerRef}
+            className={`flex-1 bg-[#09090b] p-2 ${fullscreen ? 'min-h-0' : 'min-h-[420px] sm:min-h-[460px]'}`}
+          />
+        )}
       </div>
     );
   },

@@ -299,6 +299,7 @@ export function YamlEditorPage() {
   return (
     <div className="space-y-4">
       <PageHeader
+        className="mb-0"
         title="Editor YAML & Apply"
         description="Carregue manifestos vivos do K3s ou crie recursos multi-documento com Dry-Run e validação de segurança."
         actions={

@@ -270,6 +270,7 @@ export function BackupsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
+        className="mb-0"
         title="Central de Backups Off-Site (S3 / R2 / B2)"
         description="Snapshots agendados com cliente SigV4 nativo, criptografia opcional AES-256-GCM, retenção automática e restore 1-clique."
         actions={
@@ -794,7 +795,7 @@ export function BackupsPage() {
                 />
               </div>
             )}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="font-medium text-muted-foreground">Horário UTC (0–23)</label>
                 <Input
