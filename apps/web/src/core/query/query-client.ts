@@ -18,6 +18,7 @@ export const queryKeys = {
   system: {
     status: ['system', 'status'] as const,
     preferences: ['system', 'preferences'] as const,
+    database: ['system', 'database'] as const,
   },
   metrics: {
     latest: ['metrics', 'latest'] as const,
@@ -30,6 +31,11 @@ export const queryKeys = {
     cloudflareApiConfig: ['monitoring', 'cloudflare', 'api-config'] as const,
     cloudflareRoutes: ['monitoring', 'cloudflare', 'routes'] as const,
     cloudflareDns: ['monitoring', 'cloudflare', 'dns'] as const,
+    cloudflareAnalytics: (range: string) =>
+      ['monitoring', 'cloudflare', 'analytics', range] as const,
+    cloudflareZoneSettings: ['monitoring', 'cloudflare', 'zone-settings'] as const,
+    cloudflareAccessApps: ['monitoring', 'cloudflare', 'access-apps'] as const,
+    cloudflareFirewallRules: ['monitoring', 'cloudflare', 'firewall-rules'] as const,
     healthChecks: ['monitoring', 'health-checks'] as const,
     healthCheckHistory: (id: string, range: string) =>
       ['monitoring', 'health-checks', id, range] as const,

@@ -73,7 +73,7 @@ export async function registerDeployRoutes(
       },
     },
     async (request, reply) => {
-      const result = await deps.deploy.launch(request.body);
+      const result = await deps.deploy.launch(request.body, request.actor?.email);
       await deps.audit.record({
         actorEmail: request.actor!.email,
         action: 'deploy.app.launch',

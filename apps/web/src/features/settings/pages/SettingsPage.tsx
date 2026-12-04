@@ -62,6 +62,7 @@ import {
   useUpdatePanelPreferences,
 } from '@/features/overview/hooks/use-overview';
 import { snippetsApi } from '../api/snippets.api';
+import { PanelDatabaseTab } from '../components/PanelDatabaseTab';
 
 const COMMON_TIMEZONES = [
   'America/Sao_Paulo',
@@ -337,6 +338,9 @@ export function SettingsPage() {
           </TabsTrigger>
           <TabsTrigger value="preferences" className="gap-1.5">
             <SlidersHorizontal className="h-3.5 w-3.5" /> Preferências
+          </TabsTrigger>
+          <TabsTrigger value="database" className="gap-1.5">
+            <Database className="h-3.5 w-3.5" /> Banco do Painel
           </TabsTrigger>
           <TabsTrigger value="snippets" className="gap-1.5">
             <Terminal className="h-3.5 w-3.5" /> Snippets & Integrações
@@ -1088,6 +1092,10 @@ export function SettingsPage() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+        {/* ABA 5: BANCO DE DADOS DO PAINEL (MONGODB) */}
+        <TabsContent value="database">
+          <PanelDatabaseTab isOwner={Boolean(session?.isOwner)} />
         </TabsContent>
       </Tabs>
     </div>

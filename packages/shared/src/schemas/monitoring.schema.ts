@@ -162,6 +162,151 @@ export const PublishCloudflareAppBodySchema = z.object({
   createDnsCname: z.boolean().default(true),
 });
 
+// --- Cloudflare Analytics (GraphQL) ---
+export const CloudflareAnalyticsRangeSchema = z.enum(['24h', '7d']);
+
+export const CloudflareAnalyticsPointSchema = z.object({
+  ts: z.string(),
+  label: z.string(),
+  requests: z.number().nonnegative(),
+  cachedRequests: z.number().nonnegative(),
+  bytes: z.number().nonnegative(),
+  cachedBytes: z.number().nonnegative(),
+  threats: z.number().nonnegative(),
+  pageViews: z.number().nonnegative(),
+  uniques: z.number().nonnegative(),
+});
+
+export const CloudflareAnalyticsStatusBucketSchema = z.object({
+  group: z.enum(['2xx', '3xx', '4xx', '5xx', 'other']),
+  requests: z.number().nonnegative(),
+});
+
+export const CloudflareAnalyticsCountrySchema = z.object({
+  country: z.string(),
+  requests: z.number().nonnegative(),
+  threats: z.number().nonnegative(),
+  bytes: z.number().nonnegative(),
+});
+
+export const CloudflareAnalyticsResponseSchema = z.object({
+  configured: z.boolean(),
+  range: CloudflareAnalyticsRangeSchema,
+  permissionError: z.string().nullable().default(null),
+  totals: z.object({
+    requests: z.number().nonnegative(),
+    cachedRequests: z.number().nonnegative(),
+    cacheHitPercent: z.number().min(0).max(100),
+    bytes: z.number().nonnegative(),
+    cachedBytes: z.number().nonnegative(),
+    threats: z.number().nonnegative(),
+    pageViews: z.number().nonnegative(),
+    uniques: z.number().nonnegative(),
+  }),
+  series: z.array(CloudflareAnalyticsPointSchema),
+  statusBreakdown: z.array(CloudflareAnalyticsStatusBucketSchema),
+  topCountries: z.array(CloudflareAnalyticsCountrySchema),
+});
+
+// --- Cloudflare Zone Settings & Cache Purge ---
+export const CloudflareSslModeSchema = z.enum(['off', 'flexible', 'full', 'strict']);
+export const CloudflareSecurityLevelSchema = z.enum([
+  'off',
+  'essentially_off',
+  'low',
+  'medium',
+  'high',
+  'under_attack',
+]);
+
+export const CloudflareZoneSettingsSchema = z.object({
+  configured: z.boolean(),
+  permissionError: z.string().nullable().default(null),
+  ssl: CloudflareSslModeSchema.default('full'),
+  alwaysUseHttps: z.boolean().default(true),
+  securityLevel: CloudflareSecurityLevelSchema.default('medium'),
+  developmentMode: z.boolean().default(false),
+  developmentModeRemainingSeconds: z.number().int().nonnegative().default(0),
+  http3: z.boolean().default(true),
+  brotli: z.boolean().default(true),
+  minTlsVersion: z.string().default('1.2'),
+});
+
+export const UpdateCloudflareZoneSettingsBodySchema = z.object({
+  ssl: CloudflareSslModeSchema.optional(),
+  alwaysUseHttps: z.boolean().optional(),
+  securityLevel: CloudflareSecurityLevelSchema.optional(),
+  developmentMode: z.boolean().optional(),
+  http3: z.boolean().optional(),
+  brotli: z.boolean().optional(),
+  minTlsVersion: z.enum(['1.0', '1.1', '1.2', '1.3']).optional(),
+});
+
+export const PurgeCloudflareCacheBodySchema = z.object({
+  purgeEverything: z.boolean().default(false),
+  files: z.array(z.string().trim().url()).max(30).optional(),
+});
+
+// --- Cloudflare Zero Trust Access Apps ---
+export const CloudflareAccessAppSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  domain: z.string(),
+  type: z.string(),
+  sessionDuration: z.string(),
+  allowedEmails: z.array(z.string()),
+  allowedEmailDomains: z.array(z.string()),
+  policyCount: z.number().int().nonnegative(),
+  createdAt: z.string().nullable(),
+});
+
+export const CloudflareAccessAppsResponseSchema = z.object({
+  configured: z.boolean(),
+  permissionError: z.string().nullable().default(null),
+  apps: z.array(CloudflareAccessAppSchema),
+});
+
+export const UpsertCloudflareAccessAppBodySchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  domain: z.string().trim().min(3).max(255),
+  sessionDuration: z.enum(['1h', '6h', '12h', '24h', '72h', '168h', '720h']).default('24h'),
+  allowedEmails: z.array(z.string().trim().email()).max(100).default([]),
+  allowedEmailDomains: z.array(z.string().trim().min(3).max(120)).max(20).default([]),
+});
+
+// --- Cloudflare Firewall / IP Access Rules ---
+export const CloudflareFirewallRuleModeSchema = z.enum([
+  'block',
+  'challenge',
+  'managed_challenge',
+  'js_challenge',
+  'whitelist',
+]);
+
+export const CloudflareFirewallRuleTargetSchema = z.enum(['ip', 'ip_range', 'country']);
+
+export const CloudflareFirewallRuleSchema = z.object({
+  id: z.string(),
+  mode: z.string(),
+  target: z.string(),
+  value: z.string(),
+  notes: z.string(),
+  createdOn: z.string().nullable(),
+});
+
+export const CloudflareFirewallRulesResponseSchema = z.object({
+  configured: z.boolean(),
+  permissionError: z.string().nullable().default(null),
+  rules: z.array(CloudflareFirewallRuleSchema),
+});
+
+export const CreateCloudflareFirewallRuleBodySchema = z.object({
+  mode: CloudflareFirewallRuleModeSchema,
+  target: CloudflareFirewallRuleTargetSchema.default('ip'),
+  value: z.string().trim().min(2).max(64),
+  notes: z.string().trim().max(200).default(''),
+});
+
 export type DiskMount = z.infer<typeof DiskMountSchema>;
 export type DiskDirectoryUsage = z.infer<typeof DiskDirectoryUsageSchema>;
 export type ContainerImageItem = z.infer<typeof ContainerImageItemSchema>;
@@ -183,3 +328,21 @@ export type SaveCloudflareTunnelRoutesBody = z.infer<typeof SaveCloudflareTunnel
 export type CloudflareDnsRecord = z.infer<typeof CloudflareDnsRecordSchema>;
 export type CreateCloudflareDnsBody = z.infer<typeof CreateCloudflareDnsBodySchema>;
 export type PublishCloudflareAppBody = z.infer<typeof PublishCloudflareAppBodySchema>;
+export type CloudflareAnalyticsRange = z.infer<typeof CloudflareAnalyticsRangeSchema>;
+export type CloudflareAnalyticsPoint = z.infer<typeof CloudflareAnalyticsPointSchema>;
+export type CloudflareAnalyticsStatusBucket = z.infer<typeof CloudflareAnalyticsStatusBucketSchema>;
+export type CloudflareAnalyticsCountry = z.infer<typeof CloudflareAnalyticsCountrySchema>;
+export type CloudflareAnalyticsResponse = z.infer<typeof CloudflareAnalyticsResponseSchema>;
+export type CloudflareSslMode = z.infer<typeof CloudflareSslModeSchema>;
+export type CloudflareSecurityLevel = z.infer<typeof CloudflareSecurityLevelSchema>;
+export type CloudflareZoneSettings = z.infer<typeof CloudflareZoneSettingsSchema>;
+export type UpdateCloudflareZoneSettingsBody = z.infer<typeof UpdateCloudflareZoneSettingsBodySchema>;
+export type PurgeCloudflareCacheBody = z.infer<typeof PurgeCloudflareCacheBodySchema>;
+export type CloudflareAccessApp = z.infer<typeof CloudflareAccessAppSchema>;
+export type CloudflareAccessAppsResponse = z.infer<typeof CloudflareAccessAppsResponseSchema>;
+export type UpsertCloudflareAccessAppBody = z.infer<typeof UpsertCloudflareAccessAppBodySchema>;
+export type CloudflareFirewallRuleMode = z.infer<typeof CloudflareFirewallRuleModeSchema>;
+export type CloudflareFirewallRuleTarget = z.infer<typeof CloudflareFirewallRuleTargetSchema>;
+export type CloudflareFirewallRule = z.infer<typeof CloudflareFirewallRuleSchema>;
+export type CloudflareFirewallRulesResponse = z.infer<typeof CloudflareFirewallRulesResponseSchema>;
+export type CreateCloudflareFirewallRuleBody = z.infer<typeof CreateCloudflareFirewallRuleBodySchema>;

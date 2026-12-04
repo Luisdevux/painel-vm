@@ -20,6 +20,8 @@ export interface LocalSecurityData {
   allowedEmailsUpdatedAt?: string | null;
   encryptedVault?: Record<string, string>;
   encryptedVaultUpdatedAt?: string | null;
+  mongoUriEncrypted?: string | null;
+  mongoUriUpdatedAt?: string | null;
 }
 
 /**
@@ -73,6 +75,10 @@ export class LocalSecurityStore {
         encryptedVault,
         encryptedVaultUpdatedAt:
           typeof raw.encryptedVaultUpdatedAt === 'string' ? raw.encryptedVaultUpdatedAt : null,
+        mongoUriEncrypted:
+          typeof raw.mongoUriEncrypted === 'string' ? raw.mongoUriEncrypted : null,
+        mongoUriUpdatedAt:
+          typeof raw.mongoUriUpdatedAt === 'string' ? raw.mongoUriUpdatedAt : null,
       };
     } catch {
       return this.emptyData();
@@ -91,6 +97,8 @@ export class LocalSecurityStore {
       allowedEmailsUpdatedAt: null,
       encryptedVault: {},
       encryptedVaultUpdatedAt: null,
+      mongoUriEncrypted: null,
+      mongoUriUpdatedAt: null,
     };
   }
 
@@ -127,6 +135,14 @@ export class LocalSecurityStore {
         partial.encryptedVaultUpdatedAt !== undefined
           ? partial.encryptedVaultUpdatedAt
           : (existing.encryptedVaultUpdatedAt ?? null),
+      mongoUriEncrypted:
+        partial.mongoUriEncrypted !== undefined
+          ? partial.mongoUriEncrypted
+          : (existing.mongoUriEncrypted ?? null),
+      mongoUriUpdatedAt:
+        partial.mongoUriUpdatedAt !== undefined
+          ? partial.mongoUriUpdatedAt
+          : (existing.mongoUriUpdatedAt ?? null),
     };
     this.writeRaw(merged);
   }

@@ -58,6 +58,7 @@ import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { usePanelPreferences } from '@/features/overview/hooks/use-overview';
+import { useAuthSession } from '@/features/auth/hooks/use-session';
 import { deployApi } from '../api/deploy.api';
 
 const PRESET_CARDS: Array<{
@@ -203,6 +204,7 @@ function slugifyName(raw: string): string {
 export function AppStoreDeployPage() {
   const qc = useQueryClient();
   const { data: prefs } = usePanelPreferences();
+  const { data: session } = useAuthSession();
 
   const catalogQuery = useQuery({
     queryKey: queryKeys.deploy.catalog,
@@ -252,6 +254,8 @@ export function AppStoreDeployPage() {
   const [customHostname, setCustomHostname] = useState('');
   const [createDnsCname, setCreateDnsCname] = useState(true);
   const [createHealthCheck, setCreateHealthCheck] = useState(true);
+  const [protectWithAccess, setProtectWithAccess] = useState(false);
+  const [accessEmailsText, setAccessEmailsText] = useState('');
 
   // Passo 4: Preview & Resultado
   const [showYamlPreview, setShowYamlPreview] = useState(false);
@@ -350,6 +354,8 @@ export function AppStoreDeployPage() {
     setCustomHostname('');
     setCreateDnsCname(true);
     setCreateHealthCheck(true);
+    setProtectWithAccess(false);
+    setAccessEmailsText(session?.email ?? '');
     setShowYamlPreview(false);
     setLaunchResult(null);
     setStep(2);
@@ -386,6 +392,14 @@ export function AppStoreDeployPage() {
       ...(exposePublic && resolvedHostname ? { publicHostname: resolvedHostname } : {}),
       createDnsCname,
       createHealthCheck,
+      protectWithAccess: Boolean(exposePublic && protectWithAccess),
+      accessAllowedEmails:
+        exposePublic && protectWithAccess
+          ? accessEmailsText
+              .split(/[\s,;]+/)
+              .map((s) => s.trim().toLowerCase())
+              .filter((s) => s.includes('@'))
+          : [],
     };
   };
 
@@ -1308,6 +1322,30 @@ export function AppStoreDeployPage() {
                             <span>Adicionar ao Monitoramento SLA (Health-Check automático)</span>
                             <Switch checked={createHealthCheck} onCheckedChange={setCreateHealthCheck} />
                           </label>
+                          <label className="flex items-center justify-between gap-3 cursor-pointer">
+                            <div>
+                              <span className="font-medium text-foreground">
+                                Proteger com login Cloudflare Access (Zero Trust)
+                              </span>
+                              <p className="text-[11px] text-muted-foreground">
+                                Exige autenticação por e-mail na borda da Cloudflare antes de abrir o app.
+                              </p>
+                            </div>
+                            <Switch checked={protectWithAccess} onCheckedChange={setProtectWithAccess} />
+                          </label>
+                          {protectWithAccess && (
+                            <div className="space-y-1 rounded-md border bg-background/60 p-2.5">
+                              <label className="text-[11px] font-medium text-muted-foreground">
+                                E-mails autorizados no Access (separados por vírgula)
+                              </label>
+                              <Input
+                                value={accessEmailsText}
+                                onChange={(e) => setAccessEmailsText(e.target.value)}
+                                placeholder="admin@exemplo.com, equipe@exemplo.com"
+                                className="h-8 font-mono text-xs"
+                              />
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}

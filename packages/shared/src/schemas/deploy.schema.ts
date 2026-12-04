@@ -115,6 +115,8 @@ export const LaunchAppRequestSchema = z.object({
   publicHostname: z.string().trim().toLowerCase().max(253).optional(),
   createDnsCname: z.boolean().default(true),
   createHealthCheck: z.boolean().default(true),
+  protectWithAccess: z.boolean().default(false),
+  accessAllowedEmails: z.array(z.string().trim().email()).max(50).default([]),
 });
 
 export const PreviewAppFileSchema = z.object({

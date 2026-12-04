@@ -950,4 +950,58 @@ describe('API Integration (Fase 1)', () => {
     expect(deleted.statusCode).toBe(200);
     expect(deleted.json()).toEqual({ ok: true });
   });
+
+  it('expõe status do MongoDB do painel e endpoints Cloudflare Command Center protegendo escrita com PIN', async () => {
+    const dbStatus = await ctx.app.inject({ method: 'GET', url: '/api/system/database' });
+    expect(dbStatus.statusCode).toBe(200);
+    expect(dbStatus.json()).toMatchObject({
+      status: 'disabled',
+      source: 'disabled',
+    });
+    expect(dbStatus.json().collections.length).toBeGreaterThanOrEqual(8);
+
+    const blockedSwitch = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/system/database/switch',
+      payload: { uri: 'mongodb://127.0.0.1:27017/vmcontrol' },
+    });
+    expect(blockedSwitch.statusCode).toBe(403);
+    expect(blockedSwitch.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const cfAnalytics = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/monitoring/cloudflare/api/analytics?range=24h',
+    });
+    expect(cfAnalytics.statusCode).toBe(200);
+    expect(cfAnalytics.json()).toMatchObject({ configured: false, range: '24h' });
+
+    const cfZone = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/monitoring/cloudflare/api/zone-settings',
+    });
+    expect(cfZone.statusCode).toBe(200);
+    expect(cfZone.json()).toMatchObject({ configured: false });
+
+    const cfAccess = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/monitoring/cloudflare/api/access/apps',
+    });
+    expect(cfAccess.statusCode).toBe(200);
+    expect(cfAccess.json()).toMatchObject({ configured: false, apps: [] });
+
+    const cfFw = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/monitoring/cloudflare/api/firewall/rules',
+    });
+    expect(cfFw.statusCode).toBe(200);
+    expect(cfFw.json()).toMatchObject({ configured: false, rules: [] });
+
+    const blockedPurge = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/cloudflare/api/cache/purge',
+      payload: { purgeEverything: true },
+    });
+    expect(blockedPurge.statusCode).toBe(403);
+    expect(blockedPurge.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });

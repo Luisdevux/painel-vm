@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BarChart3,
   Cloud,
   Globe,
   KeyRound,
+  Lock,
   Plus,
   RefreshCw,
   Rocket,
   Save,
   Search,
+  Shield,
   TerminalSquare,
   Trash2,
   TriangleAlert,
@@ -28,12 +31,17 @@ import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { monitoringApi } from '../api/monitoring.api';
 import { useCloudflareStatus } from '../hooks/use-monitoring';
+import { CloudflareAccessTab } from './CloudflareAccessTab';
+import { CloudflareAnalyticsTab } from './CloudflareAnalyticsTab';
+import { CloudflareEdgeControlTab } from './CloudflareEdgeControlTab';
 
 export function CloudflareTunnelPanel() {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const { data, isLoading, refetch, isFetching } = useCloudflareStatus();
-  const [activeSection, setActiveSection] = useState<'status' | 'routes' | 'dns' | 'config'>('status');
+  const [activeSection, setActiveSection] = useState<
+    'status' | 'analytics' | 'routes' | 'dns' | 'access' | 'edge' | 'config'
+  >('status');
   const [showLogs, setShowLogs] = useState(false);
 
   // Config API Cloudflare
@@ -106,6 +114,7 @@ export function CloudflareTunnelPanel() {
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareApiConfig });
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+      void qc.invalidateQueries({ queryKey: ['monitoring', 'cloudflare'] });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar Cloudflare API.'),
   });
@@ -211,7 +220,7 @@ export function CloudflareTunnelPanel() {
             Cloudflare Tunnel &amp; DNS Manager
           </CardTitle>
           <CardDescription>
-            Status do daemon QUIC, gestão de Public Hostnames do Tunnel e registros DNS via Cloudflare API v4.
+            Central completa Cloudflare: daemon QUIC, Analytics/Gráficos, Rotas Tunnel, DNS, Access Zero Trust, Cache, SSL/TLS e Firewall na borda.
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
@@ -239,8 +248,11 @@ export function CloudflareTunnelPanel() {
           {(
             [
               { id: 'status', label: 'Status Daemon', icon: Cloud },
+              { id: 'analytics', label: 'Analytics & Gráficos', icon: BarChart3 },
               { id: 'routes', label: `Rotas Tunnel (${routesQuery.data?.routes.length ?? 0})`, icon: Rocket },
               { id: 'dns', label: `DNS Records (${dnsQuery.data?.records.length ?? 0})`, icon: Globe },
+              { id: 'access', label: 'Access (Zero Trust)', icon: Lock },
+              { id: 'edge', label: 'Cache, SSL & Firewall', icon: Shield },
               { id: 'config', label: 'Config API', icon: KeyRound },
             ] as const
           ).map((sec) => {
@@ -595,13 +607,33 @@ export function CloudflareTunnelPanel() {
           </div>
         )}
 
+        {/* ANALYTICS & GRÁFICOS */}
+        {activeSection === 'analytics' && (
+          <CloudflareAnalyticsTab apiConfigured={apiConfigured} />
+        )}
+
+        {/* ACCESS (ZERO TRUST SSO) */}
+        {activeSection === 'access' && (
+          <CloudflareAccessTab
+            apiConfigured={apiConfigured}
+            tunnelRoutes={routesQuery.data?.routes ?? []}
+          />
+        )}
+
+        {/* CACHE, SSL/TLS & FIREWALL NA BORDA */}
+        {activeSection === 'edge' && (
+          <CloudflareEdgeControlTab apiConfigured={apiConfigured} />
+        )}
+
         {/* CONFIG API CLOUDFLARE */}
         {activeSection === 'config' && (
           <div className="max-w-xl space-y-3 text-xs">
-            <p className="text-muted-foreground">
+            <p className="text-muted-foreground leading-relaxed">
               Crie um API Token no painel Cloudflare com permissões{' '}
-              <code>Account:Cloudflare Tunnel:Edit</code> e <code>Zone:DNS:Edit</code>. Armazenado criptografado
-              (AES-256-GCM).
+              <code>Account: Cloudflare Tunnel (Write)</code>, <code>Zone: DNS (Write)</code> e, para controle
+              total sem sair do painel, <code>Zone: Analytics (Read)</code>, <code>Cache Purge</code>,{' '}
+              <code>Zone Settings (Write)</code>, <code>Firewall Services (Write)</code> e{' '}
+              <code>Account: Access Apps and Policies (Write)</code>. Armazenado criptografado (AES-256-GCM).
             </p>
             <div className="space-y-1">
               <label className="font-medium text-muted-foreground">

@@ -41,6 +41,7 @@ import { DiskService } from './application/monitoring/disk.service.js';
 import { HealthCheckService } from './application/monitoring/health-check.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
 import { BucketsService } from './application/storage/buckets.service.js';
+import { PanelDatabaseService } from './application/system/panel-database.service.js';
 import { PanelPreferencesService } from './application/system/panel-preferences.service.js';
 import { SystemStatusService } from './application/system/system-status.service.js';
 import type { AppEnv } from './config/env.js';
@@ -174,12 +175,31 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   await app.register(websocket);
 
   // Infraestrutura e serviços (DI explícito)
-  const mongo = new MongoManager(env.MONGODB_URI);
   const runner = new CommandRunner();
   const procReader = new ProcReader(runner);
   const localStore = new LocalSecurityStore(env.localSecurityStoreAbs);
   const cryptoVault = new CryptoVault(env.SUDO_COOKIE_SECRET);
+
+  // Resolve URI MongoDB efetiva (override criptografado no cofre local 0600 prevalece sobre .env)
+  let effectiveMongoUri = env.MONGODB_URI;
+  const savedMongoEnc = localStore.read().mongoUriEncrypted;
+  if (savedMongoEnc) {
+    try {
+      const dec = cryptoVault.decryptJson<{ uri?: string }>(savedMongoEnc);
+      if (dec?.uri?.trim()) effectiveMongoUri = dec.uri.trim();
+    } catch {
+      // Fallback seguro para env.MONGODB_URI se a chave de cofre tiver mudado
+    }
+  }
+  const mongo = new MongoManager(effectiveMongoUri);
   const encryptedSettings = new EncryptedSettingsService(cryptoVault, mongo, localStore);
+  const panelDatabase = new PanelDatabaseService(
+    mongo,
+    cryptoVault,
+    localStore,
+    encryptedSettings,
+    env.MONGODB_URI,
+  );
   const panelPreferences = new PanelPreferencesService(env.SUDO_TTL_SECONDS, mongo, localStore);
   const allowedEmailsService = new AllowedEmailsService(
     env.allowedEmails,
@@ -288,6 +308,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerSystemRoutes(protectedApp, {
       systemStatus,
       preferences: panelPreferences,
+      panelDatabase,
       audit,
     });
     await registerMetricsRoutes(protectedApp, {

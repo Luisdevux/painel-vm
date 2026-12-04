@@ -2,11 +2,19 @@ import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
+  CloudflareAccessAppSchema,
+  CloudflareAccessAppsResponseSchema,
+  CloudflareAnalyticsRangeSchema,
+  CloudflareAnalyticsResponseSchema,
   CloudflareApiConfigPublicSchema,
   CloudflareDnsRecordSchema,
+  CloudflareFirewallRuleSchema,
+  CloudflareFirewallRulesResponseSchema,
   CloudflareTunnelRouteSchema,
   CloudflareTunnelStatusSchema,
+  CloudflareZoneSettingsSchema,
   CreateCloudflareDnsBodySchema,
+  CreateCloudflareFirewallRuleBodySchema,
   CreateHealthCheckBodySchema,
   DiskCleanupBodySchema,
   DiskCleanupResultSchema,
@@ -16,8 +24,11 @@ import {
   HealthCheckListResponseSchema,
   HealthCheckTargetViewSchema,
   PublishCloudflareAppBodySchema,
+  PurgeCloudflareCacheBodySchema,
   SaveCloudflareApiConfigBodySchema,
   SaveCloudflareTunnelRoutesBodySchema,
+  UpdateCloudflareZoneSettingsBodySchema,
+  UpsertCloudflareAccessAppBodySchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import type { CloudflareApiService } from '../../application/monitoring/cloudflare-api.service.js';
@@ -225,6 +236,206 @@ export async function registerMonitoringRoutes(
         action: 'cloudflare.dns.delete',
         resource: 'cloudflare-dns',
         target: request.params.id,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  // --- CLOUDFLARE ANALYTICS (GRAPHQL) ---
+  typed.get(
+    '/api/monitoring/cloudflare/api/analytics',
+    {
+      schema: {
+        querystring: z.object({ range: CloudflareAnalyticsRangeSchema.default('24h') }),
+        response: { 200: CloudflareAnalyticsResponseSchema },
+      },
+    },
+    async (request) => deps.cloudflareApi.getZoneAnalytics(request.query.range),
+  );
+
+  // --- CLOUDFLARE ZONE SETTINGS & CACHE PURGE ---
+  typed.get(
+    '/api/monitoring/cloudflare/api/zone-settings',
+    { schema: { response: { 200: CloudflareZoneSettingsSchema } } },
+    async () => deps.cloudflareApi.getZoneSettings(),
+  );
+
+  typed.patch(
+    '/api/monitoring/cloudflare/api/zone-settings',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: UpdateCloudflareZoneSettingsBodySchema,
+        response: { 200: CloudflareZoneSettingsSchema },
+      },
+    },
+    async (request) => {
+      const updated = await deps.cloudflareApi.updateZoneSettings(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.zone.settings.update',
+        resource: 'cloudflare-zone',
+        target: Object.keys(request.body).join(', '),
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: request.body,
+      });
+      return updated;
+    },
+  );
+
+  typed.post(
+    '/api/monitoring/cloudflare/api/cache/purge',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { body: PurgeCloudflareCacheBodySchema },
+    },
+    async (request) => {
+      const res = await deps.cloudflareApi.purgeCache(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.cache.purge',
+        resource: 'cloudflare-cache',
+        target: request.body.purgeEverything
+          ? 'purge-everything'
+          : `${request.body.files?.length ?? 0} URL(s)`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return res;
+    },
+  );
+
+  // --- CLOUDFLARE ACCESS (ZERO TRUST SSO APPS) ---
+  typed.get(
+    '/api/monitoring/cloudflare/api/access/apps',
+    { schema: { response: { 200: CloudflareAccessAppsResponseSchema } } },
+    async () => deps.cloudflareApi.listAccessApps(),
+  );
+
+  typed.post(
+    '/api/monitoring/cloudflare/api/access/apps',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: UpsertCloudflareAccessAppBodySchema,
+        response: { 201: CloudflareAccessAppSchema },
+      },
+    },
+    async (request, reply) => {
+      const created = await deps.cloudflareApi.createOrUpdateAccessApp(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.access.app.create',
+        resource: 'cloudflare-access',
+        target: created.domain,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { emails: created.allowedEmails.length, domains: created.allowedEmailDomains.length },
+      });
+      return reply.status(201).send(created);
+    },
+  );
+
+  typed.put(
+    '/api/monitoring/cloudflare/api/access/apps/:appId',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ appId: z.string().min(4).max(120) }),
+        body: UpsertCloudflareAccessAppBodySchema,
+        response: { 200: CloudflareAccessAppSchema },
+      },
+    },
+    async (request) => {
+      const updated = await deps.cloudflareApi.createOrUpdateAccessApp(
+        request.body,
+        request.params.appId,
+      );
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.access.app.update',
+        resource: 'cloudflare-access',
+        target: updated.domain,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return updated;
+    },
+  );
+
+  typed.delete(
+    '/api/monitoring/cloudflare/api/access/apps/:appId',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { params: z.object({ appId: z.string().min(4).max(120) }) },
+    },
+    async (request) => {
+      await deps.cloudflareApi.deleteAccessApp(request.params.appId);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.access.app.delete',
+        resource: 'cloudflare-access',
+        target: request.params.appId,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  // --- CLOUDFLARE FIREWALL / IP ACCESS RULES ---
+  typed.get(
+    '/api/monitoring/cloudflare/api/firewall/rules',
+    { schema: { response: { 200: CloudflareFirewallRulesResponseSchema } } },
+    async () => deps.cloudflareApi.listFirewallRules(),
+  );
+
+  typed.post(
+    '/api/monitoring/cloudflare/api/firewall/rules',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: CreateCloudflareFirewallRuleBodySchema,
+        response: { 201: CloudflareFirewallRuleSchema },
+      },
+    },
+    async (request, reply) => {
+      const created = await deps.cloudflareApi.createFirewallRule(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.firewall.rule.create',
+        resource: 'cloudflare-firewall',
+        target: `${created.mode}:${created.value}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return reply.status(201).send(created);
+    },
+  );
+
+  typed.delete(
+    '/api/monitoring/cloudflare/api/firewall/rules/:ruleId',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { params: z.object({ ruleId: z.string().min(4).max(120) }) },
+    },
+    async (request) => {
+      await deps.cloudflareApi.deleteFirewallRule(request.params.ruleId);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.firewall.rule.delete',
+        resource: 'cloudflare-firewall',
+        target: request.params.ruleId,
         elevated: true,
         status: 'success',
         ip: request.ip,

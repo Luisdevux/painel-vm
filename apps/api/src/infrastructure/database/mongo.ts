@@ -17,9 +17,70 @@ export class MongoManager {
   private retryTimer: NodeJS.Timeout | null = null;
   private stopped = false;
 
-  constructor(private readonly uri: string) {
+  constructor(private uri: string) {
     mongoose.set('strictQuery', true);
     mongoose.set('bufferCommands', false);
+  }
+
+  getUri(): string {
+    return this.uri;
+  }
+
+  async switchUri(newUri: string): Promise<void> {
+    const previousUri = this.uri;
+    const trimmed = newUri.trim();
+
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+
+    if (!trimmed) {
+      this.uri = '';
+      await this.disconnect();
+      return;
+    }
+
+    this.stopped = true;
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect().catch(() => undefined);
+    }
+
+    this.uri = trimmed;
+    this.stopped = false;
+    this.status = 'connecting';
+
+    try {
+      await mongoose.connect(this.uri, {
+        serverSelectionTimeoutMS: 8000,
+        socketTimeoutMS: 15000,
+        maxPoolSize: 10,
+      });
+      this.status = 'connected';
+      this.lastError = null;
+    } catch (err) {
+      // Rollback automático para a URI anterior se a nova conexão falhar
+      this.uri = previousUri;
+      if (previousUri.trim()) {
+        await mongoose
+          .connect(previousUri, {
+            serverSelectionTimeoutMS: 6000,
+            socketTimeoutMS: 15000,
+            maxPoolSize: 10,
+          })
+          .then(() => {
+            this.status = 'connected';
+            this.lastError = null;
+          })
+          .catch(() => {
+            this.status = 'disconnected';
+            this.scheduleReconnect();
+          });
+      } else {
+        this.status = 'disabled';
+      }
+      throw err;
+    }
   }
 
   async connect(): Promise<void> {

@@ -1,5 +1,10 @@
 import type {
   HostMetricSnapshot,
+  PanelDatabaseImportBody,
+  PanelDatabaseMigrateBody,
+  PanelDatabaseMigrateResult,
+  PanelDatabaseStatus,
+  PanelDatabaseTestResult,
   PanelPreferences,
   SystemStatus,
   UpdatePanelPreferencesBody,
@@ -12,4 +17,19 @@ export const overviewApi = {
   getPreferences: () => apiClient.get<PanelPreferences>('/api/system/preferences'),
   updatePreferences: (body: UpdatePanelPreferencesBody) =>
     apiClient.put<PanelPreferences>('/api/system/preferences', body),
+  getPanelDatabaseStatus: () => apiClient.get<PanelDatabaseStatus>('/api/system/database'),
+  testPanelDatabaseUri: (uri: string) =>
+    apiClient.post<PanelDatabaseTestResult>('/api/system/database/test', { uri }),
+  switchPanelDatabaseUri: (uri: string) =>
+    apiClient.post<PanelDatabaseStatus>('/api/system/database/switch', { uri }),
+  resetPanelDatabaseEnv: () => apiClient.post<PanelDatabaseStatus>('/api/system/database/reset-env'),
+  migratePanelDatabase: (body: PanelDatabaseMigrateBody) =>
+    apiClient.post<PanelDatabaseMigrateResult>('/api/system/database/migrate', body),
+  exportPanelDatabaseUrl: (includeMetrics = false) =>
+    `/api/system/database/export?includeMetrics=${includeMetrics ? 'true' : 'false'}`,
+  importPanelDatabase: (body: PanelDatabaseImportBody) =>
+    apiClient.post<{ ok: boolean; totalImported: number; collections: Array<{ name: string; imported: number }> }>(
+      '/api/system/database/import',
+      body,
+    ),
 };

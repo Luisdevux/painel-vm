@@ -3,13 +3,21 @@ import type {
   AlertChannelView,
   AlertRule,
   AlertsOverviewResponse,
+  CloudflareAccessApp,
+  CloudflareAccessAppsResponse,
+  CloudflareAnalyticsRange,
+  CloudflareAnalyticsResponse,
   CloudflareApiConfigPublic,
   CloudflareDnsRecord,
+  CloudflareFirewallRule,
+  CloudflareFirewallRulesResponse,
   CloudflareTunnelRoute,
   CloudflareTunnelStatus,
+  CloudflareZoneSettings,
   CreateAlertChannelBody,
   CreateAlertRuleBody,
   CreateCloudflareDnsBody,
+  CreateCloudflareFirewallRuleBody,
   CreateHealthCheckBody,
   DiskCleanupBody,
   DiskCleanupResult,
@@ -21,10 +29,13 @@ import type {
   MetricsHistoryResponse,
   MetricsRange,
   PublishCloudflareAppBody,
+  PurgeCloudflareCacheBody,
   SaveCloudflareApiConfigBody,
   TopConsumersResponse,
   UpdateAlertChannelBody,
   UpdateAlertRuleBody,
+  UpdateCloudflareZoneSettingsBody,
+  UpsertCloudflareAccessAppBody,
 } from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
 
@@ -59,6 +70,45 @@ export const monitoringApi = {
     apiClient.post<CloudflareDnsRecord>('/api/monitoring/cloudflare/api/dns', body),
   deleteCloudflareDns: (id: string) =>
     apiClient.delete<{ ok: boolean }>(`/api/monitoring/cloudflare/api/dns/${encodeURIComponent(id)}`),
+  getCloudflareAnalytics: (range: CloudflareAnalyticsRange) =>
+    apiClient.get<CloudflareAnalyticsResponse>(
+      `/api/monitoring/cloudflare/api/analytics?range=${encodeURIComponent(range)}`,
+    ),
+  getCloudflareZoneSettings: () =>
+    apiClient.get<CloudflareZoneSettings>('/api/monitoring/cloudflare/api/zone-settings'),
+  updateCloudflareZoneSettings: (body: UpdateCloudflareZoneSettingsBody) =>
+    apiClient.patch<CloudflareZoneSettings>('/api/monitoring/cloudflare/api/zone-settings', body),
+  purgeCloudflareCache: (body: PurgeCloudflareCacheBody) =>
+    apiClient.post<{ ok: boolean; message: string }>(
+      '/api/monitoring/cloudflare/api/cache/purge',
+      body,
+    ),
+  getCloudflareAccessApps: () =>
+    apiClient.get<CloudflareAccessAppsResponse>('/api/monitoring/cloudflare/api/access/apps'),
+  createCloudflareAccessApp: (body: UpsertCloudflareAccessAppBody) =>
+    apiClient.post<CloudflareAccessApp>('/api/monitoring/cloudflare/api/access/apps', body),
+  updateCloudflareAccessApp: (appId: string, body: UpsertCloudflareAccessAppBody) =>
+    apiClient.put<CloudflareAccessApp>(
+      `/api/monitoring/cloudflare/api/access/apps/${encodeURIComponent(appId)}`,
+      body,
+    ),
+  deleteCloudflareAccessApp: (appId: string) =>
+    apiClient.delete<{ ok: boolean }>(
+      `/api/monitoring/cloudflare/api/access/apps/${encodeURIComponent(appId)}`,
+    ),
+  getCloudflareFirewallRules: () =>
+    apiClient.get<CloudflareFirewallRulesResponse>(
+      '/api/monitoring/cloudflare/api/firewall/rules',
+    ),
+  createCloudflareFirewallRule: (body: CreateCloudflareFirewallRuleBody) =>
+    apiClient.post<CloudflareFirewallRule>(
+      '/api/monitoring/cloudflare/api/firewall/rules',
+      body,
+    ),
+  deleteCloudflareFirewallRule: (ruleId: string) =>
+    apiClient.delete<{ ok: boolean }>(
+      `/api/monitoring/cloudflare/api/firewall/rules/${encodeURIComponent(ruleId)}`,
+    ),
   getHealthChecks: () => apiClient.get<HealthCheckListResponse>('/api/monitoring/health-checks'),
   getHealthCheckHistory: (id: string, range: HealthCheckHistoryRange) =>
     apiClient.get<HealthCheckHistoryResponse>(

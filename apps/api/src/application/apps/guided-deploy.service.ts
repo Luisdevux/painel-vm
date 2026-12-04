@@ -537,7 +537,7 @@ export class GuidedDeployService {
     return { runtime: 'docker', files, warnings };
   }
 
-  async launch(req: LaunchAppRequest): Promise<LaunchAppResponse> {
+  async launch(req: LaunchAppRequest, actorEmail?: string): Promise<LaunchAppResponse> {
     const spec = this.deps.catalog.getSpec(req.templateId);
     const steps: LaunchStepResult[] = [];
     const notes: string[] = [];
@@ -694,6 +694,53 @@ export class GuidedDeployService {
           message:
             'Cloudflare API não configurada no painel. Configure o token em Domínios & Cloudflare para publicar a rota automaticamente.',
         });
+      }
+
+      // 3.5. Proteção opcional com Cloudflare Access (Zero Trust SSO)
+      if (req.protectWithAccess) {
+        if (cfPublic.configured) {
+          const emails =
+            req.accessAllowedEmails.length > 0
+              ? req.accessAllowedEmails
+              : actorEmail && actorEmail.includes('@')
+                ? [actorEmail]
+                : [];
+          if (emails.length === 0) {
+            steps.push({
+              step: 'Cloudflare Access (Zero Trust)',
+              status: 'warning',
+              message:
+                'Nenhum e-mail autorizado informado para criar a política Access. Configure em Domínios & Cloudflare → Access.',
+            });
+          } else {
+            try {
+              const accessApp = await this.deps.cloudflareApi.createOrUpdateAccessApp({
+                name: req.name,
+                domain: hostname,
+                sessionDuration: '24h',
+                allowedEmails: emails,
+                allowedEmailDomains: [],
+              });
+              steps.push({
+                step: 'Cloudflare Access (Zero Trust)',
+                status: 'ok',
+                message: `Proteção SSO ativada em ${accessApp.domain} para ${accessApp.allowedEmails.length} e-mail(s).`,
+              });
+            } catch (err) {
+              steps.push({
+                step: 'Cloudflare Access (Zero Trust)',
+                status: 'warning',
+                message: `App publicado, mas a regra Access falhou: ${err instanceof Error ? err.message : 'erro desconhecido'}.`,
+              });
+            }
+          }
+        } else {
+          steps.push({
+            step: 'Cloudflare Access (Zero Trust)',
+            status: 'skipped',
+            message: 'Cloudflare API não configurada — proteção Access ignorada.',
+          });
+        }
       }
 
       // 4. Health-check SLA opcional

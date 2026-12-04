@@ -124,4 +124,8 @@ export class EncryptedSettingsService {
   getSource(): 'mongodb' | 'memory' {
     return this.mongo.isConnected() ? 'mongodb' : 'memory';
   }
+
+  resetHydration(): void {
+    this.hydratedFromDb = false;
+  }
 }
