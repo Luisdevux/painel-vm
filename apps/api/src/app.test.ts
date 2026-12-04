@@ -863,4 +863,91 @@ describe('API Integration (Fase 1)', () => {
     expect(blockedCordon.statusCode).toBe(403);
     expect(blockedCordon.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
+
+  it('gerencia conexões de Buckets S3/Garage com cofre criptografado e trava PIN', async () => {
+    const empty = await ctx.app.inject({ method: 'GET', url: '/api/buckets/connections' });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toEqual([]);
+
+    const blocked = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/buckets/connections',
+      payload: {
+        name: 'Garage Faculdade',
+        provider: 'garage',
+        endpoint: 's3.faculdade.edu.br',
+        port: 3900,
+        useSsl: true,
+        region: 'garage',
+        bucket: 'rotardv',
+        accessKeyId: 'GK12345678',
+        secretAccessKey: 'super-secret',
+      },
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    const created = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/buckets/connections',
+      headers: { cookie: cookiePair },
+      payload: {
+        name: 'Garage Faculdade',
+        provider: 'garage',
+        endpoint: 's3.faculdade.edu.br',
+        port: 3900,
+        useSsl: true,
+        publicUrl: 'https://cdn.faculdade.edu.br/rotardv',
+        region: 'garage',
+        bucket: 'rotardv',
+        accessKeyId: 'GK1234567890',
+        secretAccessKey: 'super-secret-value',
+        forcePathStyle: true,
+        allowInsecureTls: false,
+        readOnly: false,
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    const body = created.json();
+    expect(body).toMatchObject({
+      name: 'Garage Faculdade',
+      provider: 'garage',
+      bucket: 'rotardv',
+      resolvedEndpointUrl: 'https://s3.faculdade.edu.br:3900',
+      hasSecretKey: true,
+    });
+    expect(body.secretAccessKey).toBeUndefined();
+
+    const presign = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/buckets/${body.id}/presign`,
+      headers: { cookie: cookiePair },
+      payload: { key: 'comprovantes/nota.pdf', expiresInSeconds: 600 },
+    });
+    expect(presign.statusCode).toBe(200);
+    expect(presign.json().url).toContain(
+      'https://s3.faculdade.edu.br:3900/rotardv/comprovantes/nota.pdf?',
+    );
+
+    const deleted = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/buckets/connections/${body.id}`,
+      headers: { cookie: cookiePair },
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toEqual({ ok: true });
+  });
 });

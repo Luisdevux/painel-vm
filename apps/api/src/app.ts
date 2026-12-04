@@ -40,6 +40,7 @@ import { CloudflareMonitorService } from './application/monitoring/cloudflare.se
 import { DiskService } from './application/monitoring/disk.service.js';
 import { HealthCheckService } from './application/monitoring/health-check.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
+import { BucketsService } from './application/storage/buckets.service.js';
 import { PanelPreferencesService } from './application/system/panel-preferences.service.js';
 import { SystemStatusService } from './application/system/system-status.service.js';
 import type { AppEnv } from './config/env.js';
@@ -61,6 +62,7 @@ import { registerAppsRoutes } from './presentation/routes/apps.routes.js';
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerBackupsRoutes } from './presentation/routes/backups.routes.js';
+import { registerBucketsRoutes } from './presentation/routes/buckets.routes.js';
 import { registerDatabasesRoutes } from './presentation/routes/databases.routes.js';
 import { registerDeployRoutes } from './presentation/routes/deploy.routes.js';
 import { registerDockerRoutes } from './presentation/routes/docker.routes.js';
@@ -253,6 +255,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     env.APLICACOES_ROOT,
     env.repoRoot,
   );
+  const bucketsService = new BucketsService(encryptedSettings);
   const databaseService = new DatabaseService(k8sProvider, dockerService, backupService);
   const alertsService = new AlertsService({
     mongo,
@@ -306,6 +309,10 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
     await registerBackupsRoutes(protectedApp, {
       backups: backupService,
+      audit,
+    });
+    await registerBucketsRoutes(protectedApp, {
+      buckets: bucketsService,
       audit,
     });
     await registerDatabasesRoutes(protectedApp, {

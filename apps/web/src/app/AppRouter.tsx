@@ -93,6 +93,9 @@ const BackupsPage = lazy(() =>
 const DatabasesPage = lazy(() =>
   import('@/features/databases/pages/DatabasesPage').then((m) => ({ default: m.DatabasesPage })),
 );
+const BucketsPage = lazy(() =>
+  import('@/features/buckets/pages/BucketsPage').then((m) => ({ default: m.BucketsPage })),
+);
 const AuditPage = lazy(() =>
   import('@/features/audit/pages/AuditPage').then((m) => ({ default: m.AuditPage })),
 );
@@ -139,6 +142,7 @@ function RoutedContent() {
           <Route path="/minecraft" element={<MinecraftHubPage />} />
           <Route path="/projects" element={<ProjectsHubPage />} />
           <Route path="/databases" element={<DatabasesPage />} />
+          <Route path="/buckets" element={<BucketsPage />} />
           <Route path="/backups" element={<BackupsPage />} />
           <Route path="/audit" element={<AuditPage />} />
           <Route path="/settings" element={<SettingsPage />} />

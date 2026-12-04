@@ -3,6 +3,7 @@ import {
   ArchiveRestore,
   Box,
   Clock,
+  Cloud,
   Cog,
   Container,
   Cpu,
@@ -208,6 +209,12 @@ export const NAV_SECTIONS: NavSection[] = [
         path: '/databases',
         icon: Database,
         keywords: ['mongodb', 'postgres', 'postgresql', 'redis', 'dump', 'restore', 'banco'],
+      },
+      {
+        label: 'Buckets S3',
+        path: '/buckets',
+        icon: Cloud,
+        keywords: ['bucket', 's3', 'garage', 'minio', 'r2', 'storage', 'objetos', 'arquivos', 'b2'],
       },
       {
         label: 'Backups S3/R2',

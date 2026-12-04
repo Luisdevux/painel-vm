@@ -39,6 +39,13 @@ export const queryKeys = {
     overview: ['backups', 'overview'] as const,
     remote: ['backups', 'remote'] as const,
   },
+  buckets: {
+    connections: ['buckets', 'connections'] as const,
+    objects: (connectionId: string, prefix: string) =>
+      ['buckets', 'objects', connectionId, prefix] as const,
+    head: (connectionId: string, key: string) =>
+      ['buckets', 'head', connectionId, key] as const,
+  },
   databases: {
     instances: ['databases', 'instances'] as const,
     inspect: (id: string) => ['databases', 'inspect', id] as const,
