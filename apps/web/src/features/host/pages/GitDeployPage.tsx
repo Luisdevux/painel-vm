@@ -26,11 +26,15 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
+import { useSystemStatus } from '@/features/overview/hooks/use-overview';
 import { hostApi } from '../api/host.api';
 
 export function GitDeployPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const { data: sysStatus } = useSystemStatus();
+  const serviceName = sysStatus?.panelServiceName ?? 'vmcontrol.service';
+  const appsRoot = sysStatus?.aplicacoesRoot || '~/aplicacoes';
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
   const [busyRepo, setBusyRepo] = useState<string | null>(null);
   const [cloneUrl, setCloneUrl] = useState('');
@@ -237,7 +241,7 @@ export function GitDeployPage() {
                   await confirm({
                     title: 'Atualizar VM Control agora?',
                     description:
-                      'Inicia git pull + build + restart automático do vmcontrol.service na VM. A conexão cairá por ~3s no restart.',
+                      `Inicia git pull + build + restart automático do ${serviceName} na VM. A conexão cairá por ~3s no restart.`,
                     confirmLabel: 'Atualizar Agora',
                     variant: 'default',
                   })
@@ -482,7 +486,7 @@ export function GitDeployPage() {
               <GitBranch className="h-4 w-4 text-primary" /> Repositórios Descobertos ({reposQuery.data?.length ?? 0})
             </CardTitle>
             <CardDescription className="text-xs">
-              Repositórios Git encontrados em /home/ubuntu/aplicacoes
+              Repositórios Git encontrados em <span className="font-mono">{appsRoot}</span>
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">

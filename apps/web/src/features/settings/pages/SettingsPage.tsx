@@ -12,12 +12,14 @@ import {
   Info,
   KeyRound,
   Lock,
+  LogOut,
   Mail,
   Pencil,
   Plus,
   RotateCcw,
   Save,
   Search,
+  Server,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -54,6 +56,7 @@ import {
   isSudoValid,
   useAuthSession,
   useChangePinMutation,
+  useLogoutLocalMutation,
   useSetupPinMutation,
 } from '@/features/auth/hooks/use-session';
 import {
@@ -93,15 +96,55 @@ export function SettingsPage() {
   const updatePrefs = useUpdatePanelPreferences();
   const setupPin = useSetupPinMutation();
   const changePin = useChangePinMutation();
+  const logoutLocal = useLogoutLocalMutation();
 
   const isOwner = Boolean(session?.isOwner);
   const sudoActive = isSudoValid(session);
+  const isLocalAuth = session?.authMode === 'local';
 
   // --- PIN pessoal ---
   const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [showPins, setShowPins] = useState(false);
+
+  // --- Senha local (AUTH_MODE=local) ---
+  const [currentLocalPwd, setCurrentLocalPwd] = useState('');
+  const [newLocalPwd, setNewLocalPwd] = useState('');
+  const [confirmLocalPwd, setConfirmLocalPwd] = useState('');
+  const [pwdTargetEmail, setPwdTargetEmail] = useState<string | null>(null);
+  const [targetUserPwd, setTargetUserPwd] = useState('');
+
+  const changeLocalPasswordMutation = useMutation({
+    mutationFn: () =>
+      authApi.changeLocalPassword({
+        currentPassword: currentLocalPwd,
+        newPassword: newLocalPwd,
+      }),
+    onSuccess: () => {
+      setCurrentLocalPwd('');
+      setNewLocalPwd('');
+      setConfirmLocalPwd('');
+      toast.success('Senha de login local atualizada com sucesso!');
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao alterar senha local.');
+    },
+  });
+
+  const setUserLocalPasswordMutation = useMutation({
+    mutationFn: ({ email, password }: { email: string; password: string }) =>
+      authApi.setUserLocalPassword(email, { password }),
+    onSuccess: (_res, vars) => {
+      setPwdTargetEmail(null);
+      setTargetUserPwd('');
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.allowedEmails });
+      toast.success(`Senha de login local definida para ${vars.email}.`);
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao definir senha local.');
+    },
+  });
 
   // --- Whitelist & Usuários ---
   const [newEmail, setNewEmail] = useState('');
@@ -378,8 +421,20 @@ export function SettingsPage() {
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-muted-foreground">Autenticação</span>
-                        <Badge variant={session.authMode === 'cloudflare' ? 'success' : 'warning'}>
-                          {session.authMode === 'cloudflare' ? 'Cloudflare Zero Trust SSO' : 'Modo Desenvolvimento'}
+                        <Badge
+                          variant={
+                            session.authMode === 'cloudflare'
+                              ? 'success'
+                              : session.authMode === 'local'
+                                ? 'secondary'
+                                : 'warning'
+                          }
+                        >
+                          {session.authMode === 'cloudflare'
+                            ? 'Cloudflare Zero Trust SSO'
+                            : session.authMode === 'local'
+                              ? 'Autenticação Local (Cookie)'
+                              : 'Modo Desenvolvimento'}
                         </Badge>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -415,6 +470,16 @@ export function SettingsPage() {
                         <Button variant="outline" size="sm" onClick={() => void requestSudo()}>
                           <Shield className="h-3.5 w-3.5" />{' '}
                           {session.pinConfigured ? 'Desbloquear Modo Elevado' : 'Criar e Ativar PIN'}
+                        </Button>
+                      )}
+                      {isLocalAuth && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={logoutLocal.isPending}
+                          onClick={() => logoutLocal.mutate()}
+                        >
+                          <LogOut className="h-3.5 w-3.5" /> Sair da sessão
                         </Button>
                       )}
                     </div>
@@ -519,6 +584,86 @@ export function SettingsPage() {
               </CardContent>
             </Card>
           </div>
+
+          {isLocalAuth && (
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Lock className="h-4 w-4 text-primary" />
+                  Alterar Minha Senha de Login Local
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Trocar sua senha revoga sessões antigas em outros navegadores e mantém esta sessão ativa.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (newLocalPwd.length < 8) {
+                      toast.error('A nova senha deve ter no mínimo 8 caracteres.');
+                      return;
+                    }
+                    if (newLocalPwd !== confirmLocalPwd) {
+                      toast.error('A confirmação da nova senha não confere.');
+                      return;
+                    }
+                    changeLocalPasswordMutation.mutate();
+                  }}
+                  className="grid gap-3 sm:grid-cols-3"
+                >
+                  <div className="space-y-1">
+                    <label htmlFor="local-cur-pwd" className="text-xs font-medium text-muted-foreground">
+                      Senha atual
+                    </label>
+                    <Input
+                      id="local-cur-pwd"
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      value={currentLocalPwd}
+                      onChange={(e) => setCurrentLocalPwd(e.target.value)}
+                      placeholder="••••••••"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="local-new-pwd" className="text-xs font-medium text-muted-foreground">
+                      Nova senha (mín. 8 caracteres)
+                    </label>
+                    <Input
+                      id="local-new-pwd"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      value={newLocalPwd}
+                      onChange={(e) => setNewLocalPwd(e.target.value)}
+                      placeholder="••••••••"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="local-confirm-pwd" className="text-xs font-medium text-muted-foreground">
+                      Confirmar nova senha
+                    </label>
+                    <Input
+                      id="local-confirm-pwd"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      value={confirmLocalPwd}
+                      onChange={(e) => setConfirmLocalPwd(e.target.value)}
+                      placeholder="••••••••"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Button type="submit" size="sm" disabled={changeLocalPasswordMutation.isPending}>
+                      <Save className="h-3.5 w-3.5" />
+                      {changeLocalPasswordMutation.isPending ? 'Atualizando...' : 'Atualizar Senha Local'}
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         {/* ABA 2: USUÁRIOS & ACESSOS (OWNER) */}
@@ -537,8 +682,17 @@ export function SettingsPage() {
               <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
                 <Info className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>
-                  Lembrete: além de liberar o e-mail abaixo, adicione-o também na política{' '}
-                  <strong>Acesso Admin</strong> do Cloudflare Zero Trust para que ele receba o código OTP de login. Se um usuário esquecer o PIN, o Owner pode usar <strong>Resetar PIN</strong> sem ver o PIN anterior.
+                  {isLocalAuth ? (
+                    <>
+                      Modo <strong>Autenticação Local</strong> ativo: após autorizar um novo e-mail abaixo, use{' '}
+                      <strong>Definir Senha</strong> para criar a senha inicial de login dessa pessoa. Cada usuário cria seu próprio PIN de ações críticas no primeiro acesso.
+                    </>
+                  ) : (
+                    <>
+                      Lembrete: além de liberar o e-mail abaixo, adicione-o também na política{' '}
+                      <strong>Acesso Admin</strong> do Cloudflare Zero Trust (ou na aba Access) para que ele receba o código OTP de login. Se um usuário esquecer o PIN, o Owner pode usar <strong>Resetar PIN</strong> sem ver o PIN anterior.
+                    </>
+                  )}
                 </span>
               </div>
 
@@ -640,10 +794,73 @@ export function SettingsPage() {
                                   Atualizado em {formatDateTime(item.pinUpdatedAt)}
                                 </span>
                               )}
+                              {isLocalAuth && (
+                                <Badge variant={item.hasLocalPassword ? 'secondary' : 'warning'} className="text-[10px]">
+                                  {item.hasLocalPassword ? 'Senha local ativa' : 'Sem senha local'}
+                                </Badge>
+                              )}
                             </div>
+                            {isLocalAuth && isOwner && pwdTargetEmail === item.email && (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  if (targetUserPwd.length < 8) {
+                                    toast.error('A senha deve ter no mínimo 8 caracteres.');
+                                    return;
+                                  }
+                                  setUserLocalPasswordMutation.mutate({
+                                    email: item.email,
+                                    password: targetUserPwd,
+                                  });
+                                }}
+                                className="mt-2 flex flex-wrap items-center gap-2"
+                              >
+                                <Input
+                                  type="password"
+                                  value={targetUserPwd}
+                                  onChange={(e) => setTargetUserPwd(e.target.value)}
+                                  placeholder="Nova senha (mín. 8 chars)"
+                                  className="h-7 w-52 text-xs"
+                                />
+                                <Button
+                                  type="submit"
+                                  size="sm"
+                                  className="h-7 text-xs"
+                                  disabled={setUserLocalPasswordMutation.isPending}
+                                >
+                                  Salvar Senha (PIN)
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 text-xs"
+                                  onClick={() => {
+                                    setPwdTargetEmail(null);
+                                    setTargetUserPwd('');
+                                  }}
+                                >
+                                  Cancelar
+                                </Button>
+                              </form>
+                            )}
                           </div>
 
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            {isLocalAuth && isOwner && !isSelf && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 text-xs"
+                                onClick={() => {
+                                  setPwdTargetEmail(pwdTargetEmail === item.email ? null : item.email);
+                                  setTargetUserPwd('');
+                                }}
+                              >
+                                <KeyRound className="h-3 w-3" />{' '}
+                                {item.hasLocalPassword ? 'Trocar Senha' : 'Definir Senha'}
+                              </Button>
+                            )}
                             {isOwner && !isSelf && (item.pinConfigured || isLocked) && (
                               <Button
                                 variant="outline"
@@ -842,6 +1059,66 @@ export function SettingsPage() {
               )}
             </CardContent>
           </Card>
+
+          {/* Card de Ambiente & Capabilities Auto-Detectadas na VM */}
+          {sysStatus && (
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Server className="h-4 w-4 text-primary" />
+                  Ambiente & Recursos Auto-Detectados na VM
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  O painel detecta automaticamente o host, caminhos e runtimes disponíveis neste servidor.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 text-xs">
+                <div className="grid gap-2.5 rounded-lg border bg-muted/20 p-3.5 sm:grid-cols-2">
+                  <div>
+                    <span className="text-muted-foreground">Host / Arquitetura:</span>{' '}
+                    <span className="font-mono font-medium">
+                      {sysStatus.hostname} ({sysStatus.platform}/{sysStatus.arch})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Modo de Autenticação:</span>{' '}
+                    <Badge variant="outline" className="ml-1 font-mono text-[10px]">
+                      {sysStatus.authMode}
+                    </Badge>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Serviço Systemd:</span>{' '}
+                    <span className="font-mono font-medium">{sysStatus.panelServiceName}</span>
+                  </div>
+                  <div className="min-w-0 truncate">
+                    <span className="text-muted-foreground">Diretório de Apps:</span>{' '}
+                    <span className="font-mono font-medium">{sysStatus.aplicacoesRoot || '—'}</span>
+                  </div>
+                </div>
+
+                {sysStatus.capabilities && (
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { key: 'systemd', label: 'Systemd', ok: sysStatus.capabilities.systemd },
+                      { key: 'apt', label: 'APT (Debian/Ubuntu)', ok: sysStatus.capabilities.apt },
+                      { key: 'ufw', label: 'UFW Firewall', ok: sysStatus.capabilities.ufw },
+                      { key: 'k8s', label: 'Kubernetes / K3s', ok: sysStatus.capabilities.k8s },
+                      { key: 'docker', label: 'Docker Engine', ok: sysStatus.capabilities.docker },
+                      { key: 'cloudflared', label: 'Cloudflared Daemon', ok: sysStatus.capabilities.cloudflared },
+                    ].map((cap) => (
+                      <Badge
+                        key={cap.key}
+                        variant={cap.ok ? 'success' : 'secondary'}
+                        className="font-mono text-[10px]"
+                      >
+                        {cap.ok ? '✓' : '—'} {cap.label}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         {/* ABA 4: SNIPPETS & INTEGRAÇÕES */}

@@ -102,7 +102,22 @@ const PROTECTED_DELETE_UNITS = new Set([
 ]);
 
 export class SystemdService {
-  constructor(private readonly runner: CommandRunner) {}
+  private readonly panelServiceFull: string;
+  private readonly panelServiceShort: string;
+
+  constructor(
+    private readonly runner: CommandRunner,
+    panelServiceName = 'vmcontrol.service',
+  ) {
+    const clean = panelServiceName.trim().toLowerCase() || 'vmcontrol.service';
+    this.panelServiceFull = clean.endsWith('.service') ? clean : `${clean}.service`;
+    this.panelServiceShort = this.panelServiceFull.replace(/\.service$/, '');
+  }
+
+  private isPanelService(unitName: string): boolean {
+    const low = unitName.trim().toLowerCase();
+    return low === this.panelServiceFull || low === this.panelServiceShort;
+  }
 
   async listUnits(): Promise<SystemdUnit[]> {
     if (process.platform !== 'linux') return [];
@@ -188,7 +203,7 @@ export class SystemdService {
   async performAction(unit: string, action: SystemdAction): Promise<void> {
     const safeUnit = assertSafeSystemdUnit(unit);
     if (
-      PROTECTED_STOP_UNITS.has(safeUnit.toLowerCase()) &&
+      (PROTECTED_STOP_UNITS.has(safeUnit.toLowerCase()) || this.isPanelService(safeUnit)) &&
       (action === 'stop' || action === 'disable')
     ) {
       throw new ForbiddenError(
@@ -211,7 +226,7 @@ export class SystemdService {
         path: `/etc/systemd/system/${fullName}`,
         content: `[Unit]\nDescription=${fullName}\n\n[Service]\nExecStart=/usr/bin/true\n`,
         isCustom: true,
-        editable: fullName !== 'vmcontrol.service',
+        editable: !this.isPanelService(fullName),
       };
     }
 
@@ -238,7 +253,7 @@ export class SystemdService {
       path: isCustom ? customPath : null,
       content,
       isCustom,
-      editable: fullName !== 'vmcontrol.service',
+      editable: !this.isPanelService(fullName),
     };
   }
 
@@ -247,8 +262,8 @@ export class SystemdService {
     if (!safeName.endsWith('.service') && !safeName.endsWith('.timer')) {
       throw new ValidationError('O nome da unit deve terminar com .service ou .timer.');
     }
-    if (safeName === 'vmcontrol.service') {
-      throw new ForbiddenError('vmcontrol.service é protegido contra edição manual direta.');
+    if (this.isPanelService(safeName)) {
+      throw new ForbiddenError(`${this.panelServiceFull} é protegido contra edição manual direta.`);
     }
     if (body.content.includes('\0')) {
       throw new ValidationError('Conteúdo inválido.');
@@ -288,7 +303,7 @@ export class SystemdService {
 
   async deleteUnitFile(unit: string): Promise<void> {
     const safeName = assertSafeSystemdUnit(unit);
-    if (PROTECTED_DELETE_UNITS.has(safeName.toLowerCase())) {
+    if (PROTECTED_DELETE_UNITS.has(safeName.toLowerCase()) || this.isPanelService(safeName)) {
       throw new ForbiddenError(`Unit crítica protegida contra exclusão: ${safeName}`);
     }
     const targetPath = `/etc/systemd/system/${safeName}`;

@@ -17,6 +17,7 @@ import { ProjectsService } from './application/apps/projects.service.js';
 import { AuditService } from './application/audit/audit.service.js';
 import { AllowedEmailsService } from './application/auth/allowed-emails.service.js';
 import { CloudflareJwtService } from './application/auth/cloudflare-jwt.service.js';
+import { LocalAuthService } from './application/auth/local-auth.service.js';
 import { SudoPinService } from './application/auth/sudo-pin.service.js';
 import { BackupService } from './application/backups/backup.service.js';
 import { DockerComposeService } from './application/docker/docker-compose.service.js';
@@ -61,7 +62,7 @@ import { buildAllowedOrigins, createOriginGuard } from './presentation/middlewar
 import { registerAlertsRoutes } from './presentation/routes/alerts.routes.js';
 import { registerAppsRoutes } from './presentation/routes/apps.routes.js';
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
-import { registerAuthRoutes } from './presentation/routes/auth.routes.js';
+import { registerAuthRoutes, registerPublicAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerBackupsRoutes } from './presentation/routes/backups.routes.js';
 import { registerBucketsRoutes } from './presentation/routes/buckets.routes.js';
 import { registerDatabasesRoutes } from './presentation/routes/databases.routes.js';
@@ -201,12 +202,26 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     env.MONGODB_URI,
   );
   const panelPreferences = new PanelPreferencesService(env.SUDO_TTL_SECONDS, mongo, localStore);
+  const localAuth = new LocalAuthService(
+    env.SUDO_COOKIE_SECRET,
+    env.LOCAL_SESSION_TTL_SECONDS,
+    mongo,
+    localStore,
+  );
   const allowedEmailsService = new AllowedEmailsService(
     env.allowedEmails,
     mongo,
     localStore,
     env.NODE_ENV !== 'production' && env.DEV_AUTH_BYPASS ? env.DEV_USER_EMAIL : undefined,
+    () => localAuth.getOwnerEmail(),
   );
+  if (env.AUTH_MODE === 'local' && env.LOCAL_AUTH_EMAIL && env.LOCAL_AUTH_PASSWORD) {
+    await localAuth.bootstrapFromEnv(env.LOCAL_AUTH_EMAIL, env.LOCAL_AUTH_PASSWORD);
+    const bootstrappedOwner = localAuth.getOwnerEmail();
+    if (bootstrappedOwner) {
+      await allowedEmailsService.ensureEmailRegistered(bootstrappedOwner);
+    }
+  }
   const cfJwt = new CloudflareJwtService({
     teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
     audience: env.CF_ACCESS_AUD,
@@ -218,7 +233,6 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     getTtlSeconds: () => panelPreferences.getCached().sudoTtlSeconds,
   });
   const audit = new AuditService(mongo);
-  const systemStatus = new SystemStatusService(env, mongo);
   const metricsCollector = new MetricsCollector(
     procReader,
     mongo,
@@ -227,20 +241,31 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   );
   const diskService = new DiskService(runner, env.APLICACOES_ROOT);
   const k8sProvider = new K8sClientProvider(env.KUBECONFIG_PATH);
+  const systemStatus = new SystemStatusService(env, mongo, k8sProvider);
   const cloudflareMonitor = new CloudflareMonitorService(runner, k8sProvider);
-  const healthCheckService = new HealthCheckService(mongo);
+  const cloudflareApiService = new CloudflareApiService(encryptedSettings);
   const ptyManager = new PtyManager(env.repoRoot);
   const processService = new ProcessService(runner);
-  const systemdService = new SystemdService(runner);
+  const systemdService = new SystemdService(runner, env.PANEL_SERVICE_NAME);
   const cronService = new CronService(runner);
   const packagesPowerService = new PackagesPowerService(runner);
   const networkSecurityService = new NetworkSecurityService(runner);
   const hostSystemService = new HostSystemService(runner, k8sProvider);
-  const gitReposService = new GitReposService(env.APLICACOES_ROOT, env.repoRoot, runner);
+  const gitReposService = new GitReposService(
+    env.APLICACOES_ROOT,
+    env.repoRoot,
+    runner,
+    env.PANEL_SERVICE_NAME,
+  );
   const k8sCluster = new K8sClusterService(k8sProvider);
   const k8sWorkloads = new K8sWorkloadService(k8sProvider);
   const k8sConfigNet = new K8sConfigNetworkService(k8sProvider, runner);
   const k8sYaml = new K8sYamlService(k8sProvider);
+  const healthCheckService = new HealthCheckService(mongo, 60_000, {
+    publicOrigin: env.PUBLIC_ORIGIN,
+    cloudflareApi: cloudflareApiService,
+    k8sConfigNet,
+  });
   const dockerClient = new DockerEngineClient(env.DOCKER_SOCKET_PATH);
   const dockerService = new DockerService(dockerClient);
   const dockerComposeService = new DockerComposeService(env.APLICACOES_ROOT, dockerService, runner);
@@ -254,7 +279,6 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   );
   const projectsService = new ProjectsService(k8sCluster, k8sWorkloads, k8sConfigNet);
   const snippets = new SnippetsService(mongo);
-  const cloudflareApiService = new CloudflareApiService(encryptedSettings);
   const appCatalogService = new AppCatalogService();
   const guidedDeployService = new GuidedDeployService({
     catalog: appCatalogService,
@@ -288,12 +312,23 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     networkSecurity: networkSecurityService,
   });
 
-  // Rota pública de liveness
+  // Rotas públicas de liveness e autenticação local (AUTH_MODE=local)
   await registerHealthRoutes(app);
 
-  // Rotas autenticadas da API
   const originGuard = createOriginGuard(env);
-  const authenticate = createAuthMiddleware(env, cfJwt, sudoPin, allowedEmailsService);
+  await app.register(async (publicAuthApp) => {
+    publicAuthApp.addHook('onRequest', originGuard);
+    await registerPublicAuthRoutes(publicAuthApp, {
+      env,
+      sudoPin,
+      allowedEmails: allowedEmailsService,
+      localAuth,
+      audit,
+    });
+  });
+
+  // Rotas autenticadas da API
+  const authenticate = createAuthMiddleware(env, cfJwt, sudoPin, allowedEmailsService, localAuth);
 
   await app.register(async (protectedApp) => {
     protectedApp.addHook('onRequest', originGuard);
@@ -303,6 +338,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       env,
       sudoPin,
       allowedEmails: allowedEmailsService,
+      localAuth,
       audit,
     });
     await registerSystemRoutes(protectedApp, {

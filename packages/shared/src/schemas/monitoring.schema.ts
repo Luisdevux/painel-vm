@@ -109,6 +109,17 @@ export const CreateHealthCheckBodySchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+export const HealthCheckDiscoveredCandidateSchema = z.object({
+  name: z.string(),
+  url: z.string().url(),
+  source: z.enum(['public-origin', 'cloudflare-tunnel', 'k8s-ingress']),
+  alreadyExists: z.boolean(),
+});
+
+export const HealthCheckDiscoverResponseSchema = z.object({
+  candidates: z.array(HealthCheckDiscoveredCandidateSchema),
+});
+
 // --- Cloudflare API (Tunnel Ingress + DNS CRUD) ---
 export const CloudflareApiConfigPublicSchema = z.object({
   configured: z.boolean(),
@@ -321,6 +332,8 @@ export type HealthCheckHistoryRange = z.infer<typeof HealthCheckHistoryRangeSche
 export type HealthCheckHistoryResponse = z.infer<typeof HealthCheckHistoryResponseSchema>;
 export type HealthCheckListResponse = z.infer<typeof HealthCheckListResponseSchema>;
 export type CreateHealthCheckBody = z.infer<typeof CreateHealthCheckBodySchema>;
+export type HealthCheckDiscoveredCandidate = z.infer<typeof HealthCheckDiscoveredCandidateSchema>;
+export type HealthCheckDiscoverResponse = z.infer<typeof HealthCheckDiscoverResponseSchema>;
 export type CloudflareApiConfigPublic = z.infer<typeof CloudflareApiConfigPublicSchema>;
 export type SaveCloudflareApiConfigBody = z.infer<typeof SaveCloudflareApiConfigBodySchema>;
 export type CloudflareTunnelRoute = z.infer<typeof CloudflareTunnelRouteSchema>;

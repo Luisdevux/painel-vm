@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
@@ -9,13 +10,20 @@ const repoRoot = path.resolve(__dirname, '../../../..');
 dotenv.config({ path: path.join(repoRoot, '.env') });
 dotenv.config();
 
+const defaultHome = os.homedir() || '/home/ubuntu';
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   HOST: z.string().min(1).default('127.0.0.1'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3006),
-  PUBLIC_ORIGIN: z.string().url().default('https://luisfelipe.dpdns.org'),
+  PUBLIC_ORIGIN: z.string().url().default('http://localhost:3006'),
 
-  CF_ACCESS_TEAM_DOMAIN: z.string().url().default('https://luisfelipevm.cloudflareaccess.com'),
+  AUTH_MODE: z.enum(['cloudflare', 'local']).default('cloudflare'),
+  LOCAL_AUTH_EMAIL: z.string().default(''),
+  LOCAL_AUTH_PASSWORD: z.string().default(''),
+  LOCAL_SESSION_TTL_SECONDS: z.coerce.number().int().min(900).max(2592000).default(7 * 86400),
+
+  CF_ACCESS_TEAM_DOMAIN: z.string().default(''),
   CF_ACCESS_AUD: z.string().default(''),
   CF_ACCESS_ALLOWED_EMAILS: z.string().default(''),
 
@@ -31,9 +39,10 @@ const EnvSchema = z.object({
 
   MONGODB_URI: z.string().default(''),
 
-  APLICACOES_ROOT: z.string().default('/home/ubuntu/aplicacoes'),
-  KUBECONFIG_PATH: z.string().default('/home/ubuntu/.kube/config'),
+  APLICACOES_ROOT: z.string().default(path.join(defaultHome, 'aplicacoes')),
+  KUBECONFIG_PATH: z.string().default(path.join(defaultHome, '.kube', 'config')),
   DOCKER_SOCKET_PATH: z.string().default('/var/run/docker.sock'),
+  PANEL_SERVICE_NAME: z.string().trim().min(1).max(128).default('vmcontrol.service'),
   METRICS_COLLECT_INTERVAL_MS: z.coerce.number().int().min(2000).max(60000).default(5000),
   METRICS_FLUSH_INTERVAL_MS: z.coerce.number().int().min(10000).max(300000).default(60000),
 });
@@ -46,13 +55,26 @@ export type AppEnv = z.infer<typeof EnvSchema> & {
 
 export function loadEnv(raw: NodeJS.ProcessEnv = process.env): AppEnv {
   const parsed = EnvSchema.parse(raw);
+  const normalizedServiceName = parsed.PANEL_SERVICE_NAME.endsWith('.service')
+    ? parsed.PANEL_SERVICE_NAME
+    : `${parsed.PANEL_SERVICE_NAME}.service`;
 
   if (parsed.NODE_ENV === 'production') {
     if (parsed.DEV_AUTH_BYPASS) {
       throw new Error('FATAL: DEV_AUTH_BYPASS não pode ser habilitado em produção.');
     }
-    if (!parsed.CF_ACCESS_AUD.trim()) {
-      throw new Error('FATAL: CF_ACCESS_AUD é obrigatório em produção.');
+    if (parsed.AUTH_MODE === 'cloudflare') {
+      if (!parsed.CF_ACCESS_AUD.trim()) {
+        throw new Error('FATAL: CF_ACCESS_AUD é obrigatório em produção quando AUTH_MODE=cloudflare.');
+      }
+      try {
+        const u = new URL(parsed.CF_ACCESS_TEAM_DOMAIN.trim());
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+          throw new Error('invalid protocol');
+        }
+      } catch {
+        throw new Error('FATAL: CF_ACCESS_TEAM_DOMAIN válido é obrigatório em produção quando AUTH_MODE=cloudflare.');
+      }
     }
     if (
       parsed.SUDO_COOKIE_SECRET.length < 32 ||
@@ -73,6 +95,7 @@ export function loadEnv(raw: NodeJS.ProcessEnv = process.env): AppEnv {
 
   return {
     ...parsed,
+    PANEL_SERVICE_NAME: normalizedServiceName,
     allowedEmails,
     repoRoot,
     localSecurityStoreAbs,

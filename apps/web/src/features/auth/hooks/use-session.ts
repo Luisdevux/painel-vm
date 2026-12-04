@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AuthSession } from '@vmcontrol/shared';
+import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { authApi } from '../api/auth.api';
 
@@ -14,7 +15,24 @@ export function useAuthSession() {
   return useQuery({
     queryKey: queryKeys.auth.session,
     queryFn: authApi.getSession,
-    refetchInterval: 30_000,
+    retry: (count, err) => {
+      if (err instanceof ApiClientError && (err.status === 401 || err.status === 403)) {
+        return false;
+      }
+      return count < 1;
+    },
+    refetchInterval: (query) => (query.state.status === 'error' ? false : 30_000),
+  });
+}
+
+export function useLogoutLocalMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: authApi.logoutLocal,
+    onSuccess: () => {
+      qc.clear();
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+    },
   });
 }
 

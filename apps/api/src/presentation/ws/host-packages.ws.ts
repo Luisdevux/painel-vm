@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import type { FastifyInstance } from 'fastify';
 import type { AuditService } from '../../application/audit/audit.service.js';
@@ -169,7 +170,7 @@ export async function registerHostPackagesWs(
           stdio: ['ignore', 'pipe', 'pipe'],
           env: {
             PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-            HOME: process.env.HOME ?? '/home/ubuntu',
+            HOME: process.env.HOME ?? os.homedir(),
             LANG: 'C.UTF-8',
             DEBIAN_FRONTEND: 'noninteractive',
             NEEDRESTART_MODE: 'l',
@@ -212,7 +213,7 @@ export async function registerHostPackagesWs(
       if (action === 'install-docker' && lastCode === 0 && !closed) {
         sendJson({
           type: 'output',
-          data: '\n✅ Docker Engine instalado! Nota: reinicie o vmcontrol.service em Systemd (ou aguarde) para aplicar o novo grupo docker ao processo.\n',
+          data: '\n✅ Docker Engine instalado! Nota: reinicie o serviço do painel em Systemd (ou aguarde) para aplicar o novo grupo docker ao processo.\n',
         });
       }
       if (!closed) {

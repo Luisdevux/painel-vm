@@ -6,7 +6,38 @@ export const PinValueSchema = z
   .max(64, 'O PIN deve ter no máximo 64 caracteres')
   .refine((val) => !/\s/.test(val), 'O PIN não pode conter espaços');
 
-export const AuthModeSchema = z.enum(['cloudflare', 'dev']);
+export const AuthModeSchema = z.enum(['cloudflare', 'local', 'dev']);
+
+export const LocalPasswordSchema = z
+  .string()
+  .min(8, 'A senha deve ter no mínimo 8 caracteres')
+  .max(128, 'A senha deve ter no máximo 128 caracteres');
+
+export const LocalAuthStatusResponseSchema = z.object({
+  authMode: AuthModeSchema,
+  setupRequired: z.boolean(),
+  authenticated: z.boolean(),
+  email: z.string().nullable(),
+});
+
+export const LocalAuthSetupBodySchema = z.object({
+  email: z.string().trim().toLowerCase().email('Informe um e-mail válido.').max(180),
+  password: LocalPasswordSchema,
+});
+
+export const LocalAuthLoginBodySchema = z.object({
+  email: z.string().trim().toLowerCase().email('Informe um e-mail válido.').max(180),
+  password: z.string().min(1, 'Informe a senha').max(128),
+});
+
+export const LocalAuthChangePasswordBodySchema = z.object({
+  currentPassword: z.string().min(1, 'Informe a senha atual').max(128),
+  newPassword: LocalPasswordSchema,
+});
+
+export const LocalAuthSetUserPasswordBodySchema = z.object({
+  password: LocalPasswordSchema,
+});
 
 export const AuthSessionSchema = z.object({
   authenticated: z.boolean(),
@@ -49,6 +80,7 @@ export const AllowedEmailEntrySchema = z.object({
   pinResetRequired: z.boolean().default(false),
   pinUpdatedAt: z.string().datetime().nullable().default(null),
   pinLockedUntil: z.string().datetime().nullable().default(null),
+  hasLocalPassword: z.boolean().default(false),
 });
 
 export const AllowedEmailsResponseSchema = z.object({
@@ -75,3 +107,8 @@ export type AllowedEmailEntry = z.infer<typeof AllowedEmailEntrySchema>;
 export type AllowedEmailsResponse = z.infer<typeof AllowedEmailsResponseSchema>;
 export type AddAllowedEmailBody = z.infer<typeof AddAllowedEmailBodySchema>;
 export type ResetUserPinResponse = z.infer<typeof ResetUserPinResponseSchema>;
+export type LocalAuthStatusResponse = z.infer<typeof LocalAuthStatusResponseSchema>;
+export type LocalAuthSetupBody = z.infer<typeof LocalAuthSetupBodySchema>;
+export type LocalAuthLoginBody = z.infer<typeof LocalAuthLoginBodySchema>;
+export type LocalAuthChangePasswordBody = z.infer<typeof LocalAuthChangePasswordBodySchema>;
+export type LocalAuthSetUserPasswordBody = z.infer<typeof LocalAuthSetUserPasswordBodySchema>;

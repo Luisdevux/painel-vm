@@ -34,19 +34,36 @@ export interface K8sClients {
 export class K8sClientProvider {
   private clients: K8sClients | null = null;
   private initError: string | null = null;
+  private resolvedPath: string | null = null;
 
   constructor(private readonly kubeconfigPath: string) {
     this.initialize();
   }
 
+  private canReadFile(filePath: string): boolean {
+    try {
+      fs.accessSync(filePath, fs.constants.R_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private initialize(): void {
     const kc = new KubeConfig();
     try {
-      if (this.kubeconfigPath && fs.existsSync(this.kubeconfigPath)) {
+      const k3sFallback = '/etc/rancher/k3s/k3s.yaml';
+      if (this.kubeconfigPath && this.canReadFile(this.kubeconfigPath)) {
         kc.loadFromFile(this.kubeconfigPath);
+        this.resolvedPath = this.kubeconfigPath;
+      } else if (this.kubeconfigPath !== k3sFallback && this.canReadFile(k3sFallback)) {
+        kc.loadFromFile(k3sFallback);
+        this.resolvedPath = k3sFallback;
       } else if (process.env.KUBERNETES_SERVICE_HOST) {
         kc.loadFromCluster();
+        this.resolvedPath = 'in-cluster';
       } else {
+        this.resolvedPath = null;
         this.initError = `Kubeconfig não encontrado em ${this.kubeconfigPath}`;
         return;
       }
@@ -72,6 +89,10 @@ export class K8sClientProvider {
 
   isAvailable(): boolean {
     return this.clients !== null;
+  }
+
+  getResolvedKubeconfigPath(): string | null {
+    return this.resolvedPath;
   }
 
   getInitError(): string | null {

@@ -9,11 +9,20 @@ export interface LocalUserPinEntry {
   resetRequired: boolean;
 }
 
+export interface LocalAuthUserEntry {
+  passwordHash: string;
+  updatedAt: string;
+  sessionVersion: number;
+  isOwner: boolean;
+}
+
 export interface LocalSecurityData {
   pinHash: string | null;
   pinUpdatedAt: string | null;
   userPins?: Record<string, LocalUserPinEntry>;
   userPinsUpdatedAt?: string | null;
+  localUsers?: Record<string, LocalAuthUserEntry>;
+  localUsersUpdatedAt?: string | null;
   preferences?: Partial<PanelPreferences>;
   preferencesUpdatedAt?: string | null;
   allowedEmails?: string[];
@@ -58,11 +67,31 @@ export class LocalSecurityStore {
           };
         }
       }
+      const localUsers: Record<string, LocalAuthUserEntry> = {};
+      if (raw.localUsers && typeof raw.localUsers === 'object') {
+        for (const [email, entry] of Object.entries(raw.localUsers)) {
+          if (!entry || typeof entry !== 'object') continue;
+          const cleanEmail = email.trim().toLowerCase();
+          if (!cleanEmail || typeof entry.passwordHash !== 'string' || !entry.passwordHash) continue;
+          localUsers[cleanEmail] = {
+            passwordHash: entry.passwordHash,
+            updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : new Date(0).toISOString(),
+            sessionVersion:
+              typeof entry.sessionVersion === 'number' && Number.isFinite(entry.sessionVersion)
+                ? entry.sessionVersion
+                : 1,
+            isOwner: Boolean(entry.isOwner),
+          };
+        }
+      }
       return {
         pinHash: typeof raw.pinHash === 'string' ? raw.pinHash : null,
         pinUpdatedAt: typeof raw.pinUpdatedAt === 'string' ? raw.pinUpdatedAt : null,
         userPins,
         userPinsUpdatedAt: typeof raw.userPinsUpdatedAt === 'string' ? raw.userPinsUpdatedAt : null,
+        localUsers,
+        localUsersUpdatedAt:
+          typeof raw.localUsersUpdatedAt === 'string' ? raw.localUsersUpdatedAt : null,
         preferences:
           raw.preferences && typeof raw.preferences === 'object' ? raw.preferences : undefined,
         preferencesUpdatedAt:
@@ -91,6 +120,8 @@ export class LocalSecurityStore {
       pinUpdatedAt: null,
       userPins: {},
       userPinsUpdatedAt: null,
+      localUsers: {},
+      localUsersUpdatedAt: null,
       preferences: undefined,
       preferencesUpdatedAt: null,
       allowedEmails: [],
@@ -116,6 +147,12 @@ export class LocalSecurityStore {
         partial.userPinsUpdatedAt !== undefined
           ? partial.userPinsUpdatedAt
           : (existing.userPinsUpdatedAt ?? null),
+      localUsers:
+        partial.localUsers !== undefined ? partial.localUsers : (existing.localUsers ?? {}),
+      localUsersUpdatedAt:
+        partial.localUsersUpdatedAt !== undefined
+          ? partial.localUsersUpdatedAt
+          : (existing.localUsersUpdatedAt ?? null),
       preferences: partial.preferences !== undefined ? partial.preferences : existing.preferences,
       preferencesUpdatedAt:
         partial.preferencesUpdatedAt !== undefined

@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type {
   CreateHealthCheckBody,
+  HealthCheckDiscoveredCandidate,
+  HealthCheckDiscoverResponse,
   HealthCheckHistoryRange,
   HealthCheckHistoryResponse,
   HealthCheckListResponse,
@@ -13,6 +15,8 @@ import { HealthCheckTargetModel } from '../../infrastructure/database/models/hea
 import { PanelSettingModel } from '../../infrastructure/database/models/panel-setting.model.js';
 import { ServiceHealthModel } from '../../infrastructure/database/models/service-health.model.js';
 import type { MongoManager } from '../../infrastructure/database/mongo.js';
+import type { K8sConfigNetworkService } from '../k8s/k8s-config-network.service.js';
+import type { CloudflareApiService } from './cloudflare-api.service.js';
 
 interface TargetRecord {
   id: string;
@@ -21,11 +25,23 @@ interface TargetRecord {
   enabled: boolean;
 }
 
-const DEFAULT_TARGETS: ReadonlyArray<Omit<TargetRecord, 'id'>> = [
-  { name: 'Painel VM (Cloudflare Access)', url: 'https://luisfelipe.dpdns.org', enabled: true },
-  { name: 'RotaRDV Painel', url: 'https://rotardv.luisfelipe.dpdns.org', enabled: true },
-  { name: 'RotaRDV API', url: 'https://rotardv-api.luisfelipe.dpdns.org', enabled: true },
-];
+export interface HealthCheckDiscoveryDeps {
+  publicOrigin?: string;
+  cloudflareApi?: CloudflareApiService;
+  k8sConfigNet?: K8sConfigNetworkService;
+}
+
+function buildInitialDefaultTargets(publicOrigin?: string): Array<Omit<TargetRecord, 'id'>> {
+  if (!publicOrigin?.trim()) return [];
+  try {
+    const parsed = assertSafeHealthCheckUrl(publicOrigin.trim());
+    const normalized = parsed.toString().replace(/\/$/, '');
+    return [{ name: 'Painel VM', url: normalized, enabled: true }];
+  } catch {
+    // Em dev (localhost/IP privado), inicia sem alvos externos chumbados
+    return [];
+  }
+}
 
 const MAX_MEMORY_SAMPLES_PER_TARGET = 48;
 const LIST_CACHE_TTL_MS = 20_000;
@@ -48,10 +64,8 @@ function downsampleSamples(items: HealthCheckSample[], maxPoints: number): Healt
 }
 
 export class HealthCheckService {
-  private readonly memoryTargets: TargetRecord[] = DEFAULT_TARGETS.map((t) => ({
-    ...t,
-    id: crypto.randomUUID(),
-  }));
+  private readonly initialDefaults: ReadonlyArray<Omit<TargetRecord, 'id'>>;
+  private readonly memoryTargets: TargetRecord[];
   private readonly memorySamples = new Map<string, HealthCheckSample[]>();
   private cachedList: { tsMs: number; value: HealthCheckListResponse } | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -64,7 +78,14 @@ export class HealthCheckService {
   constructor(
     private readonly mongo: MongoManager,
     private readonly intervalMs = 60_000,
-  ) {}
+    private readonly discovery: HealthCheckDiscoveryDeps = {},
+  ) {
+    this.initialDefaults = buildInitialDefaultTargets(discovery.publicOrigin);
+    this.memoryTargets = this.initialDefaults.map((t) => ({
+      ...t,
+      id: crypto.randomUUID(),
+    }));
+  }
 
   async start(): Promise<void> {
     await this.ensureDefaultTargetsInMongo();
@@ -91,8 +112,8 @@ export class HealthCheckService {
         return;
       }
       const count = await HealthCheckTargetModel.countDocuments();
-      if (count === 0) {
-        await HealthCheckTargetModel.insertMany(DEFAULT_TARGETS);
+      if (count === 0 && this.initialDefaults.length > 0) {
+        await HealthCheckTargetModel.insertMany(this.initialDefaults);
       }
       await PanelSettingModel.findOneAndUpdate(
         { key: 'global' },
@@ -124,6 +145,75 @@ export class HealthCheckService {
       }
     }
     return { source: 'memory', targets: [...this.memoryTargets] };
+  }
+
+  async discoverCandidates(): Promise<HealthCheckDiscoverResponse> {
+    const { targets } = await this.getTargets();
+    const existingUrls = new Set(targets.map((t) => t.url.replace(/\/+$/, '').toLowerCase()));
+    const byUrl = new Map<string, HealthCheckDiscoveredCandidate>();
+
+    const addCandidate = (
+      name: string,
+      rawUrl: string,
+      source: HealthCheckDiscoveredCandidate['source'],
+    ) => {
+      try {
+        const parsed = assertSafeHealthCheckUrl(rawUrl.trim());
+        const normalized = parsed.toString().replace(/\/+$/, '');
+        const key = normalized.toLowerCase();
+        if (byUrl.has(key)) return;
+        byUrl.set(key, {
+          name: name.trim().slice(0, 80) || parsed.hostname,
+          url: normalized,
+          source,
+          alreadyExists: existingUrls.has(key),
+        });
+      } catch {
+        // Ignora localhost, wildcards ou IPs privados
+      }
+    };
+
+    if (this.discovery.publicOrigin) {
+      addCandidate('Painel VM', this.discovery.publicOrigin, 'public-origin');
+    }
+
+    if (this.discovery.cloudflareApi) {
+      try {
+        const cfRoutes = await this.discovery.cloudflareApi.getTunnelRoutes();
+        if (cfRoutes.configured) {
+          for (const route of cfRoutes.routes) {
+            if (!route.hostname || route.hostname.includes('*')) continue;
+            const pathPart = route.path && route.path.startsWith('/') ? route.path : '';
+            const label = route.hostname.split('.')[0] || route.hostname;
+            addCandidate(
+              `${label} (Cloudflare)`,
+              `https://${route.hostname}${pathPart}`,
+              'cloudflare-tunnel',
+            );
+          }
+        }
+      } catch {
+        // Cloudflare API indisponível — segue para K8s Ingresses
+      }
+    }
+
+    if (this.discovery.k8sConfigNet) {
+      try {
+        const ingresses = await this.discovery.k8sConfigNet.listIngresses();
+        for (const ing of ingresses) {
+          for (const host of ing.hosts) {
+            if (!host || host.includes('*')) continue;
+            addCandidate(`${ing.namespace}/${ing.name}`, `https://${host}`, 'k8s-ingress');
+          }
+        }
+      } catch {
+        // K8s indisponível — ignora
+      }
+    }
+
+    return {
+      candidates: Array.from(byUrl.values()),
+    };
   }
 
   async createTarget(body: CreateHealthCheckBody): Promise<HealthCheckTargetView> {

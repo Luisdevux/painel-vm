@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PathDeniedError, SudoRequiredError } from '../errors/app-error.js';
+
+const ACTIVE_HOME_DIR = os.homedir() ? path.resolve(os.homedir()) : null;
 
 const PROTECTED_SYSTEM_DELETE_TARGETS = new Set([
   '/',
@@ -10,6 +13,7 @@ const PROTECTED_SYSTEM_DELETE_TARGETS = new Set([
   '/etc',
   '/home',
   '/home/ubuntu',
+  ...(ACTIVE_HOME_DIR ? [ACTIVE_HOME_DIR] : []),
   '/lib',
   '/lib64',
   '/proc',

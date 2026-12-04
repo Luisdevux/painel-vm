@@ -52,9 +52,9 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=ubuntu
-WorkingDirectory=/home/ubuntu/aplicacoes
-ExecStart=/usr/bin/node /home/ubuntu/aplicacoes/app/index.js
+User=seu-usuario
+WorkingDirectory=/caminho/para/aplicacoes
+ExecStart=/usr/bin/node /caminho/para/aplicacoes/app/index.js
 Restart=always
 RestartSec=5
 

@@ -237,7 +237,7 @@ export function CronPage() {
               <Input
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
-                placeholder="Comando (ex: /home/ubuntu/script.sh)"
+                placeholder="Comando (ex: /caminho/para/script.sh)"
                 aria-label="Comando a executar"
                 className="font-mono text-xs"
               />

@@ -24,27 +24,35 @@ export class CloudflareJwtService {
   private readonly audience: string;
   private readonly allowedEmails: Set<string>;
   private readonly isEmailAllowedFn?: (email: string) => Promise<boolean> | boolean;
-  private readonly jwks: JWTVerifyGetKey;
+  private readonly jwks: JWTVerifyGetKey | null;
 
   constructor(config: CloudflareJwtConfig) {
-    this.issuer = config.teamDomain.replace(/\/+$/, '');
+    this.issuer = config.teamDomain.trim().replace(/\/+$/, '');
     this.audience = config.audience.trim();
     this.allowedEmails = new Set(config.allowedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean));
     this.isEmailAllowedFn = config.isEmailAllowed;
-    this.jwks =
-      config.keyResolver ??
-      createRemoteJWKSet(new URL(`${this.issuer}/cdn-cgi/access/certs`), {
-        cooldownDuration: 30_000,
-        cacheMaxAge: 10 * 60 * 1000,
-      });
+    if (config.keyResolver) {
+      this.jwks = config.keyResolver;
+    } else if (this.issuer) {
+      try {
+        this.jwks = createRemoteJWKSet(new URL(`${this.issuer}/cdn-cgi/access/certs`), {
+          cooldownDuration: 30_000,
+          cacheMaxAge: 10 * 60 * 1000,
+        });
+      } catch {
+        this.jwks = null;
+      }
+    } else {
+      this.jwks = null;
+    }
   }
 
   async verify(token: string | undefined): Promise<CloudflareIdentity> {
     if (!token || !token.trim()) {
       throw new UnauthorizedError('Token Cloudflare Access ausente.');
     }
-    if (!this.audience) {
-      throw new UnauthorizedError('CF_ACCESS_AUD não configurado no servidor.');
+    if (!this.audience || !this.jwks || !this.issuer) {
+      throw new UnauthorizedError('CF_ACCESS_AUD ou CF_ACCESS_TEAM_DOMAIN não configurado no servidor.');
     }
 
     let payload;

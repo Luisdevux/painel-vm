@@ -19,12 +19,22 @@ export interface UserPinSubdoc {
   updatedBy: string | null;
 }
 
+export interface LocalAuthUserSubdoc {
+  email: string;
+  passwordHash: string;
+  updatedAt: Date;
+  sessionVersion: number;
+  isOwner: boolean;
+}
+
 export interface PanelSettingDoc {
   key: 'global';
   pinHash: string | null;
   pinUpdatedAt: Date | null;
   userPins: UserPinSubdoc[];
   userPinsUpdatedAt: Date | null;
+  localUsers: LocalAuthUserSubdoc[];
+  localUsersUpdatedAt: Date | null;
   metricsRetentionDays: number;
   preferences: PanelPreferences | null;
   preferencesUpdatedAt: Date | null;
@@ -61,6 +71,17 @@ const UserPinSchema = new Schema<UserPinSubdoc>(
   { _id: false },
 );
 
+const LocalAuthUserSchema = new Schema<LocalAuthUserSubdoc>(
+  {
+    email: { type: String, required: true },
+    passwordHash: { type: String, required: true },
+    updatedAt: { type: Date, required: true },
+    sessionVersion: { type: Number, default: 1 },
+    isOwner: { type: Boolean, default: false },
+  },
+  { _id: false },
+);
+
 const PanelSettingSchema = new Schema<PanelSettingDoc>(
   {
     key: { type: String, required: true, unique: true, default: 'global' },
@@ -68,6 +89,8 @@ const PanelSettingSchema = new Schema<PanelSettingDoc>(
     pinUpdatedAt: { type: Date, default: null },
     userPins: { type: [UserPinSchema], default: [] },
     userPinsUpdatedAt: { type: Date, default: null },
+    localUsers: { type: [LocalAuthUserSchema], default: [] },
+    localUsersUpdatedAt: { type: Date, default: null },
     metricsRetentionDays: { type: Number, default: 30 },
     preferences: { type: Schema.Types.Mixed, default: null },
     preferencesUpdatedAt: { type: Date, default: null },

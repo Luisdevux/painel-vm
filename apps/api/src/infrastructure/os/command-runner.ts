@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import os from 'node:os';
 import { promisify } from 'node:util';
 import { CommandFailedError } from '../../domain/errors/app-error.js';
 import { assertCommandAllowed } from '../../domain/policies/command-allowlist.js';
@@ -46,7 +47,7 @@ export class CommandRunner {
         cwd: options.cwd,
         env: {
           PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-          HOME: process.env.HOME ?? '/home/ubuntu',
+          HOME: process.env.HOME ?? os.homedir(),
           LANG: 'C.UTF-8',
           ...(options.extraEnv ?? {}),
         },

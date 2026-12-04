@@ -1190,7 +1190,7 @@ export function MinecraftHubPage() {
               <Input
                 value={cfgForm.serverDir}
                 onChange={(e) => setCfgForm((p) => ({ ...p, serverDir: e.target.value }))}
-                placeholder="/home/ubuntu/aplicacoes/minecraft/..."
+                placeholder="/caminho/para/minecraft/data"
                 className="font-mono text-xs"
               />
             </div>
@@ -1200,7 +1200,7 @@ export function MinecraftHubPage() {
               <Input
                 value={cfgForm.backupsDir}
                 onChange={(e) => setCfgForm((p) => ({ ...p, backupsDir: e.target.value }))}
-                placeholder="/home/ubuntu/aplicacoes/minecraft/backups"
+                placeholder="/caminho/para/minecraft/backups"
                 className="font-mono text-xs"
               />
             </div>

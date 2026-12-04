@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { Skeleton } from '@/components/ui/skeleton';
+import { AuthGate } from '@/features/auth/components/AuthGate';
 import { OverviewPage } from '@/features/overview/pages/OverviewPage';
 
 const MonitoringPage = lazy(() =>
@@ -156,9 +157,11 @@ function RoutedContent() {
 export function AppRouter() {
   return (
     <BrowserRouter>
-      <AppShell>
-        <RoutedContent />
-      </AppShell>
+      <AuthGate>
+        <AppShell>
+          <RoutedContent />
+        </AppShell>
+      </AuthGate>
     </BrowserRouter>
   );
 }

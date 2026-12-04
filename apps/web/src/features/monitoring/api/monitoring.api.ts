@@ -22,6 +22,7 @@ import type {
   DiskCleanupBody,
   DiskCleanupResult,
   DiskOverview,
+  HealthCheckDiscoverResponse,
   HealthCheckHistoryRange,
   HealthCheckHistoryResponse,
   HealthCheckListResponse,
@@ -110,6 +111,8 @@ export const monitoringApi = {
       `/api/monitoring/cloudflare/api/firewall/rules/${encodeURIComponent(ruleId)}`,
     ),
   getHealthChecks: () => apiClient.get<HealthCheckListResponse>('/api/monitoring/health-checks'),
+  discoverHealthChecks: () =>
+    apiClient.get<HealthCheckDiscoverResponse>('/api/monitoring/health-checks/discover'),
   getHealthCheckHistory: (id: string, range: HealthCheckHistoryRange) =>
     apiClient.get<HealthCheckHistoryResponse>(
       `/api/monitoring/health-checks/${encodeURIComponent(id)}/history?range=${encodeURIComponent(range)}`,

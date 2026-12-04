@@ -54,16 +54,20 @@ function parseGitLogLines(stdout: string): GitCommit[] {
 export class GitReposService {
   private readonly rootReal: string;
   private readonly selfRepoReal: string;
+  private readonly panelServiceName: string;
 
   constructor(
     aplicacoesRoot: string,
     repoRoot: string,
     private readonly runner: CommandRunner,
+    panelServiceName = 'vmcontrol.service',
   ) {
     this.rootReal = fs.existsSync(aplicacoesRoot)
       ? fs.realpathSync(aplicacoesRoot)
       : path.resolve(aplicacoesRoot);
     this.selfRepoReal = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : path.resolve(repoRoot);
+    const clean = panelServiceName.trim() || 'vmcontrol.service';
+    this.panelServiceName = clean.endsWith('.service') ? clean : `${clean}.service`;
   }
 
   private discoverRepoDirs(): Array<{ name: string; absPath: string; relativePath: string }> {
@@ -437,7 +441,7 @@ export class GitReposService {
         'echo "↩️ [rollback] Reinstalando dependências e recompilando commit $(git rev-parse --short HEAD)..."',
         'npm ci --no-audit --no-fund',
         'npm run build',
-        'sudo systemctl restart vmcontrol.service',
+        `sudo systemctl restart ${this.panelServiceName}`,
         'echo "✅ [rollback] Concluído!"',
       ].join('\n'),
       { encoding: 'utf8', mode: 0o700 },
@@ -462,7 +466,7 @@ export class GitReposService {
     return {
       started: true,
       unitName,
-      message: `Rollback para ${targetCommit.slice(0, 7)} iniciado. Recompilando e reiniciando vmcontrol.service...`,
+      message: `Rollback para ${targetCommit.slice(0, 7)} iniciado. Recompilando e reiniciando ${this.panelServiceName}...`,
     };
   }
 }

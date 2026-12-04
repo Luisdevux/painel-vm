@@ -19,6 +19,7 @@ import {
   DiskCleanupBodySchema,
   DiskCleanupResultSchema,
   DiskOverviewSchema,
+  HealthCheckDiscoverResponseSchema,
   HealthCheckHistoryRangeSchema,
   HealthCheckHistoryResponseSchema,
   HealthCheckListResponseSchema,
@@ -450,6 +451,14 @@ export async function registerMonitoringRoutes(
       schema: { response: { 200: HealthCheckListResponseSchema } },
     },
     async () => deps.healthChecks.listWithStatus(),
+  );
+
+  typed.get(
+    '/api/monitoring/health-checks/discover',
+    {
+      schema: { response: { 200: HealthCheckDiscoverResponseSchema } },
+    },
+    async () => deps.healthChecks.discoverCandidates(),
   );
 
   typed.get(

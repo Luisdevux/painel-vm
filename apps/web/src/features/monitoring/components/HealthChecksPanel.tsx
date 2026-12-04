@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { BarChart3, ExternalLink, Globe, Play, Plus, Trash2 } from 'lucide-react';
+import { BarChart3, ExternalLink, Globe, Loader2, Play, Plus, Radar, Trash2, X } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -9,7 +9,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { HealthCheckHistoryRange } from '@vmcontrol/shared';
+import { toast } from 'sonner';
+import type { HealthCheckDiscoveredCandidate, HealthCheckHistoryRange } from '@vmcontrol/shared';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,8 +18,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ApiClientError } from '@/core/api/api-client';
 import { cn } from '@/core/utils/cn';
 import { formatDateTime } from '@/core/utils/format';
+import { monitoringApi } from '../api/monitoring.api';
 import {
   useCreateHealthCheckMutation,
   useDeleteHealthCheckMutation,
@@ -38,8 +41,25 @@ export function HealthChecksPanel() {
   const [url, setUrl] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [historyRange, setHistoryRange] = useState<HealthCheckHistoryRange>('24h');
+  const [discovering, setDiscovering] = useState(false);
+  const [discovered, setDiscovered] = useState<HealthCheckDiscoveredCandidate[] | null>(null);
 
   const historyQuery = useHealthCheckHistory(expandedId, historyRange);
+
+  const handleDiscover = async () => {
+    setDiscovering(true);
+    try {
+      const res = await monitoringApi.discoverHealthChecks();
+      setDiscovered(res.candidates);
+      if (res.candidates.length === 0) {
+        toast.info('Nenhum domínio público encontrado no Tunnel ou nos Ingresses K8s.');
+      }
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao auto-descobrir domínios.');
+    } finally {
+      setDiscovering(false);
+    }
+  };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -64,13 +84,27 @@ export function HealthChecksPanel() {
             Health-Checks HTTP, Latência & SLA
           </CardTitle>
           <CardDescription>
-            Sondagem periódica a cada 60s com histórico persistido no MongoDB Atlas (TTL 35d). Clique em SLA para ver latência P95 em 24h, 7d ou 30d.
+            Sondagem periódica a cada 60s com histórico persistido no MongoDB (TTL 35d). Clique em SLA para ver latência P95 em 24h, 7d ou 30d.
           </CardDescription>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Badge variant={data?.source === 'mongodb' ? 'success' : 'secondary'} className="font-mono">
             {data?.source ?? '—'}
           </Badge>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={discovering}
+            onClick={() => void handleDiscover()}
+            title="Descobrir URLs ativas no Cloudflare Tunnel e nos Ingresses K8s desta VM"
+          >
+            {discovering ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Radar className="h-3.5 w-3.5" />
+            )}
+            Auto-descobrir
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -100,6 +134,81 @@ export function HealthChecksPanel() {
             <Plus className="h-4 w-4" /> Adicionar
           </Button>
         </form>
+
+        {discovered && (
+          <div className="space-y-2 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-sky-700 dark:text-sky-300">
+                Domínios auto-descobertos nesta VM ({discovered.length})
+              </span>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-6 w-6"
+                aria-label="Fechar lista de domínios descobertos"
+                onClick={() => setDiscovered(null)}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+            {discovered.length === 0 ? (
+              <p className="text-muted-foreground">Nenhum domínio público detectado.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {discovered.map((cand) => {
+                  const alreadyInList =
+                    cand.alreadyExists ||
+                    (data?.targets ?? []).some(
+                      (t) => t.url.replace(/\/+$/, '').toLowerCase() === cand.url.replace(/\/+$/, '').toLowerCase(),
+                    );
+                  return (
+                    <div
+                      key={cand.url}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border bg-card/80 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium">{cand.name}</span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {cand.source === 'cloudflare-tunnel'
+                              ? 'Cloudflare Tunnel'
+                              : cand.source === 'k8s-ingress'
+                                ? 'K8s Ingress'
+                                : 'Painel'}
+                          </Badge>
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-muted-foreground">
+                          {cand.url}
+                        </div>
+                      </div>
+                      {alreadyInList ? (
+                        <Badge variant="secondary" className="text-[10px]">
+                          Já monitorado
+                        </Badge>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          disabled={createTarget.isPending}
+                          onClick={() =>
+                            createTarget.mutate({
+                              name: cand.name,
+                              url: cand.url,
+                              enabled: true,
+                            })
+                          }
+                        >
+                          <Plus className="h-3 w-3" /> Monitorar (PIN)
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {isError ? (
           <QueryErrorCard

@@ -15,6 +15,7 @@ export interface EmailPinStatusLookup {
   pinResetRequired: boolean;
   pinUpdatedAt: string | null;
   pinLockedUntil: string | null;
+  hasLocalPassword?: boolean;
 }
 
 const DEFAULT_PIN_STATUS: EmailPinStatusLookup = {
@@ -22,6 +23,7 @@ const DEFAULT_PIN_STATUS: EmailPinStatusLookup = {
   pinResetRequired: false,
   pinUpdatedAt: null,
   pinLockedUntil: null,
+  hasLocalPassword: false,
 };
 
 /**
@@ -40,6 +42,7 @@ export class AllowedEmailsService {
     private readonly mongo: MongoManager,
     private readonly localStore: LocalSecurityStore,
     devOwnerEmail?: string,
+    private readonly localOwnerLookup?: () => string | null,
   ) {
     this.envEmails = new Set(
       initialEnvEmails.map(normalizeEmail).filter((e) => Boolean(e) && SIMPLE_EMAIL_RE.test(e)),
@@ -61,10 +64,23 @@ export class AllowedEmailsService {
     if (this.envEmails.size > 0) {
       return this.envEmails.has(clean);
     }
+    const localOwner = this.localOwnerLookup?.();
+    if (localOwner) {
+      return clean === normalizeEmail(localOwner);
+    }
     if (this.devOwnerEmail) {
       return clean === this.devOwnerEmail;
     }
     return true;
+  }
+
+  async ensureEmailRegistered(rawEmail: string): Promise<void> {
+    await this.syncFromStorage(false);
+    const clean = normalizeEmail(rawEmail);
+    if (!clean || !SIMPLE_EMAIL_RE.test(clean)) return;
+    if (this.envEmails.has(clean) || this.dynamicEmails.has(clean)) return;
+    this.dynamicEmails.add(clean);
+    await this.persistAll();
   }
 
   private async syncFromStorage(force = false): Promise<void> {
@@ -159,6 +175,8 @@ export class AllowedEmailsService {
     await this.syncFromStorage(true);
 
     const lookup = pinStatusLookup ?? (() => DEFAULT_PIN_STATUS);
+    const localOwner = this.localOwnerLookup?.();
+    const normalizedLocalOwner = localOwner ? normalizeEmail(localOwner) : null;
     const entries: AllowedEmailEntry[] = [];
     for (const email of Array.from(this.envEmails).sort()) {
       const pinStatus = lookup(email);
@@ -167,7 +185,11 @@ export class AllowedEmailsService {
         source: 'env',
         isOwner: true,
         removable: false,
-        ...pinStatus,
+        pinConfigured: pinStatus.pinConfigured,
+        pinResetRequired: pinStatus.pinResetRequired,
+        pinUpdatedAt: pinStatus.pinUpdatedAt,
+        pinLockedUntil: pinStatus.pinLockedUntil,
+        hasLocalPassword: Boolean(pinStatus.hasLocalPassword),
       });
     }
     for (const email of Array.from(this.dynamicEmails).sort()) {
@@ -177,8 +199,12 @@ export class AllowedEmailsService {
         email,
         source: 'panel',
         isOwner: this.isOwner(email),
-        removable: true,
-        ...pinStatus,
+        removable: !normalizedLocalOwner || email !== normalizedLocalOwner,
+        pinConfigured: pinStatus.pinConfigured,
+        pinResetRequired: pinStatus.pinResetRequired,
+        pinUpdatedAt: pinStatus.pinUpdatedAt,
+        pinLockedUntil: pinStatus.pinLockedUntil,
+        hasLocalPassword: Boolean(pinStatus.hasLocalPassword),
       });
     }
 

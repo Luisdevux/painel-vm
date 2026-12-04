@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Database,
   Lock,
+  LogOut,
   Menu,
   Moon,
   Search,
@@ -25,7 +26,11 @@ import { Separator } from '@/components/ui/separator';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { formatCountdown } from '@/core/utils/format';
-import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
+import {
+  isSudoValid,
+  useAuthSession,
+  useLogoutLocalMutation,
+} from '@/features/auth/hooks/use-session';
 import { dockerApi } from '@/features/docker/api/docker.api';
 import { useAlertsOverview } from '@/features/monitoring/hooks/use-monitoring';
 import { useLatestMetrics, useSystemStatus } from '@/features/overview/hooks/use-overview';
@@ -51,6 +56,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { theme, toggleTheme } = useTheme();
   const { requestSudo, lockSudo } = useSudo();
   const { data: session } = useAuthSession();
+  const logoutLocal = useLogoutLocalMutation();
   const { data: status } = useSystemStatus();
   const { data: metrics } = useLatestMetrics();
   const { data: alerts } = useAlertsOverview();
@@ -233,14 +239,41 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="truncate font-medium text-foreground">
               {session?.email ?? 'Carregando...'}
             </span>
-            <Badge variant={session?.authMode === 'cloudflare' ? 'success' : 'warning'} className="text-[10px]">
-              {session?.authMode === 'cloudflare' ? 'CF SSO' : 'DEV'}
-            </Badge>
+            <div className="flex shrink-0 items-center gap-1">
+              <Badge
+                variant={
+                  session?.authMode === 'cloudflare'
+                    ? 'success'
+                    : session?.authMode === 'local'
+                      ? 'secondary'
+                      : 'warning'
+                }
+                className="text-[10px]"
+              >
+                {session?.authMode === 'cloudflare'
+                  ? 'CF SSO'
+                  : session?.authMode === 'local'
+                    ? 'LOCAL'
+                    : 'DEV'}
+              </Badge>
+              {session?.authMode === 'local' && (
+                <button
+                  type="button"
+                  title="Sair da sessão local"
+                  aria-label="Sair da sessão local"
+                  disabled={logoutLocal.isPending}
+                  onClick={() => logoutLocal.mutate()}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
           <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <Database className="h-3 w-3" />
             <span>
-              Atlas:{' '}
+              MongoDB:{' '}
               <span
                 className={cn(
                   'font-mono',

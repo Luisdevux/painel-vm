@@ -1003,5 +1003,110 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(blockedPurge.statusCode).toBe(403);
     expect(blockedPurge.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const sysStatus = await ctx.app.inject({ method: 'GET', url: '/api/system/status' });
+    expect(sysStatus.statusCode).toBe(200);
+    expect(sysStatus.json()).toMatchObject({
+      authMode: 'dev',
+      panelServiceName: 'vmcontrol.service',
+    });
+    expect(sysStatus.json().capabilities).toHaveProperty('systemd');
+
+    const discover = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/monitoring/health-checks/discover',
+    });
+    expect(discover.statusCode).toBe(200);
+    expect(Array.isArray(discover.json().candidates)).toBe(true);
+  });
+
+  it('suporta AUTH_MODE=local completo (setup inicial, login, cookie, troca de senha e logout)', async () => {
+    const localTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmc-local-mode-'));
+    try {
+      const localEnv = loadEnv({
+        NODE_ENV: 'test',
+        AUTH_MODE: 'local',
+        DEV_AUTH_BYPASS: 'false',
+        PUBLIC_ORIGIN: 'http://localhost:3006',
+        SUDO_COOKIE_SECRET: 'test-local-mode-secret-key-0123456789abcdef',
+        LOCAL_SECURITY_STORE: path.join(localTmpDir, 'security.json'),
+        PANEL_SERVICE_NAME: 'meu-painel',
+      });
+      const localCtx = await buildApp(localEnv, { logger: false });
+      try {
+        const status1 = await localCtx.app.inject({ method: 'GET', url: '/api/auth/local/status' });
+        expect(status1.statusCode).toBe(200);
+        expect(status1.json()).toEqual({
+          authMode: 'local',
+          setupRequired: true,
+          authenticated: false,
+          email: null,
+        });
+
+        const unauthSession = await localCtx.app.inject({ method: 'GET', url: '/api/auth/session' });
+        expect(unauthSession.statusCode).toBe(401);
+
+        const setupRes = await localCtx.app.inject({
+          method: 'POST',
+          url: '/api/auth/local/setup',
+          payload: { email: 'owner@example.com', password: 'PasswordForte123!' },
+        });
+        expect(setupRes.statusCode).toBe(200);
+        const setupCookieRaw = setupRes.headers['set-cookie'];
+        const setupCookie = (Array.isArray(setupCookieRaw) ? setupCookieRaw[0]! : String(setupCookieRaw)).split(';')[0]!;
+
+        const sessionRes = await localCtx.app.inject({
+          method: 'GET',
+          url: '/api/auth/session',
+          headers: { cookie: setupCookie },
+        });
+        expect(sessionRes.statusCode).toBe(200);
+        expect(sessionRes.json()).toMatchObject({
+          authenticated: true,
+          email: 'owner@example.com',
+          authMode: 'local',
+          isOwner: true,
+        });
+
+        const sysRes = await localCtx.app.inject({
+          method: 'GET',
+          url: '/api/system/status',
+          headers: { cookie: setupCookie },
+        });
+        expect(sysRes.statusCode).toBe(200);
+        expect(sysRes.json()).toMatchObject({
+          authMode: 'local',
+          panelServiceName: 'meu-painel.service',
+        });
+
+        const changePwd = await localCtx.app.inject({
+          method: 'POST',
+          url: '/api/auth/local/change-password',
+          headers: { cookie: setupCookie },
+          payload: { currentPassword: 'PasswordForte123!', newPassword: 'NovaPassword456!' },
+        });
+        expect(changePwd.statusCode).toBe(200);
+
+        // Cookie antigo invalidado após troca de senha
+        const oldCookieCheck = await localCtx.app.inject({
+          method: 'GET',
+          url: '/api/auth/session',
+          headers: { cookie: setupCookie },
+        });
+        expect(oldCookieCheck.statusCode).toBe(401);
+
+        // Novo login funciona com a nova senha
+        const loginRes = await localCtx.app.inject({
+          method: 'POST',
+          url: '/api/auth/local/login',
+          payload: { email: 'owner@example.com', password: 'NovaPassword456!' },
+        });
+        expect(loginRes.statusCode).toBe(200);
+      } finally {
+        await localCtx.app.close();
+      }
+    } finally {
+      fs.rmSync(localTmpDir, { recursive: true, force: true });
+    }
   });
 });

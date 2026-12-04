@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AuthModeSchema } from './auth.schema.js';
 
 export const MongoConnectionStatusSchema = z.enum([
   'connected',
@@ -7,15 +8,28 @@ export const MongoConnectionStatusSchema = z.enum([
   'disabled',
 ]);
 
+export const HostCapabilitiesSchema = z.object({
+  systemd: z.boolean(),
+  apt: z.boolean(),
+  ufw: z.boolean(),
+  docker: z.boolean(),
+  k8s: z.boolean(),
+  cloudflared: z.boolean(),
+});
+
 export const SystemStatusSchema = z.object({
   version: z.string(),
   environment: z.enum(['development', 'production', 'test']),
+  authMode: AuthModeSchema.default('cloudflare'),
   hostname: z.string(),
   platform: z.string(),
   arch: z.string(),
   release: z.string(),
   uptimeSeconds: z.number().nonnegative(),
   nodeVersion: z.string(),
+  panelServiceName: z.string().default('vmcontrol.service'),
+  aplicacoesRoot: z.string().default(''),
+  capabilities: HostCapabilitiesSchema.optional(),
   services: z.object({
     mongodb: z.object({
       status: MongoConnectionStatusSchema,
@@ -147,6 +161,7 @@ export const ErrorResponseSchema = z.object({
 });
 
 export type MongoConnectionStatus = z.infer<typeof MongoConnectionStatusSchema>;
+export type HostCapabilities = z.infer<typeof HostCapabilitiesSchema>;
 export type SystemStatus = z.infer<typeof SystemStatusSchema>;
 export type DefaultDeployRuntime = z.infer<typeof DefaultDeployRuntimeSchema>;
 export type PanelPreferences = z.infer<typeof PanelPreferencesSchema>;

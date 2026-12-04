@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { ForbiddenError } from '../../domain/errors/app-error.js';
@@ -70,7 +71,7 @@ export class PtyManager {
       cwd: safeCwd,
       env: {
         PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-        HOME: asRoot ? '/root' : (process.env.HOME ?? '/home/ubuntu'),
+        HOME: asRoot ? '/root' : (process.env.HOME ?? os.homedir()),
         LANG: 'C.UTF-8',
         TERM: 'xterm-256color',
       },
