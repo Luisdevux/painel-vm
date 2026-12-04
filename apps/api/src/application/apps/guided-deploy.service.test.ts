@@ -120,7 +120,45 @@ describe('GuidedDeployService', () => {
     expect(yaml).toContain('readinessProbe');
     expect(yaml).toContain('kind: Service');
     expect(yaml).toContain('kind: Ingress');
+    expect(yaml).toContain('ingressClassName: traefik');
     expect(yaml).toContain('n8n.exemplo.com');
+  });
+
+  it('suporta ingressClass selecionável (nginx / direct) e healthCheckPath HTTP na aplicação personalizada', async () => {
+    const deps = createMockDeps();
+    const svc = new GuidedDeployService(deps as never);
+
+    const nginxReq = LaunchAppRequestSchema.parse({
+      runtime: 'k3s',
+      templateId: 'custom',
+      name: 'minha-api',
+      namespace: 'apps',
+      image: 'usuario/minha-api:latest',
+      port: 5040,
+      healthCheckPath: '/health',
+      ingressClass: 'nginx',
+      exposePublic: true,
+      publicHostname: 'api.exemplo.com',
+    });
+    const nginxPreview = await svc.preview(nginxReq);
+    const nginxYaml = nginxPreview.files[0]!.content;
+    expect(nginxYaml).toContain('ingressClassName: nginx');
+    expect(nginxYaml).toContain('path: /health');
+    expect(nginxPreview.warnings.length).toBeGreaterThan(0);
+
+    const directReq = LaunchAppRequestSchema.parse({
+      runtime: 'k3s',
+      templateId: 'custom',
+      name: 'minha-api',
+      namespace: 'apps',
+      image: 'usuario/minha-api:latest',
+      port: 3000,
+      ingressClass: 'direct',
+      exposePublic: true,
+      publicHostname: 'api.exemplo.com',
+    });
+    const directPreview = await svc.preview(directReq);
+    expect(directPreview.files[0]!.content).not.toContain('kind: Ingress');
   });
 
   it('gera preview Docker Compose seguro vinculado a 127.0.0.1 com mem_limit e healthcheck', async () => {

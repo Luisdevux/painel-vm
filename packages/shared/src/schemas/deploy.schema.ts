@@ -39,6 +39,7 @@ export const DeployCatalogResponseSchema = z.object({
     k3s: z.object({
       available: z.boolean(),
       namespaces: z.array(z.string()),
+      ingressClasses: z.array(z.string()).default(['traefik']),
     }),
     docker: z.object({
       available: z.boolean(),
@@ -98,6 +99,18 @@ export const LaunchAppRequestSchema = z.object({
     .regex(/^\/[^\r\n\0\s]*$/, 'Caminho de montagem deve começar com /')
     .default('/data'),
   imagePullSecret: z.string().trim().max(63).optional(),
+  healthCheckPath: z
+    .string()
+    .trim()
+    .max(128)
+    .regex(/^\/[^\r\n\0\s]*$/, 'Rota de health-check deve começar com /')
+    .optional(),
+  ingressClass: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, 'IngressClass inválida.')
+    .default('traefik'),
   exposePublic: z.boolean().default(false),
   publicHostname: z.string().trim().toLowerCase().max(253).optional(),
   createDnsCname: z.boolean().default(true),

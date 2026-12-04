@@ -88,6 +88,109 @@ const PRESET_CARDS: Array<{
 
 const STORAGE_SIZES = ['1Gi', '2Gi', '5Gi', '10Gi', '20Gi'];
 
+interface CustomStackPreset {
+  id: 'oci' | 'node' | 'nginx' | 'caddy' | 'python' | 'go';
+  label: string;
+  subtitle: string;
+  image: string;
+  imagePlaceholder: string;
+  port: number;
+  enableStorage: boolean;
+  mountPath: string;
+  healthCheckPath: string;
+  resourcePreset: ResourcePreset;
+}
+
+const CUSTOM_STACK_PRESETS: CustomStackPreset[] = [
+  {
+    id: 'oci',
+    label: 'Imagem Própria (API / App)',
+    subtitle: 'Docker Hub, GHCR ou GitLab Registry (sem nginx)',
+    image: '',
+    imagePlaceholder: 'usuario/minha-api:latest',
+    port: 3000,
+    enableStorage: false,
+    mountPath: '/data',
+    healthCheckPath: '/health',
+    resourcePreset: 'standard',
+  },
+  {
+    id: 'node',
+    label: 'Node.js / Next / Fastify',
+    subtitle: 'Container Node/TypeScript ou frontend SSR',
+    image: 'node:22-alpine',
+    imagePlaceholder: 'usuario/meu-app-node:latest',
+    port: 3000,
+    enableStorage: false,
+    mountPath: '/app/data',
+    healthCheckPath: '/health',
+    resourcePreset: 'standard',
+  },
+  {
+    id: 'nginx',
+    label: 'Nginx (Estático / SPA)',
+    subtitle: 'Sites estáticos, React/Vite build ou proxy Nginx',
+    image: 'nginx:alpine',
+    imagePlaceholder: 'nginx:alpine',
+    port: 80,
+    enableStorage: true,
+    mountPath: '/usr/share/nginx/html',
+    healthCheckPath: '/',
+    resourcePreset: 'economic',
+  },
+  {
+    id: 'caddy',
+    label: 'Caddy (Web Server / SPA)',
+    subtitle: 'Servidor web moderno leve alternativo ao Nginx',
+    image: 'caddy:2-alpine',
+    imagePlaceholder: 'caddy:2-alpine',
+    port: 80,
+    enableStorage: true,
+    mountPath: '/usr/share/caddy',
+    healthCheckPath: '/',
+    resourcePreset: 'economic',
+  },
+  {
+    id: 'python',
+    label: 'Python (FastAPI / Django)',
+    subtitle: 'APIs Uvicorn/Gunicorn ou workers Python',
+    image: 'python:3.12-slim',
+    imagePlaceholder: 'usuario/minha-api-py:latest',
+    port: 8000,
+    enableStorage: false,
+    mountPath: '/app/data',
+    healthCheckPath: '/health',
+    resourcePreset: 'standard',
+  },
+  {
+    id: 'go',
+    label: 'Go / Binário / Serviço',
+    subtitle: 'Microsserviços compilados leves em porta 8080',
+    image: '',
+    imagePlaceholder: 'ghcr.io/usuario/servico-go:latest',
+    port: 8080,
+    enableStorage: false,
+    mountPath: '/data',
+    healthCheckPath: '/health',
+    resourcePreset: 'economic',
+  },
+];
+
+const INGRESS_LABELS: Record<string, { title: string; subtitle: string }> = {
+  traefik: {
+    title: 'Traefik (Padrão K3s)',
+    subtitle: 'Ingress nativo do K3s + Cloudflare Tunnel (sem precisar de Nginx)',
+  },
+  nginx: {
+    title: 'NGINX Ingress Controller',
+    subtitle: 'Gera Ingress com ingressClassName: nginx (clusters com Ingress-NGINX)',
+  },
+  direct: {
+    title: 'Cloudflare Tunnel Direto',
+    subtitle: 'Aponta o túnel direto para o Service interno (sem criar objeto Ingress)',
+  },
+};
+
 function slugifyName(raw: string): string {
   return raw
     .trim()
@@ -125,10 +228,11 @@ export function AppStoreDeployPage() {
   const [runtime, setRuntime] = useState<DeployRuntime>('k3s');
   const [runtimeInitialized, setRuntimeInitialized] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<AppCatalogItem | null>(null);
+  const [customStackId, setCustomStackId] = useState<CustomStackPreset['id']>('oci');
   const [appName, setAppName] = useState('');
   const [namespace, setNamespace] = useState('apps');
-  const [image, setImage] = useState('nginx:alpine');
-  const [port, setPort] = useState('80');
+  const [image, setImage] = useState('');
+  const [port, setPort] = useState('3000');
   const [hostPort, setHostPort] = useState('8080');
   const [replicas, setReplicas] = useState('1');
   const [resourcePreset, setResourcePreset] = useState<ResourcePreset>('standard');
@@ -139,9 +243,11 @@ export function AppStoreDeployPage() {
   const [storageSize, setStorageSize] = useState('2Gi');
   const [mountPath, setMountPath] = useState('/data');
   const [imagePullSecret, setImagePullSecret] = useState('');
+  const [healthCheckPath, setHealthCheckPath] = useState('');
 
   // Passo 3: Acesso Público HTTPS
   const [exposePublic, setExposePublic] = useState(false);
+  const [ingressClass, setIngressClass] = useState('traefik');
   const [subdomain, setSubdomain] = useState('');
   const [customHostname, setCustomHostname] = useState('');
   const [createDnsCname, setCreateDnsCname] = useState(true);
@@ -204,6 +310,17 @@ export function AppStoreDeployPage() {
     return customHostname.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   }, [exposePublic, cfZone, customHostname, subdomain, appName]);
 
+  const applyCustomStackPreset = (preset: CustomStackPreset) => {
+    setCustomStackId(preset.id);
+    setImage(preset.image);
+    setPort(String(preset.port));
+    setHostPort(String(preset.port >= 1024 ? preset.port : 8080));
+    setEnableStorage(preset.enableStorage);
+    setMountPath(preset.mountPath);
+    setResourcePreset(preset.resourcePreset);
+    setHealthCheckPath(preset.healthCheckPath);
+  };
+
   const applyTemplate = (item: AppCatalogItem) => {
     setSelectedTemplate(item);
     const defaultSlug = item.id === 'custom' ? 'meu-app' : item.id;
@@ -214,6 +331,8 @@ export function AppStoreDeployPage() {
     setHostPort(String(item.defaultPort >= 1024 ? item.defaultPort : 8080));
     setReplicas('1');
     setResourcePreset(item.defaultPreset);
+    setCustomStackId('oci');
+    setHealthCheckPath('');
     const initFields: Record<string, string> = {};
     for (const f of item.fields) {
       initFields[f.key] = f.defaultValue;
@@ -226,6 +345,7 @@ export function AppStoreDeployPage() {
     setMountPath(item.mountPath || '/data');
     setImagePullSecret('');
     setExposePublic(item.allowPublicExpose && Boolean(catalog?.cloudflare.configured));
+    setIngressClass(catalog?.runtimes.k3s.ingressClasses?.[0] || 'traefik');
     setSubdomain(defaultSlug);
     setCustomHostname('');
     setCreateDnsCname(true);
@@ -240,6 +360,7 @@ export function AppStoreDeployPage() {
     const parsedPort = Math.max(1, Math.min(65535, Number(port) || 80));
     const parsedHostPort = Math.max(1024, Math.min(65535, Number(hostPort) || 8080));
     const parsedReplicas = Math.max(1, Math.min(10, Number(replicas) || 1));
+    const cleanHealthPath = healthCheckPath.trim();
 
     return {
       runtime,
@@ -257,6 +378,10 @@ export function AppStoreDeployPage() {
       storageSize,
       mountPath: mountPath.trim() || '/data',
       ...(imagePullSecret.trim() ? { imagePullSecret: imagePullSecret.trim() } : {}),
+      ...(runtime === 'k3s' && cleanHealthPath.startsWith('/')
+        ? { healthCheckPath: cleanHealthPath }
+        : {}),
+      ingressClass: ingressClass || 'traefik',
       exposePublic,
       ...(exposePublic && resolvedHostname ? { publicHostname: resolvedHostname } : {}),
       createDnsCname,
@@ -578,7 +703,7 @@ export function AppStoreDeployPage() {
                           </div>
                           <div className="flex items-center justify-between gap-2 border-t pt-3">
                             <span className="truncate font-mono text-[10px] text-muted-foreground">
-                              {item.image}
+                              {item.id === 'custom' ? 'Qualquer imagem OCI (selecionável)' : item.image}
                             </span>
                             <Button
                               size="sm"
@@ -618,6 +743,43 @@ export function AppStoreDeployPage() {
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-5 text-xs">
+                    {/* Seletor de Stack / Servidor para Aplicação Personalizada */}
+                    {selectedTemplate.id === 'custom' && (
+                      <div className="space-y-2 rounded-lg border bg-muted/20 p-3.5">
+                        <div>
+                          <span className="font-semibold text-foreground">
+                            Tipo de Aplicação / Servidor (Selecionável)
+                          </span>
+                          <p className="text-[11px] text-muted-foreground">
+                            Use sua própria imagem Docker Hub/GHCR (como Node/API/Next) ou escolha um servidor web pronto (Nginx, Caddy, Python, Go). Todos os campos continuam editáveis.
+                          </p>
+                        </div>
+                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {CUSTOM_STACK_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => applyCustomStackPreset(preset)}
+                              className={cn(
+                                'cursor-pointer rounded-lg border p-2.5 text-left transition-colors',
+                                customStackId === preset.id
+                                  ? 'border-primary bg-primary/10 ring-1 ring-primary'
+                                  : 'bg-background/60 hover:bg-accent/40',
+                              )}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-semibold text-foreground">{preset.label}</span>
+                                <Badge variant="outline" className="font-mono text-[10px]">
+                                  :{preset.port}
+                                </Badge>
+                              </div>
+                              <p className="mt-1 text-[11px] text-muted-foreground">{preset.subtitle}</p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Identidade & Imagem */}
                     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                       <div className="space-y-1">
@@ -691,7 +853,12 @@ export function AppStoreDeployPage() {
                           id="deploy-image"
                           value={image}
                           onChange={(e) => setImage(e.target.value)}
-                          placeholder="ghcr.io/usuario/app:latest"
+                          placeholder={
+                            selectedTemplate.id === 'custom'
+                              ? (CUSTOM_STACK_PRESETS.find((p) => p.id === customStackId)?.imagePlaceholder ??
+                                'usuario/minha-api:latest')
+                              : 'ghcr.io/usuario/app:latest'
+                          }
                           className="font-mono text-xs"
                         />
                       </div>
@@ -736,6 +903,18 @@ export function AppStoreDeployPage() {
                               value={imagePullSecret}
                               onChange={(e) => setImagePullSecret(e.target.value)}
                               placeholder="Para registries privados (ex: ghcr-secret)"
+                              className="font-mono text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1 sm:col-span-2 lg:col-span-3">
+                            <label htmlFor="deploy-healthpath" className="font-medium text-foreground">
+                              Rota de Health-Check HTTP (opcional)
+                            </label>
+                            <Input
+                              id="deploy-healthpath"
+                              value={healthCheckPath}
+                              onChange={(e) => setHealthCheckPath(e.target.value)}
+                              placeholder="Ex: /health ou /api/health (se vazio, usa verificação TCP na porta do app)"
                               className="font-mono text-xs"
                             />
                           </div>
@@ -1006,10 +1185,14 @@ export function AppStoreDeployPage() {
                     <div className="flex items-center justify-between gap-3 rounded-lg border p-3.5">
                       <div>
                         <p className="font-semibold text-foreground">
-                          Publicar com URL HTTPS (Cloudflare + Traefik)
+                          Publicar com URL HTTPS ({runtime === 'k3s'
+                            ? `Cloudflare + ${INGRESS_LABELS[ingressClass]?.title ?? ingressClass}`
+                            : 'Cloudflare Tunnel'})
                         </p>
                         <p className="text-[11px] text-muted-foreground">
-                          Cria Ingress (no K3s), rota no Cloudflare Tunnel e registro CNAME proxied automaticamente.
+                          {runtime === 'k3s'
+                            ? 'Cria rota no controlador selecionado (Traefik, NGINX ou Túnel Direto) e registro CNAME proxied automaticamente.'
+                            : 'Publica a porta local do container via Cloudflare Tunnel e cria registro CNAME proxied automaticamente.'}
                         </p>
                       </div>
                       <Switch checked={exposePublic} onCheckedChange={setExposePublic} />
@@ -1017,6 +1200,52 @@ export function AppStoreDeployPage() {
 
                     {exposePublic && (
                       <div className="space-y-4 rounded-lg border bg-muted/20 p-4">
+                        {runtime === 'k3s' && (
+                          <div className="space-y-2">
+                            <span className="font-medium text-foreground">
+                              Controlador de Rota / Proxy Reverso (Ingress)
+                            </span>
+                            <div className="grid gap-2 sm:grid-cols-3">
+                              {Array.from(
+                                new Set([
+                                  ...(catalog.runtimes.k3s.ingressClasses ?? ['traefik']),
+                                  'traefik',
+                                  'nginx',
+                                  'direct',
+                                ]),
+                              ).map((cls) => {
+                                const detected = (catalog.runtimes.k3s.ingressClasses ?? []).includes(cls);
+                                const info = INGRESS_LABELS[cls] ?? {
+                                  title: `Ingress: ${cls}`,
+                                  subtitle: `Gera Ingress com ingressClassName: ${cls}`,
+                                };
+                                return (
+                                  <button
+                                    key={cls}
+                                    type="button"
+                                    onClick={() => setIngressClass(cls)}
+                                    className={cn(
+                                      'cursor-pointer rounded-lg border p-2.5 text-left transition-colors',
+                                      ingressClass === cls
+                                        ? 'border-primary bg-primary/10 ring-1 ring-primary'
+                                        : 'bg-background/70 hover:bg-accent/40',
+                                    )}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                      <span className="font-semibold text-foreground">{info.title}</span>
+                                      {detected && (
+                                        <Badge variant="success" className="text-[10px]">
+                                          Ativo no K3s
+                                        </Badge>
+                                      )}
+                                    </div>
+                                    <p className="mt-1 text-[11px] text-muted-foreground">{info.subtitle}</p>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                         {!catalog.cloudflare.configured && (
                           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-300">
                             <span>
@@ -1152,6 +1381,12 @@ export function AppStoreDeployPage() {
                                 ? `https://${resolvedHostname}`
                                 : 'Privado (apenas rede interna)'}
                             </p>
+                            {exposePublic && runtime === 'k3s' && (
+                              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                Proxy: {INGRESS_LABELS[ingressClass]?.title ?? ingressClass}
+                                {healthCheckPath.trim() ? ` · Probe HTTP ${healthCheckPath.trim()}` : ''}
+                              </p>
+                            )}
                           </div>
                         </div>
 

@@ -86,12 +86,12 @@ export function HealthChecksPanel() {
       <CardContent className="space-y-4">
         <form onSubmit={handleSubmit} className="grid gap-2 sm:grid-cols-[1fr_1.6fr_auto]">
           <Input
-            placeholder="Nome (ex: RotaRDV QA)"
+            placeholder="Nome (ex: API Produção)"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
           <Input
-            placeholder="https://subdominio.luisfelipe.dpdns.org"
+            placeholder="https://app.seudominio.com/health"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             className="font-mono text-xs"

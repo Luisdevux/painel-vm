@@ -437,7 +437,7 @@ export function BucketsPage() {
               <h3 className="text-sm font-semibold">Nenhum bucket S3 conectado ainda</h3>
               <p className="text-xs text-muted-foreground leading-relaxed">
                 Cadastre o endpoint, porta, SSL, bucket, Access Key e Secret Key do seu{' '}
-                <strong className="text-foreground">Garage</strong> (ex.: servidor da faculdade), MinIO ou R2 para
+                <strong className="text-foreground">Garage</strong>, MinIO, Cloudflare R2 ou AWS S3 para
                 navegar por pastas, visualizar imagens/PDFs, subir e baixar arquivos com segurança.
               </p>
             </div>

@@ -152,7 +152,7 @@ export function BucketConnectionDialog({ open, editing, onOpenChange, onSaved }:
     }
   };
 
-  // Se o usuário colar uma URL completa no campo Endpoint (ex.: http://s3.faculdade.br:3900),
+  // Se o usuário colar uma URL completa no campo Endpoint (ex.: http://s3.exemplo.com:3900),
   // extrai protocolo (useSsl) e porta automaticamente para evitar confusão.
   const handleEndpointBlur = () => {
     const raw = endpoint.trim();
@@ -305,7 +305,7 @@ export function BucketConnectionDialog({ open, editing, onOpenChange, onSaved }:
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Ex: Garage Faculdade — RotaRDV"
+                placeholder="Ex: Garage Produção"
                 className="text-xs"
               />
             </div>
@@ -314,7 +314,7 @@ export function BucketConnectionDialog({ open, editing, onOpenChange, onSaved }:
               <Input
                 value={bucket}
                 onChange={(e) => setBucket(e.target.value)}
-                placeholder="Ex: rotardv"
+                placeholder="Ex: meu-bucket"
                 className="font-mono text-xs"
               />
             </div>
@@ -325,13 +325,13 @@ export function BucketConnectionDialog({ open, editing, onOpenChange, onSaved }:
             <div className="space-y-1 sm:col-span-6">
               <label className="flex items-center gap-1 text-xs font-medium">
                 Endpoint / Host *
-                <InfoTip text="Informe o host (ex.: s3.faculdade.edu.br) ou cole a URL completa — protocolo e porta serão preenchidos automaticamente." />
+                <InfoTip text="Informe o host (ex.: s3.exemplo.com) ou cole a URL completa — protocolo e porta serão preenchidos automaticamente." />
               </label>
               <Input
                 value={endpoint}
                 onChange={(e) => setEndpoint(e.target.value)}
                 onBlur={handleEndpointBlur}
-                placeholder="s3.faculdade.edu.br"
+                placeholder="s3.exemplo.com"
                 className="font-mono text-xs"
               />
             </div>
@@ -405,12 +405,12 @@ export function BucketConnectionDialog({ open, editing, onOpenChange, onSaved }:
           <div className="space-y-1">
             <label className="flex items-center gap-1 text-xs font-medium">
               URL Pública do Bucket (opcional)
-              <InfoTip text="Se o Garage/CDN expõe os arquivos via uma URL pública (ex.: https://cdn.faculdade.edu.br/rotardv), informe aqui para habilitar o botão Copiar/Abrir URL pública nos objetos." />
+              <InfoTip text="Se o servidor S3/CDN expõe os arquivos via URL pública (ex.: https://cdn.exemplo.com/meu-bucket), informe aqui para habilitar o botão Copiar/Abrir URL pública nos objetos." />
             </label>
             <Input
               value={publicUrl}
               onChange={(e) => setPublicUrl(e.target.value)}
-              placeholder="https://arquivos.seudominio.com/rotardv (opcional)"
+              placeholder="https://cdn.exemplo.com/meu-bucket (opcional)"
               className="font-mono text-xs"
             />
           </div>
@@ -444,7 +444,7 @@ export function BucketConnectionDialog({ open, editing, onOpenChange, onSaved }:
             <label className="flex cursor-pointer items-center justify-between gap-2 text-xs">
               <div>
                 <div className="font-medium">Aceitar TLS Autoassinado</div>
-                <div className="text-[11px] text-muted-foreground">Para HTTPS interno da faculdade</div>
+                <div className="text-[11px] text-muted-foreground">Para HTTPS com certificado próprio/interno</div>
               </div>
               <Switch checked={allowInsecureTls} onCheckedChange={setAllowInsecureTls} disabled={!useSsl} />
             </label>

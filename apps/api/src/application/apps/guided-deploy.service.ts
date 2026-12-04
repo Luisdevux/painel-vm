@@ -98,12 +98,29 @@ export class GuidedDeployService {
       namespaces.unshift('apps');
     }
 
+    let ingressClasses: string[] = [];
+    if (k8sOverview.connected && this.deps.k8sProvider.isAvailable()) {
+      try {
+        const clients = this.deps.k8sProvider.requireClients();
+        const res = await clients.networking.listIngressClass();
+        ingressClasses = (res.items ?? [])
+          .map((ic) => ic.metadata?.name)
+          .filter((n): n is string => Boolean(n));
+      } catch {
+        ingressClasses = [];
+      }
+    }
+    if (k8sOverview.connected && ingressClasses.length === 0) {
+      ingressClasses = ['traefik'];
+    }
+
     return {
       items: this.deps.catalog.listItems(),
       runtimes: {
         k3s: {
           available: Boolean(k8sOverview.connected),
           namespaces,
+          ingressClasses,
         },
         docker: {
           available: Boolean(dockerOverview.available),
@@ -236,6 +253,10 @@ export class GuidedDeployService {
       }
     }
 
+    const probeAction = req.healthCheckPath?.trim()
+      ? { httpGet: { path: req.healthCheckPath.trim(), port: req.port } }
+      : { tcpSocket: { port: req.port } };
+
     const containerSpec: Record<string, unknown> = {
       name,
       image,
@@ -245,12 +266,12 @@ export class GuidedDeployService {
         limits: { cpu: profile.cpuLimit, memory: profile.memLimit },
       },
       readinessProbe: {
-        tcpSocket: { port: req.port },
+        ...probeAction,
         initialDelaySeconds: 8,
         periodSeconds: 10,
       },
       livenessProbe: {
-        tcpSocket: { port: req.port },
+        ...probeAction,
         initialDelaySeconds: 25,
         periodSeconds: 20,
       },
@@ -329,7 +350,8 @@ export class GuidedDeployService {
       },
     });
 
-    if (req.exposePublic && hostname) {
+    if (req.exposePublic && hostname && req.ingressClass !== 'direct') {
+      const ingressClassName = assertValidK8sName(req.ingressClass || 'traefik', 'ingressClass');
       docs.push({
         apiVersion: 'networking.k8s.io/v1',
         kind: 'Ingress',
@@ -339,7 +361,7 @@ export class GuidedDeployService {
           labels: commonLabels,
         },
         spec: {
-          ingressClassName: 'traefik',
+          ingressClassName,
           rules: [
             {
               host: hostname,
@@ -474,6 +496,16 @@ export class GuidedDeployService {
     const envData = this.resolveEnv(req, spec, true);
 
     if (req.runtime === 'k3s') {
+      if (
+        req.exposePublic &&
+        req.ingressClass &&
+        req.ingressClass !== 'traefik' &&
+        req.ingressClass !== 'direct'
+      ) {
+        warnings.push(
+          `Ingress configurado para controlador "${req.ingressClass}" (ingressClassName: ${req.ingressClass}). Confirme se ele está instalado no cluster e se o Cloudflare Tunnel aponta para esse controlador.`,
+        );
+      }
       const yaml = this.buildK8sManifestYaml(req, spec, envData, hostname, true);
       return {
         runtime: 'k3s',
@@ -564,10 +596,19 @@ export class GuidedDeployService {
         message: `Aplicados: ${applied.applied.map((a) => `${a.kind}/${a.name}`).join(', ')}.`,
       });
 
-      tunnelTargetService =
-        cfStatus.mode === 'k8s'
-          ? 'http://traefik.kube-system.svc.cluster.local:80'
-          : 'http://127.0.0.1:80';
+      if (req.ingressClass === 'direct') {
+        tunnelTargetService = `http://${req.name}-svc.${ns}.svc.cluster.local:${req.port}`;
+      } else if (req.ingressClass === 'nginx') {
+        tunnelTargetService =
+          cfStatus.mode === 'k8s'
+            ? 'http://ingress-nginx-controller.ingress-nginx.svc.cluster.local:80'
+            : 'http://127.0.0.1:80';
+      } else {
+        tunnelTargetService =
+          cfStatus.mode === 'k8s'
+            ? 'http://traefik.kube-system.svc.cluster.local:80'
+            : 'http://127.0.0.1:80';
+      }
       notes.push(
         `Endereço interno no cluster: ${req.name}-svc.${ns}.svc.cluster.local:${req.port}`,
       );

@@ -1068,7 +1068,7 @@ export function NetworkSecurityPage() {
                   <Input
                     value={diagTarget}
                     onChange={(e) => setDiagTarget(e.target.value)}
-                    placeholder="IP ou domínio (ex: luisfelipe.dpdns.org)"
+                    placeholder="IP ou domínio (ex: exemplo.com)"
                     className="max-w-sm font-mono text-xs"
                   />
                   {(diagTool === 'tcp' || diagTool === 'tls') && (
