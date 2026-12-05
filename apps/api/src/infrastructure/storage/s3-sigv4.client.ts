@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import https from 'node:https';
-import { ValidationError } from '../../domain/errors/app-error.js';
+import { AppError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
+
+function mapS3HttpError(status: number, detail: string): AppError {
+  const msg = `S3 HTTP ${status}: ${detail}`;
+  if (status === 404) return new NotFoundError(msg);
+  if (status === 400) return new ValidationError(msg);
+  return new AppError(502, 'COMMAND_FAILED', msg);
+}
 
 function scryptAsync(
   passphrase: string,
@@ -459,6 +466,8 @@ export class S3SigV4Client {
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('error', reject);
+          res.on('aborted', () => reject(new Error('Conexão S3 interrompida durante a transferência.')));
           res.on('end', () => {
             const respHeaders = new Headers();
             for (const [k, v] of Object.entries(res.headers)) {
@@ -497,15 +506,24 @@ export class S3SigV4Client {
     const timeoutMs = opts.timeoutMs ?? 60_000;
 
     if (this.cfg.allowInsecureTls && url.startsWith('https://')) {
-      const raw = await this.requestWithInsecureTls(url, opts.method, headers, opts.body, timeoutMs);
+      let raw: { status: number; statusText: string; headers: Headers; body: Buffer };
+      try {
+        raw = await this.requestWithInsecureTls(url, opts.method, headers, opts.body, timeoutMs);
+      } catch (err) {
+        throw new AppError(
+          502,
+          'COMMAND_FAILED',
+          `Falha de conexão S3: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+        );
+      }
       if (raw.status >= 300 && raw.status < 400) {
-        throw new Error(`S3 HTTP ${raw.status}: redirecionamento bloqueado por segurança.`);
+        throw new AppError(502, 'COMMAND_FAILED', `S3 HTTP ${raw.status}: redirecionamento bloqueado por segurança.`);
       }
       if (raw.status < 200 || raw.status >= 300) {
         const errText = raw.body.toString('utf8');
         const msgMatch = /<Message>([\s\S]*?)<\/Message>/.exec(errText);
         const detail = msgMatch?.[1] ?? errText.slice(0, 200);
-        throw new Error(`S3 HTTP ${raw.status}: ${detail || raw.statusText}`);
+        throw mapS3HttpError(raw.status, detail || raw.statusText);
       }
       return {
         headers: raw.headers,
@@ -516,31 +534,63 @@ export class S3SigV4Client {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timerOwnedByBody = false;
     try {
-      const res = await fetch(url, {
-        method: opts.method,
-        redirect: 'manual',
-        headers,
-        body: opts.body,
-        signal: controller.signal,
-      });
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: opts.method,
+          redirect: 'manual',
+          headers,
+          body: opts.body,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        throw new AppError(
+          502,
+          'COMMAND_FAILED',
+          `Falha de conexão S3: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+        );
+      }
       if (res.status >= 300 && res.status < 400) {
         await res.body?.cancel().catch(() => undefined);
-        throw new Error(`S3 HTTP ${res.status}: redirecionamento bloqueado por segurança.`);
+        throw new AppError(502, 'COMMAND_FAILED', `S3 HTTP ${res.status}: redirecionamento bloqueado por segurança.`);
       }
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         const msgMatch = /<Message>([\s\S]*?)<\/Message>/.exec(errText);
         const detail = msgMatch?.[1] ?? errText.slice(0, 200);
-        throw new Error(`S3 HTTP ${res.status}: ${detail || res.statusText}`);
+        throw mapS3HttpError(res.status, detail || res.statusText);
       }
+      if (opts.method === 'HEAD') {
+        return {
+          headers: res.headers,
+          buffer: async () => Buffer.alloc(0),
+          text: async () => '',
+        };
+      }
+      timerOwnedByBody = true;
       return {
         headers: res.headers,
-        buffer: async () => Buffer.from(await res.arrayBuffer()),
-        text: async () => res.text(),
+        buffer: async () => {
+          try {
+            return Buffer.from(await res.arrayBuffer());
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        text: async () => {
+          try {
+            return await res.text();
+          } finally {
+            clearTimeout(timer);
+          }
+        },
       };
     } finally {
-      clearTimeout(timer);
+      if (!timerOwnedByBody) {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -646,7 +696,7 @@ export class S3SigV4Client {
   async copyObject(sourceKey: string, destinationKey: string): Promise<void> {
     const cleanSource = sourceKey.replace(/^\/+/, '');
     const copySource = `/${encodeRfc3986(this.cfg.bucket)}/${encodeS3Path(cleanSource)}`;
-    await this.request({
+    const res = await this.request({
       method: 'PUT',
       objectKey: destinationKey,
       extraHeaders: {
@@ -654,6 +704,15 @@ export class S3SigV4Client {
       },
       timeoutMs: 120_000,
     });
+    const xml = await res.text();
+    if (xml && /<Error[\s>]/i.test(xml)) {
+      const msgMatch = /<Message>([\s\S]*?)<\/Message>/i.exec(xml);
+      throw new AppError(
+        502,
+        'COMMAND_FAILED',
+        `S3 CopyObject falhou (HTTP 200 com erro XML): ${msgMatch?.[1] ?? xml.slice(0, 200)}`,
+      );
+    }
   }
 
   async getObjectWithMeta(

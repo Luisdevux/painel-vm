@@ -420,10 +420,15 @@ export class FileManagerService {
 
     const archive = new ZipArchive({ zlib: { level: 6 } });
     const folderName = path.basename(resolved) || 'archive';
-    // Filtra symlinks explicitamente para impedir fuga do escopo no ZIP
-    archive.directory(resolved, false, (entry) =>
-      entry.type === 'symlink' || entry.stats?.isSymbolicLink() ? false : entry,
-    );
+    // Filtra symlinks e o diretório protegido do painel (.env / security.json) quando sem PIN
+    archive.directory(resolved, false, (entry) => {
+      if (entry.type === 'symlink' || entry.stats?.isSymbolicLink()) return false;
+      if (!sudoActive && this.protectedPanelDir) {
+        const entryAbs = path.resolve(resolved, entry.name);
+        if (PathPolicy.isInsideDirectory(entryAbs, this.protectedPanelDir)) return false;
+      }
+      return entry;
+    });
     archive.on('error', () => {
       // Evita crash por Unhandled 'error' event se algum arquivo interno falhar (ex.: EACCES em rootMode)
     });
@@ -730,9 +735,14 @@ export class FileManagerService {
     const archive = new ZipArchive({ zlib: { level: 6 } });
     for (const item of resolvedList) {
       if (item.isDir) {
-        archive.directory(item.abs, item.name, (entry) =>
-          entry.type === 'symlink' || entry.stats?.isSymbolicLink() ? false : entry,
-        );
+        archive.directory(item.abs, item.name, (entry) => {
+          if (entry.type === 'symlink' || entry.stats?.isSymbolicLink()) return false;
+          if (!sudoActive && this.protectedPanelDir) {
+            const entryAbs = path.resolve(item.abs, entry.name);
+            if (PathPolicy.isInsideDirectory(entryAbs, this.protectedPanelDir)) return false;
+          }
+          return entry;
+        });
       } else {
         archive.file(item.abs, { name: item.name });
       }

@@ -1,11 +1,11 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Eye, EyeOff, KeyRound, Loader2, LogIn, RefreshCw, Server, ShieldAlert, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, registerUnauthorizedHandler } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { authApi } from '../api/auth.api';
 import { useAuthSession } from '../hooks/use-session';
@@ -13,6 +13,13 @@ import { useAuthSession } from '../hooks/use-session';
 export function AuthGate({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const sessionQuery = useAuthSession();
+
+  useEffect(() => {
+    registerUnauthorizedHandler(() => {
+      void qc.resetQueries({ queryKey: queryKeys.auth.session });
+    });
+    return () => registerUnauthorizedHandler(null);
+  }, [qc]);
 
   const isUnauthorized =
     sessionQuery.isError &&
@@ -38,11 +45,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const setupMutation = useMutation({
     mutationFn: () => authApi.setupLocalOwner({ email: email.trim(), password }),
-    onSuccess: () => {
+    onSuccess: async () => {
       toast.success('Conta de administrador local criada! Bem-vindo ao VM Control.');
       setPassword('');
       setConfirmPassword('');
-      void qc.invalidateQueries();
+      await qc.resetQueries({ queryKey: queryKeys.auth.session });
+      void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao configurar conta local.');
@@ -51,34 +59,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const loginMutation = useMutation({
     mutationFn: () => authApi.loginLocal({ email: email.trim(), password }),
-    onSuccess: () => {
+    onSuccess: async () => {
       toast.success('Sessão iniciada com sucesso.');
       setPassword('');
-      void qc.invalidateQueries();
+      await qc.resetQueries({ queryKey: queryKeys.auth.session });
+      void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'E-mail ou senha inválidos.');
     },
   });
 
-  // Autenticado (ou já em cache): renderiza normalmente sem bloqueio
-  if (sessionQuery.data?.authenticated) {
-    return <>{children}</>;
-  }
-
-  // Carregamento inicial rápido da sessão
-  if (sessionQuery.isPending) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
-        <div className="flex items-center gap-3 rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground shadow-sm">
-          <Loader2 className="h-4 w-4 animate-spin text-primary" />
-          <span>Verificando sessão do VM Control...</span>
-        </div>
-      </div>
-    );
-  }
-
-  // 403 Forbidden (usuário autenticado fora da allowlist)
+  // 403 Forbidden (checado ANTES de sessionQuery.data para derrubar sessões revogadas)
   if (isForbidden) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
@@ -97,7 +89,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
             <Button
               variant="outline"
               className="w-full"
-              onClick={() => void qc.invalidateQueries({ queryKey: queryKeys.auth.session })}
+              onClick={() => void qc.resetQueries({ queryKey: queryKeys.auth.session })}
             >
               <RefreshCw className="h-4 w-4" /> Tentar novamente
             </Button>
@@ -107,7 +99,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  // 401 Unauthorized -> verifica se servidor está em AUTH_MODE=local ou Cloudflare Access
+  // 401 Unauthorized (checado ANTES de sessionQuery.data para reagir imediatamente a expiração/logout)
   if (isUnauthorized) {
     if (localStatusQuery.isPending) {
       return (
@@ -116,6 +108,30 @@ export function AuthGate({ children }: { children: ReactNode }) {
             <Loader2 className="h-4 w-4 animate-spin text-primary" />
             <span>Identificando modo de autenticação...</span>
           </div>
+        </div>
+      );
+    }
+
+    if (localStatusQuery.isError) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+          <Card className="w-full max-w-md">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <ShieldAlert className="h-5 w-5 text-amber-500" /> Não foi possível conectar à API
+              </CardTitle>
+              <CardDescription className="text-xs">
+                {localStatusQuery.error instanceof Error
+                  ? localStatusQuery.error.message
+                  : 'Falha ao consultar o modo de autenticação do servidor.'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button className="w-full" onClick={() => void localStatusQuery.refetch()}>
+                <RefreshCw className="h-4 w-4" /> Tentar novamente
+              </Button>
+            </CardContent>
+          </Card>
         </div>
       );
     }
@@ -265,6 +281,47 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  // Outros erros transitórios de rede — renderiza o shell normal (onde QueryErrorCard/toasts lidam com retry)
+  // Autenticado (e sem erro 401/403): renderiza normalmente
+  if (sessionQuery.data?.authenticated) {
+    return <>{children}</>;
+  }
+
+  // Carregamento inicial rápido da sessão
+  if (sessionQuery.isPending) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
+        <div className="flex items-center gap-3 rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground shadow-sm">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />
+          <span>Verificando sessão do VM Control...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Erro transitório de rede/5xx antes de possuir sessão em cache
+  if (sessionQuery.isError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlert className="h-5 w-5 text-amber-500" /> API temporariamente indisponível
+            </CardTitle>
+            <CardDescription className="text-xs">
+              {sessionQuery.error instanceof Error
+                ? sessionQuery.error.message
+                : 'Não foi possível comunicar com o servidor do VM Control.'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button className="w-full" onClick={() => void sessionQuery.refetch()}>
+              <RefreshCw className="h-4 w-4" /> Tentar novamente
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   return <>{children}</>;
 }

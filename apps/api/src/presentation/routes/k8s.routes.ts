@@ -40,7 +40,7 @@ import type { K8sClusterService } from '../../application/k8s/k8s-cluster.servic
 import type { K8sConfigNetworkService } from '../../application/k8s/k8s-config-network.service.js';
 import type { K8sWorkloadService } from '../../application/k8s/k8s-workload.service.js';
 import type { K8sYamlService } from '../../application/k8s/k8s-yaml.service.js';
-import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
+import { requireOwnerMiddleware, requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface K8sRoutesDeps {
   cluster: K8sClusterService;
@@ -120,7 +120,7 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
 
   app.get(
     '/api/k8s/kubeconfig',
-    { preHandler: [requireSudoMiddleware] },
+    { preHandler: [requireSudoMiddleware, requireOwnerMiddleware] },
     async (request, reply) => {
       const content = deps.cluster.readKubeconfigRaw(deps.kubeconfigPath);
       await deps.audit.record({

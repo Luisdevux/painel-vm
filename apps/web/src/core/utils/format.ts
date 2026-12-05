@@ -2,7 +2,7 @@ export function formatBytes(bytes: number, decimals = 1): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const k = 1024;
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), units.length - 1);
+  const i = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(k)), units.length - 1));
   return `${(bytes / k ** i).toFixed(decimals)} ${units[i]}`;
 }
 
@@ -22,7 +22,9 @@ export function formatUptime(seconds: number): string {
 
 export function formatDateTime(iso: string): string {
   try {
-    return new Date(iso).toLocaleString('pt-BR', {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('pt-BR', {
       day: '2-digit',
       month: '2-digit',
       hour: '2-digit',
@@ -36,7 +38,9 @@ export function formatDateTime(iso: string): string {
 
 export function formatCountdown(expiresAtIso: string | null): string {
   if (!expiresAtIso) return '';
-  const diffSec = Math.max(0, Math.floor((Date.parse(expiresAtIso) - Date.now()) / 1000));
+  const expMs = Date.parse(expiresAtIso);
+  if (!Number.isFinite(expMs)) return '';
+  const diffSec = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
   const m = Math.floor(diffSec / 60);
   const s = diffSec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;

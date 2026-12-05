@@ -118,4 +118,27 @@ export class PanelPreferencesService {
 
     return { ...next };
   }
+
+  async reloadFromMongo(): Promise<void> {
+    this.hydratedFromDb = false;
+    if (!this.mongo.isConnected()) return;
+    try {
+      const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
+      if (doc?.preferences && typeof doc.preferences === 'object') {
+        const parsed = PanelPreferencesSchema.parse({ ...this.prefs, ...doc.preferences });
+        this.prefs = parsed;
+        const mongoUpdatedMs = doc.preferencesUpdatedAt
+          ? new Date(doc.preferencesUpdatedAt).getTime()
+          : 0;
+        this.localStore.patch({
+          preferences: parsed,
+          preferencesUpdatedAt:
+            mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : new Date().toISOString(),
+        });
+      }
+      this.hydratedFromDb = true;
+    } catch {
+      // fallback local
+    }
+  }
 }

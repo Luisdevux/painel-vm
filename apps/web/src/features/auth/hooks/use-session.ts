@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import type { AuthSession } from '@vmcontrol/shared';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
@@ -21,7 +22,16 @@ export function useAuthSession() {
       }
       return count < 1;
     },
-    refetchInterval: (query) => (query.state.status === 'error' ? false : 30_000),
+    refetchInterval: (query) => {
+      if (query.state.status === 'error') {
+        const err = query.state.error;
+        if (err instanceof ApiClientError && (err.status === 401 || err.status === 403)) {
+          return false;
+        }
+        return 10_000;
+      }
+      return 30_000;
+    },
   });
 }
 
@@ -29,9 +39,13 @@ export function useLogoutLocalMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: authApi.logoutLocal,
-    onSuccess: () => {
-      qc.clear();
-      void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+    onSuccess: async () => {
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
+      await qc.resetQueries({ queryKey: queryKeys.auth.session });
+      toast.info('Sessão encerrada.');
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao encerrar sessão.');
     },
   });
 }

@@ -12,6 +12,14 @@ set -euo pipefail
 #     PORT=3006 HOST=0.0.0.0 bash scripts/install.sh
 # ==============================================================================
 
+run_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
 REPO_URL="${REPO_URL:-https://github.com/Luisdevux/painel-vm.git}"
 RUN_USER="${SUDO_USER:-$(id -un)}"
 RUN_GROUP="$(id -gn "$RUN_USER")"
@@ -19,10 +27,13 @@ USER_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6 || echo "$HOME")"
 DEFAULT_APPS_ROOT="${USER_HOME}/aplicacoes"
 DEFAULT_INSTALL_DIR="${DEFAULT_APPS_ROOT}/painel-vm"
 
-# Se executado já de dentro de um clone do repositório, usa o próprio diretório
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$SCRIPT_DIR/../package.json" ] && grep -q '"painel-vm"' "$SCRIPT_DIR/../package.json" 2>/dev/null; then
-  DEFAULT_INSTALL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Se executado já de dentro de um clone do repositório (compatível também com curl | bash)
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+if [ -n "$SCRIPT_SOURCE" ] && [ -f "$SCRIPT_SOURCE" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
+  if [ -f "$SCRIPT_DIR/../package.json" ] && grep -q '"painel-vm"' "$SCRIPT_DIR/../package.json" 2>/dev/null; then
+    DEFAULT_INSTALL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+  fi
 fi
 
 INSTALL_DIR="${INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
@@ -42,6 +53,14 @@ prompt() {
   printf -v "$var_name" '%s' "${answer:-$default_val}"
 }
 
+read_env_val() {
+  local key="$1"
+  local fallback="$2"
+  local val
+  val="$(grep -E "^[[:space:]]*${key}=" .env | tail -n 1 | cut -d'=' -f2- | sed 's/#.*//' | tr -d "\"'[:space:]" || true)"
+  printf '%s' "${val:-$fallback}"
+}
+
 echo "======================================================================"
 echo "  VM Control v2 — Instalador Universal"
 echo "  Host: $(hostname) ($(uname -m)) · Usuário: ${RUN_USER}"
@@ -56,8 +75,8 @@ if command -v apt-get >/dev/null 2>&1; then
   command -v python3 >/dev/null 2>&1 || MISSING_PKGS+=(python3)
   if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
     echo "➡️ Instalando pacotes base: ${MISSING_PKGS[*]}..."
-    sudo apt-get update -qq
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${MISSING_PKGS[@]}"
+    run_root apt-get update -qq
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${MISSING_PKGS[@]}"
   fi
 fi
 
@@ -75,8 +94,8 @@ fi
 if [ "$NEED_NODE" = "1" ]; then
   if command -v apt-get >/dev/null 2>&1; then
     echo "➡️ Instalando Node.js 20 LTS..."
-    curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs
+    curl -fsSL https://deb.nodesource.com/setup_20.x | run_root -E bash -
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs
   else
     echo "❌ Node.js 20+ é obrigatório. Instale Node.js 20+ manualmente e execute novamente."
     exit 1
@@ -109,7 +128,15 @@ else
   echo "➡️ Configurando variáveis de ambiente (.env):"
   prompt HOST "Endereço de bind (127.0.0.1 para Tunnel/Proxy ou 0.0.0.0 para LAN)" "127.0.0.1"
   prompt PORT "Porta HTTP do painel" "3006"
-  prompt PUBLIC_ORIGIN "URL pública/de acesso (ex: https://painel.seudominio.com ou http://IP:3006)" "http://localhost:${PORT}"
+
+  DEFAULT_ORIGIN="http://localhost:${PORT}"
+  if [ "$HOST" = "0.0.0.0" ]; then
+    LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    if [ -n "$LAN_IP" ]; then
+      DEFAULT_ORIGIN="http://${LAN_IP}:${PORT}"
+    fi
+  fi
+  prompt PUBLIC_ORIGIN "URL pública/de acesso (ex: https://painel.seudominio.com ou http://IP:3006)" "$DEFAULT_ORIGIN"
   prompt AUTH_MODE "Modo de autenticação (cloudflare ou local)" "local"
 
   CF_ACCESS_TEAM_DOMAIN="${CF_ACCESS_TEAM_DOMAIN:-}"
@@ -142,9 +169,17 @@ else
     *) PANEL_SERVICE_NAME="${PANEL_SERVICE_NAME}.service" ;;
   esac
 
+  if ! [[ "$PANEL_SERVICE_NAME" =~ ^[a-zA-Z0-9@_.-]{1,128}$ ]] || [[ "$PANEL_SERVICE_NAME" == *".."* ]]; then
+    echo "❌ Nome de serviço systemd inválido: $PANEL_SERVICE_NAME"
+    exit 1
+  fi
+
   SUDO_COOKIE_SECRET="$(openssl rand -hex 32)"
 
-  cat > .env <<EOF
+  # Cria .env já com umask 077 para nunca expor segredos nem por milissegundos
+  (
+    umask 077
+    cat > .env <<EOF
 NODE_ENV=production
 HOST=${HOST}
 PORT=${PORT}
@@ -173,30 +208,43 @@ PANEL_SERVICE_NAME=${PANEL_SERVICE_NAME}
 METRICS_COLLECT_INTERVAL_MS=5000
 METRICS_FLUSH_INTERVAL_MS=60000
 EOF
+  )
   chmod 600 .env
   echo "✓ Arquivo .env criado com permissão 0600."
 fi
 
 # 5. Instalação de dependências e build
 echo "➡️ Instalando dependências npm..."
-npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+if [ -f package-lock.json ]; then
+  npm ci --no-audit --no-fund
+else
+  npm install --no-audit --no-fund --no-save
+fi
 
 echo "➡️ Compilando shared, api e web..."
 npm run build
 
+# Se o instalador foi executado com sudo, devolve a posse da pasta e do .env para RUN_USER
+if [ "$(id -u)" -eq 0 ] && [ "$RUN_USER" != "root" ]; then
+  chown -R "${RUN_USER}:${RUN_GROUP}" "$INSTALL_DIR"
+fi
+
 # 6. Serviço systemd dinâmico
-RAW_SVC="$(grep -E '^[[:space:]]*PANEL_SERVICE_NAME=' .env | tail -n 1 | cut -d'=' -f2- | tr -d "\"'[:space:]" || true)"
-SERVICE_NAME="${RAW_SVC:-vmcontrol.service}"
+SERVICE_NAME="$(read_env_val PANEL_SERVICE_NAME vmcontrol.service)"
 case "$SERVICE_NAME" in
   *.service) ;;
   *) SERVICE_NAME="${SERVICE_NAME}.service" ;;
 esac
+if ! [[ "$SERVICE_NAME" =~ ^[a-zA-Z0-9@_.-]{1,128}$ ]] || [[ "$SERVICE_NAME" == *".."* ]]; then
+  echo "❌ PANEL_SERVICE_NAME inválido no .env: $SERVICE_NAME"
+  exit 1
+fi
 SYSLOG_ID="${SERVICE_NAME%.service}"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}"
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   echo "➡️ Instalando serviço systemd em ${UNIT_PATH}..."
-  sudo tee "$UNIT_PATH" >/dev/null <<EOF
+  run_root tee "$UNIT_PATH" >/dev/null <<EOF
 [Unit]
 Description=VM Control v2 — Console Administrativo da VM (Fastify + React)
 Documentation=https://github.com/Luisdevux/painel-vm
@@ -207,9 +255,9 @@ Wants=network-online.target
 Type=simple
 User=${RUN_USER}
 Group=${RUN_GROUP}
-WorkingDirectory=${INSTALL_DIR}
-EnvironmentFile=${INSTALL_DIR}/.env
-ExecStart=${NODE_BIN} ${INSTALL_DIR}/apps/api/dist/main.js
+WorkingDirectory="${INSTALL_DIR}"
+EnvironmentFile="${INSTALL_DIR}/.env"
+ExecStart="${NODE_BIN}" "${INSTALL_DIR}/apps/api/dist/main.js"
 Restart=always
 RestartSec=3
 
@@ -229,16 +277,18 @@ SyslogIdentifier=${SYSLOG_ID}
 WantedBy=multi-user.target
 EOF
 
-  sudo systemctl daemon-reload
-  sudo systemctl enable "$SERVICE_NAME"
-  sudo systemctl restart "$SERVICE_NAME"
+  run_root systemctl daemon-reload
+  run_root systemctl enable "$SERVICE_NAME"
+  run_root systemctl restart "$SERVICE_NAME"
 
   sleep 3
   echo "➡️ Verificando saúde da API..."
-  ACTIVE_HOST="$(grep -E '^[[:space:]]*HOST=' .env | tail -n 1 | cut -d'=' -f2- | tr -d "\"'[:space:]" || echo "127.0.0.1")"
-  ACTIVE_PORT="$(grep -E '^[[:space:]]*PORT=' .env | tail -n 1 | cut -d'=' -f2- | tr -d "\"'[:space:]" || echo "3006")"
+  ACTIVE_HOST="$(read_env_val HOST 127.0.0.1)"
+  ACTIVE_PORT="$(read_env_val PORT 3006)"
   CHECK_HOST="$ACTIVE_HOST"
-  [ "$CHECK_HOST" = "0.0.0.0" ] && CHECK_HOST="127.0.0.1"
+  if [ "$CHECK_HOST" = "0.0.0.0" ] || [ "$CHECK_HOST" = "::" ]; then
+    CHECK_HOST="127.0.0.1"
+  fi
 
   if curl -sf "http://${CHECK_HOST}:${ACTIVE_PORT}/api/health" >/dev/null 2>&1; then
     echo "✅ VM Control ativo e respondendo em http://${CHECK_HOST}:${ACTIVE_PORT}!"

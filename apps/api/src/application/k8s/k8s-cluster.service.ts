@@ -365,7 +365,10 @@ export class K8sClusterService {
           };
           const ns = rel.namespace ?? sec.metadata?.namespace ?? 'default';
           const name = rel.name ?? sec.metadata?.name ?? 'unknown';
-          const rev = rel.version ?? 1;
+          const rev =
+            typeof rel.version === 'number' && Number.isInteger(rel.version) && rel.version > 0
+              ? rel.version
+              : 1;
           const key = `${ns}/${name}`;
           const prev = latestHelmMap.get(key);
           if (!prev || rev > prev.revision) {

@@ -27,6 +27,10 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+function isPowerOfTwo(n: number): boolean {
+  return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
+}
+
 function scryptDerive(
   password: string,
   salt: string,
@@ -43,6 +47,7 @@ function scryptDerive(
 
 interface AttemptTracker {
   failures: number;
+  lastAttemptMs: number;
   lockedUntilMs: number | null;
 }
 
@@ -92,6 +97,45 @@ export class LocalAuthService {
     }
   }
 
+  private pruneExpiredAttempts(nowMs: number): void {
+    if (this.attempts.size < 200) return;
+    for (const [k, tracker] of this.attempts.entries()) {
+      const expiredLock = tracker.lockedUntilMs !== null && tracker.lockedUntilMs <= nowMs;
+      const stale = nowMs - tracker.lastAttemptMs > LOCKOUT_MS * 2;
+      if (expiredLock || stale) {
+        this.attempts.delete(k);
+      }
+    }
+  }
+
+  async reloadFromMongo(): Promise<void> {
+    this.hydratedFromDb = false;
+    if (!this.mongo.isConnected()) return;
+    try {
+      const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
+      if (doc && Array.isArray(doc.localUsers)) {
+        this.users.clear();
+        for (const u of doc.localUsers) {
+          const clean = normalizeEmail(u.email);
+          if (!clean || !u.passwordHash) continue;
+          this.users.set(clean, {
+            passwordHash: u.passwordHash,
+            updatedAt: (u.updatedAt instanceof Date ? u.updatedAt : new Date(u.updatedAt)).toISOString(),
+            sessionVersion: typeof u.sessionVersion === 'number' ? u.sessionVersion : 1,
+            isOwner: Boolean(u.isOwner),
+          });
+        }
+        const mongoUpdatedMs = doc.localUsersUpdatedAt ? new Date(doc.localUsersUpdatedAt).getTime() : 0;
+        this.persistLocal(
+          mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : new Date().toISOString(),
+        );
+      }
+      this.hydratedFromDb = true;
+    } catch {
+      // fallback local
+    }
+  }
+
   async syncFromStorage(force = false): Promise<void> {
     if (!this.mongo.isConnected()) return;
     if (this.hydratedFromDb && !force) return;
@@ -102,34 +146,33 @@ export class LocalAuthService {
         ? Date.parse(localData.localUsersUpdatedAt) || 0
         : 0;
       const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
-      if (doc && Array.isArray(doc.localUsers)) {
-        const mongoUpdatedMs = doc.localUsersUpdatedAt ? doc.localUsersUpdatedAt.getTime() : 0;
+      const mongoUsers = doc && Array.isArray(doc.localUsers) ? doc.localUsers : [];
+      const mongoUpdatedMs = doc?.localUsersUpdatedAt ? new Date(doc.localUsersUpdatedAt).getTime() : 0;
 
-        if (
-          localUpdatedMs > mongoUpdatedMs ||
-          (mongoUpdatedMs === 0 && doc.localUsers.length === 0 && this.users.size > 0)
-        ) {
-          await this.persistMongo(localUpdatedMs > 0 ? new Date(localUpdatedMs) : new Date());
-          this.hydratedFromDb = true;
-          return;
-        }
+      if (
+        localUpdatedMs > mongoUpdatedMs ||
+        (mongoUpdatedMs === 0 && mongoUsers.length === 0 && this.users.size > 0)
+      ) {
+        await this.persistMongo(localUpdatedMs > 0 ? new Date(localUpdatedMs) : new Date());
+        this.hydratedFromDb = true;
+        return;
+      }
 
-        if (mongoUpdatedMs > 0 || (doc.localUsers.length > 0 && localUpdatedMs === 0)) {
-          this.users.clear();
-          for (const u of doc.localUsers) {
-            const clean = normalizeEmail(u.email);
-            if (!clean || !u.passwordHash) continue;
-            this.users.set(clean, {
-              passwordHash: u.passwordHash,
-              updatedAt: (u.updatedAt instanceof Date ? u.updatedAt : new Date(u.updatedAt)).toISOString(),
-              sessionVersion: typeof u.sessionVersion === 'number' ? u.sessionVersion : 1,
-              isOwner: Boolean(u.isOwner),
-            });
-          }
-          this.persistLocal(
-            mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : new Date().toISOString(),
-          );
+      if (mongoUpdatedMs > 0 || (mongoUsers.length > 0 && localUpdatedMs === 0)) {
+        this.users.clear();
+        for (const u of mongoUsers) {
+          const clean = normalizeEmail(u.email);
+          if (!clean || !u.passwordHash) continue;
+          this.users.set(clean, {
+            passwordHash: u.passwordHash,
+            updatedAt: (u.updatedAt instanceof Date ? u.updatedAt : new Date(u.updatedAt)).toISOString(),
+            sessionVersion: typeof u.sessionVersion === 'number' ? u.sessionVersion : 1,
+            isOwner: Boolean(u.isOwner),
+          });
         }
+        this.persistLocal(
+          mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : new Date().toISOString(),
+        );
       }
       this.hydratedFromDb = true;
     } catch {
@@ -187,8 +230,12 @@ export class LocalAuthService {
     const p = Number(parts[3]);
     const salt = parts[4] ?? '';
     const hashHex = parts[5] ?? '';
-    if (!Number.isInteger(n) || !Number.isInteger(r) || !Number.isInteger(p)) return false;
-    if (!salt || !hashHex || !HEX_RE.test(hashHex)) return false;
+    if (!isPowerOfTwo(n) || n < 1024 || n > 131072) return false;
+    if (!Number.isInteger(r) || r < 1 || r > 16) return false;
+    if (!Number.isInteger(p) || p < 1 || p > 8) return false;
+    if (!salt || salt.length < 16 || !hashHex || hashHex.length !== SCRYPT_KEY_LEN * 2 || !HEX_RE.test(hashHex)) {
+      return false;
+    }
     const expected = Buffer.from(hashHex, 'hex');
     const actual = await scryptDerive(password, salt, expected.length, { N: n, r, p });
     return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
@@ -211,7 +258,7 @@ export class LocalAuthService {
     await this.syncFromStorage(false);
     if (this.users.size > 0) return;
     const email = normalizeEmail(emailRaw ?? '');
-    const password = (passwordRaw ?? '').trim();
+    const password = passwordRaw ?? '';
     if (!email || !SIMPLE_EMAIL_RE.test(email) || password.length < 8) return;
 
     const hash = await this.hashPassword(password);
@@ -290,26 +337,40 @@ export class LocalAuthService {
   ): Promise<{ email: string; token: string; maxAge: number }> {
     await this.syncFromStorage(false);
     const email = normalizeEmail(emailRaw);
-    const attemptKey = `${email}|${ip || 'unknown'}`;
     const nowMs = Date.now();
-    const tracker = this.attempts.get(attemptKey);
-    if (tracker?.lockedUntilMs && tracker.lockedUntilMs > nowMs) {
-      const waitMin = Math.ceil((tracker.lockedUntilMs - nowMs) / 60_000);
-      throw new AppError(
-        429,
-        'RATE_LIMITED',
-        `Muitas tentativas de login falhas. Tente novamente em ${waitMin} minuto(s).`,
-      );
+    this.pruneExpiredAttempts(nowMs);
+
+    // Rastreia tanto por (email|ip) quanto por email (defesa mesmo se proxy/IP variar)
+    const keys = [`${email}|${ip || 'unknown'}`, `email:${email}`];
+    for (const k of keys) {
+      const tracker = this.attempts.get(k);
+      if (tracker?.lockedUntilMs && tracker.lockedUntilMs > nowMs) {
+        const waitMin = Math.ceil((tracker.lockedUntilMs - nowMs) / 60_000);
+        throw new AppError(
+          429,
+          'RATE_LIMITED',
+          `Muitas tentativas de login falhas. Tente novamente em ${waitMin} minuto(s).`,
+        );
+      }
     }
 
     const entry = this.users.get(email);
     const valid = entry ? await this.verifyPasswordHash(password, entry.passwordHash) : false;
 
     if (!entry || !valid) {
-      const failures = (tracker?.failures ?? 0) + 1;
-      const lockedUntilMs = failures >= MAX_ATTEMPTS ? nowMs + LOCKOUT_MS : null;
-      this.attempts.set(attemptKey, { failures: lockedUntilMs ? 0 : failures, lockedUntilMs });
-      if (lockedUntilMs) {
+      let locked = false;
+      for (const k of keys) {
+        const tracker = this.attempts.get(k);
+        const failures = (tracker?.failures ?? 0) + 1;
+        const lockedUntilMs = failures >= MAX_ATTEMPTS ? nowMs + LOCKOUT_MS : null;
+        if (lockedUntilMs) locked = true;
+        this.attempts.set(k, {
+          failures: lockedUntilMs ? 0 : failures,
+          lastAttemptMs: nowMs,
+          lockedUntilMs,
+        });
+      }
+      if (locked) {
         throw new AppError(
           429,
           'RATE_LIMITED',
@@ -319,7 +380,7 @@ export class LocalAuthService {
       throw new UnauthorizedError('E-mail ou senha inválidos.');
     }
 
-    this.attempts.delete(attemptKey);
+    for (const k of keys) this.attempts.delete(k);
     const { token, maxAge } = this.signSession(email, entry.sessionVersion);
     return { email, token, maxAge };
   }
@@ -328,8 +389,12 @@ export class LocalAuthService {
     if (!cookieValue || !cookieValue.includes('.')) {
       throw new UnauthorizedError('Sessão local ausente. Faça login para continuar.');
     }
-    const [encoded, sig] = cookieValue.split('.');
-    if (!encoded || !sig || !HEX_RE.test(sig)) {
+    const parts = cookieValue.split('.');
+    if (parts.length !== 2) {
+      throw new UnauthorizedError('Sessão local inválida.');
+    }
+    const [encoded, sig] = parts;
+    if (!encoded || !sig || sig.length !== 64 || !HEX_RE.test(sig)) {
       throw new UnauthorizedError('Sessão local inválida.');
     }
 
@@ -412,6 +477,19 @@ export class LocalAuthService {
       updatedAt: new Date().toISOString(),
       sessionVersion: nextVer,
       isOwner: existing?.isOwner ?? false,
+    });
+    await this.persistAll();
+  }
+
+  async revokeSessions(emailRaw: string): Promise<void> {
+    await this.syncFromStorage(false);
+    const email = normalizeEmail(emailRaw);
+    const entry = this.users.get(email);
+    if (!entry) return;
+    this.users.set(email, {
+      ...entry,
+      sessionVersion: entry.sessionVersion + 1,
+      updatedAt: new Date().toISOString(),
     });
     await this.persistAll();
   }

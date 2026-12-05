@@ -43,5 +43,18 @@ describe('UrlPolicy (anti-SSRF)', () => {
     expect(() =>
       assertSafeHealthCheckUrl('https://172.16.0.5/repo.git', { blockPrivateNetworks: true }),
     ).toThrow(ValidationError);
+
+    // Trailing-dot FQDN & IPv4-mapped IPv6 hex normalization
+    expect(() => assertSafeHealthCheckUrl('http://localhost./')).toThrow(ValidationError);
+    expect(() => assertSafeHealthCheckUrl('http://metadata.google.internal./')).toThrow(ValidationError);
+    expect(() =>
+      assertSafeHealthCheckUrl('http://[::ffff:10.0.0.1]/', { blockPrivateNetworks: true }),
+    ).toThrow(ValidationError);
+    expect(() =>
+      assertSafeHealthCheckUrl('http://[::ffff:192.168.1.1]/', { blockPrivateNetworks: true }),
+    ).toThrow(ValidationError);
+
+    // Domínios válidos iniciando com dígito não devem ser bloqueados
+    expect(assertSafeHealthCheckUrl('https://0.pool.ntp.org/').hostname).toBe('0.pool.ntp.org');
   });
 });

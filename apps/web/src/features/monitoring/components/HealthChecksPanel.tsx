@@ -247,7 +247,7 @@ export function HealthChecksPanel() {
                           )}
                         />
                         <span className="font-medium">{target.name}</span>
-                        {target.latest?.statusCode && (
+                        {target.latest?.statusCode != null && target.latest.statusCode > 0 && (
                           <Badge variant={ok ? 'success' : 'destructive'} className="font-mono text-[10px]">
                             HTTP {target.latest.statusCode}
                           </Badge>
@@ -257,10 +257,10 @@ export function HealthChecksPanel() {
                         href={target.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="mt-0.5 inline-flex items-center gap-1 font-mono text-xs text-muted-foreground hover:text-foreground"
+                        className="mt-0.5 inline-flex max-w-full items-center gap-1 break-all font-mono text-xs text-muted-foreground hover:text-foreground"
                       >
                         {target.url}
-                        <ExternalLink className="h-3 w-3" />
+                        <ExternalLink className="h-3 w-3 shrink-0" />
                       </a>
                     </div>
 
@@ -296,6 +296,7 @@ export function HealthChecksPanel() {
                           aria-label={`Remover endpoint ${target.name}`}
                           onClick={async () => {
                             if (await confirm(`Remover monitoramento do endpoint "${target.name}"?`)) {
+                              if (expandedId === target.id) setExpandedId(null);
                               deleteTarget.mutate(target.id);
                             }
                           }}
@@ -362,7 +363,14 @@ export function HealthChecksPanel() {
                         </div>
                       </div>
 
-                      {historyQuery.isLoading ? (
+                      {historyQuery.isError ? (
+                        <QueryErrorCard
+                          error={historyQuery.error}
+                          title="Erro ao carregar histórico SLA"
+                          onRetry={() => void historyQuery.refetch()}
+                          isRetrying={historyQuery.isFetching}
+                        />
+                      ) : historyQuery.isLoading ? (
                         <Skeleton className="h-44 w-full" />
                       ) : !historyQuery.data?.points.length ? (
                         <p className="py-6 text-center text-xs text-muted-foreground">

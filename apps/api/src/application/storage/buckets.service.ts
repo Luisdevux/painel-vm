@@ -131,8 +131,8 @@ function sanitizeObjectKey(rawKey: string): string {
     throw new ValidationError('Chave de objeto S3 inválida.');
   }
   const segments = clean.split('/');
-  if (segments.some((s) => s === '..')) {
-    throw new ValidationError('A chave de objeto não pode conter segmentos "..".');
+  if (segments.some((s) => s === '..' || s === '.')) {
+    throw new ValidationError('A chave de objeto não pode conter segmentos "." ou "..".');
   }
   return clean;
 }

@@ -25,6 +25,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
+import { useSudo } from '@/app/providers/SudoProvider';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { bucketsApi } from '../api/buckets.api';
 
 interface Props {
@@ -41,6 +43,8 @@ const EXPIRY_OPTIONS = [
 ];
 
 export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
+  const { requestSudo } = useSudo();
+  const { data: session } = useAuthSession();
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
@@ -225,7 +229,11 @@ export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
                   <div>
                     <span className="text-muted-foreground">Modificado:</span>{' '}
                     <span className="font-mono">
-                      {object.lastModified ? formatDateTime(object.lastModified) : (meta?.lastModified ?? '—')}
+                      {object.lastModified
+                        ? formatDateTime(object.lastModified)
+                        : meta?.lastModified
+                          ? formatDateTime(meta.lastModified)
+                          : '—'}
                     </span>
                   </div>
                 </div>
@@ -338,10 +346,35 @@ export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
             </Button>
           )}
           {object && (
-            <Button size="sm" asChild>
-              <a href={downloadUrl}>
-                <Download className="h-3.5 w-3.5" /> Baixar Arquivo
-              </a>
+            <Button
+              size="sm"
+              onClick={async () => {
+                if (!isSudoValid(session)) {
+                  const ok = await requestSudo();
+                  if (!ok) return;
+                }
+                try {
+                  const res = await fetch(downloadUrl, { credentials: 'include' });
+                  if (!res.ok) {
+                    const parsed = (await res.json().catch(() => ({}))) as { message?: string };
+                    toast.error(parsed.message || `Falha ao baixar arquivo (HTTP ${res.status}).`);
+                    return;
+                  }
+                  const blob = await res.blob();
+                  const blobUrl = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = blobUrl;
+                  a.download = object.name || 'download';
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(blobUrl);
+                } catch {
+                  toast.error('Falha de rede ao baixar arquivo.');
+                }
+              }}
+            >
+              <Download className="h-3.5 w-3.5" /> Baixar Arquivo (PIN)
             </Button>
           )}
         </DialogFooter>

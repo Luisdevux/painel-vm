@@ -54,7 +54,7 @@ export class EncryptedSettingsService {
         return;
       }
 
-      if (mongoVault && Object.keys(mongoVault).length > 0) {
+      if (mongoVault && (Object.keys(mongoVault).length > 0 || mongoUpdatedMs > localUpdatedMs)) {
         const clean: Record<string, string> = {};
         for (const [k, v] of Object.entries(mongoVault)) {
           if (typeof v === 'string') clean[k] = v;
@@ -127,5 +127,33 @@ export class EncryptedSettingsService {
 
   resetHydration(): void {
     this.hydratedFromDb = false;
+  }
+
+  async reloadFromMongo(): Promise<void> {
+    this.hydratedFromDb = false;
+    if (!this.mongo.isConnected()) return;
+    try {
+      const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
+      const mongoVault =
+        doc?.encryptedVault && typeof doc.encryptedVault === 'object'
+          ? (doc.encryptedVault as Record<string, string>)
+          : null;
+      if (mongoVault) {
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(mongoVault)) {
+          if (typeof v === 'string') clean[k] = v;
+        }
+        this.cache = clean;
+        const mongoUpdatedMs = doc?.encryptedVaultUpdatedAt
+          ? new Date(doc.encryptedVaultUpdatedAt).getTime()
+          : 0;
+        this.persistLocal(
+          mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : new Date().toISOString(),
+        );
+      }
+      this.hydratedFromDb = true;
+    } catch {
+      // fallback local
+    }
   }
 }

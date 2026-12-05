@@ -13,31 +13,42 @@ if [ ! -f ".env" ]; then
   exit 1
 fi
 
-# Lê PANEL_SERVICE_NAME do .env (fallback: vmcontrol.service) sem executar código arbitrário
-RAW_SERVICE_NAME="$(grep -E '^[[:space:]]*PANEL_SERVICE_NAME=' .env | tail -n 1 | cut -d'=' -f2- | tr -d "\"'[:space:]" || true)"
+# Lê PANEL_SERVICE_NAME do .env (ignorando comentários inline) sem executar código arbitrário
+RAW_SERVICE_NAME="$(grep -E '^[[:space:]]*PANEL_SERVICE_NAME=' .env | tail -n 1 | cut -d'=' -f2- | sed 's/#.*//' | tr -d "\"'[:space:]" || true)"
 SERVICE_NAME="${RAW_SERVICE_NAME:-vmcontrol.service}"
 case "$SERVICE_NAME" in
   *.service) ;;
   *) SERVICE_NAME="${SERVICE_NAME}.service" ;;
 esac
 
+if ! [[ "$SERVICE_NAME" =~ ^[a-zA-Z0-9@_.-]{1,128}$ ]] || [[ "$SERVICE_NAME" == *".."* ]]; then
+  echo "❌ PANEL_SERVICE_NAME inválido no .env: $SERVICE_NAME"
+  exit 1
+fi
+
 echo "➡️ [vmcontrol] Atualizando e compilando em $APP_DIR (serviço: $SERVICE_NAME)..."
 
 # Garante permissão restrita no .env
 chmod 600 .env
 
-# Carrega nvm se disponível
+# Carrega nvm se disponível (desativa nounset temporariamente pois nvm.sh usa variáveis não inicializadas)
 export NVM_DIR="$HOME/.nvm"
 if [ -s "$NVM_DIR/nvm.sh" ]; then
+  set +u
   # shellcheck disable=SC1090
   . "$NVM_DIR/nvm.sh"
+  set -u
 fi
 
 echo "➡️ [git] Baixando última versão da branch atual..."
 git pull --ff-only
 
 echo "➡️ [npm] Instalando dependências..."
-npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+if [ -f package-lock.json ]; then
+  npm ci --no-audit --no-fund
+else
+  npm install --no-audit --no-fund --no-save
+fi
 
 echo "➡️ [build] Compilando shared, api e web..."
 npm run build
@@ -61,9 +72,9 @@ Wants=network-online.target
 Type=simple
 User=${RUN_USER}
 Group=${RUN_GROUP}
-WorkingDirectory=${APP_DIR}
-EnvironmentFile=${APP_DIR}/.env
-ExecStart=${NODE_BIN} ${APP_DIR}/apps/api/dist/main.js
+WorkingDirectory="${APP_DIR}"
+EnvironmentFile="${APP_DIR}/.env"
+ExecStart="${NODE_BIN}" "${APP_DIR}/apps/api/dist/main.js"
 Restart=always
 RestartSec=3
 
@@ -90,4 +101,4 @@ sudo systemctl enable "$SERVICE_NAME"
 sudo systemctl restart "$SERVICE_NAME"
 
 echo "✅ [vmcontrol] Deploy concluído! Status:"
-sudo systemctl status "$SERVICE_NAME" --no-pager -l | head -n 20
+sudo systemctl status "$SERVICE_NAME" --no-pager -l -n 10 || true

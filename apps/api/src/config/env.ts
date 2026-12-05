@@ -53,8 +53,13 @@ export type AppEnv = z.infer<typeof EnvSchema> & {
   localSecurityStoreAbs: string;
 };
 
+const SAFE_SYSTEMD_SERVICE_RE = /^[a-zA-Z0-9@_.-]{1,128}$/;
+
 export function loadEnv(raw: NodeJS.ProcessEnv = process.env): AppEnv {
   const parsed = EnvSchema.parse(raw);
+  if (!SAFE_SYSTEMD_SERVICE_RE.test(parsed.PANEL_SERVICE_NAME) || parsed.PANEL_SERVICE_NAME.includes('..')) {
+    throw new Error(`FATAL: PANEL_SERVICE_NAME inválido: ${parsed.PANEL_SERVICE_NAME}`);
+  }
   const normalizedServiceName = parsed.PANEL_SERVICE_NAME.endsWith('.service')
     ? parsed.PANEL_SERVICE_NAME
     : `${parsed.PANEL_SERVICE_NAME}.service`;
@@ -69,11 +74,23 @@ export function loadEnv(raw: NodeJS.ProcessEnv = process.env): AppEnv {
       }
       try {
         const u = new URL(parsed.CF_ACCESS_TEAM_DOMAIN.trim());
-        if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+        if (u.protocol !== 'https:') {
           throw new Error('invalid protocol');
         }
       } catch {
-        throw new Error('FATAL: CF_ACCESS_TEAM_DOMAIN válido é obrigatório em produção quando AUTH_MODE=cloudflare.');
+        throw new Error('FATAL: CF_ACCESS_TEAM_DOMAIN (https://...) é obrigatório em produção quando AUTH_MODE=cloudflare.');
+      }
+    }
+    if (parsed.AUTH_MODE === 'local') {
+      const hasEmail = Boolean(parsed.LOCAL_AUTH_EMAIL.trim());
+      const hasPass = parsed.LOCAL_AUTH_PASSWORD.length > 0;
+      if (hasEmail !== hasPass) {
+        throw new Error(
+          'FATAL: Em AUTH_MODE=local, informe LOCAL_AUTH_EMAIL e LOCAL_AUTH_PASSWORD juntos ou deixe ambos vazios para o setup inicial pelo navegador.',
+        );
+      }
+      if (hasPass && parsed.LOCAL_AUTH_PASSWORD.length < 8) {
+        throw new Error('FATAL: LOCAL_AUTH_PASSWORD deve ter no mínimo 8 caracteres.');
       }
     }
     if (

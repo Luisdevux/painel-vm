@@ -502,7 +502,7 @@ export async function registerMonitoringRoutes(
     {
       preHandler: [requireSudoMiddleware],
       schema: {
-        params: z.object({ id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'ID inválido') }),
+        params: z.object({ id: z.string().min(1).max(80) }),
       },
     },
     async (request) => {

@@ -29,8 +29,11 @@ export async function registerHostTerminalWs(
     const rows = Number.parseInt(query.rows ?? '32', 10) || 32;
 
     const sendJson = (payload: Record<string, unknown>) => {
-      if (socket.readyState === 1) {
+      if (socket.readyState !== 1) return;
+      try {
         socket.send(JSON.stringify(payload));
+      } catch {
+        // socket closing
       }
     };
 
@@ -81,10 +84,10 @@ export async function registerHostTerminalWs(
 
     void deps.audit.record({
       actorEmail: actor.email,
-      action: asRoot ? 'host.terminal.open.root' : 'host.terminal.open.ubuntu',
+      action: asRoot ? 'host.terminal.open.root' : 'host.terminal.open.user',
       resource: 'terminal',
       target: session.shell,
-      elevated: asRoot,
+      elevated: true,
       status: 'success',
       ip: request.ip,
     });

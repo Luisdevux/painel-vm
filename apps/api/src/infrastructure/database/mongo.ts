@@ -16,10 +16,36 @@ export class MongoManager {
   private lastError: string | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private switchChain: Promise<unknown> = Promise.resolve();
 
   constructor(private uri: string) {
     mongoose.set('strictQuery', true);
     mongoose.set('bufferCommands', false);
+  }
+
+  private attachConnectionListeners(): void {
+    mongoose.connection.removeAllListeners('connected');
+    mongoose.connection.removeAllListeners('disconnected');
+    mongoose.connection.removeAllListeners('error');
+
+    mongoose.connection.on('connected', () => {
+      this.status = 'connected';
+      this.lastError = null;
+    });
+
+    mongoose.connection.on('disconnected', () => {
+      if (!this.stopped) {
+        this.status = 'disconnected';
+        this.scheduleReconnect();
+      }
+    });
+
+    mongoose.connection.on('error', (err: Error) => {
+      this.lastError = err.message;
+      if (mongoose.connection.readyState !== 1) {
+        this.status = 'disconnected';
+      }
+    });
   }
 
   getUri(): string {
@@ -27,6 +53,15 @@ export class MongoManager {
   }
 
   async switchUri(newUri: string): Promise<void> {
+    const task = this.switchChain.then(() => this.performSwitchUri(newUri));
+    this.switchChain = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private async performSwitchUri(newUri: string): Promise<void> {
     const previousUri = this.uri;
     const trimmed = newUri.trim();
 
@@ -43,12 +78,13 @@ export class MongoManager {
 
     this.stopped = true;
     if (mongoose.connection.readyState !== 0) {
-      await mongoose.disconnect().catch(() => undefined);
+      await mongoose.connection.close().catch(() => undefined);
     }
 
     this.uri = trimmed;
     this.stopped = false;
     this.status = 'connecting';
+    this.attachConnectionListeners();
 
     try {
       await mongoose.connect(this.uri, {
@@ -91,29 +127,7 @@ export class MongoManager {
 
     this.stopped = false;
     this.status = 'connecting';
-
-    mongoose.connection.removeAllListeners('connected');
-    mongoose.connection.removeAllListeners('disconnected');
-    mongoose.connection.removeAllListeners('error');
-
-    mongoose.connection.on('connected', () => {
-      this.status = 'connected';
-      this.lastError = null;
-    });
-
-    mongoose.connection.on('disconnected', () => {
-      if (!this.stopped) {
-        this.status = 'disconnected';
-        this.scheduleReconnect();
-      }
-    });
-
-    mongoose.connection.on('error', (err: Error) => {
-      this.lastError = err.message;
-      if (mongoose.connection.readyState !== 1) {
-        this.status = 'disconnected';
-      }
-    });
+    this.attachConnectionListeners();
 
     await this.attemptConnect();
   }

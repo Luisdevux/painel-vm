@@ -194,10 +194,11 @@ export function useRunHealthChecksMutation() {
     mutationFn: monitoringApi.runHealthChecks,
     onSuccess: (data) => {
       qc.setQueryData(queryKeys.monitoring.healthChecks, data);
+      void qc.invalidateQueries({ queryKey: ['monitoring', 'health-checks'] });
       toast.success('Verificações HTTP atualizadas.');
     },
-    onError: () => {
-      toast.error('Falha ao executar health-checks.');
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Falha ao executar health-checks.');
     },
   });
 }

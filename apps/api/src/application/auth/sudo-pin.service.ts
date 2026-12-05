@@ -269,6 +269,46 @@ export class SudoPinService {
     }
   }
 
+  async reloadFromMongo(): Promise<void> {
+    this.hydratedFromDb = false;
+    if (!this.mongo.isConnected()) return;
+    try {
+      const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
+      if (doc) {
+        this.legacyPinHash = typeof doc.pinHash === 'string' ? doc.pinHash : null;
+        this.legacyPinUpdatedAt = doc.pinUpdatedAt ? new Date(doc.pinUpdatedAt).toISOString() : null;
+        if (Array.isArray(doc.userPins)) {
+          const next = new Map<string, LocalUserPinEntry>();
+          for (const item of doc.userPins) {
+            const clean = normalizeEmail(item.email);
+            if (!clean) continue;
+            next.set(clean, {
+              pinHash: typeof item.pinHash === 'string' ? item.pinHash : null,
+              pinUpdatedAt: item.pinUpdatedAt ? new Date(item.pinUpdatedAt).toISOString() : null,
+              pinVersion:
+                typeof item.pinVersion === 'number' && Number.isFinite(item.pinVersion)
+                  ? item.pinVersion
+                  : 1,
+              resetRequired: Boolean(item.resetRequired),
+            });
+          }
+          this.userPins = next;
+          const mongoPinsMs = doc.userPinsUpdatedAt ? new Date(doc.userPinsUpdatedAt).getTime() : 0;
+          this.localStore.patch({
+            pinHash: this.legacyPinHash,
+            pinUpdatedAt: this.legacyPinUpdatedAt,
+            userPins: this.serializeUserPinsForLocal(),
+            userPinsUpdatedAt:
+              mongoPinsMs > 0 ? new Date(mongoPinsMs).toISOString() : new Date().toISOString(),
+          });
+        }
+      }
+      this.hydratedFromDb = true;
+    } catch {
+      this.hydrateFromLocal();
+    }
+  }
+
   private async persistUserPins(updatedByMap?: Map<string, string | null>): Promise<void> {
     const now = new Date();
     this.localStore.patch({

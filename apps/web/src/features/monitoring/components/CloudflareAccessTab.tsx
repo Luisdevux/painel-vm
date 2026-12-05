@@ -111,7 +111,8 @@ export function CloudflareAccessTab({ apiConfigured, tunnelRoutes }: Props) {
 
   const deleteMutation = useMutation({
     mutationFn: monitoringApi.deleteCloudflareAccessApp,
-    onSuccess: () => {
+    onSuccess: (_res, deletedId) => {
+      if (editingId === deletedId) resetForm();
       toast.success('Proteção Cloudflare Access removida.');
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareAccessApps });
     },
@@ -198,8 +199,8 @@ export function CloudflareAccessTab({ apiConfigured, tunnelRoutes }: Props) {
               className="h-8 font-mono text-xs"
             />
             <datalist id="cf-tunnel-hostnames">
-              {tunnelRoutes.map((r) => (
-                <option key={r.hostname} value={r.hostname} />
+              {Array.from(new Set(tunnelRoutes.map((r) => r.hostname))).map((hostname) => (
+                <option key={hostname} value={hostname} />
               ))}
             </datalist>
           </div>

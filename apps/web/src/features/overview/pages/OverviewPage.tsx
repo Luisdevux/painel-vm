@@ -101,7 +101,7 @@ export function OverviewPage() {
     <div className="space-y-6">
       <PageHeader
         title="Visão Geral da VM"
-        description="Telemetria em tempo real, saúde do ecossistema e segurança do host Oracle ARM64."
+        description="Telemetria em tempo real, saúde do ecossistema e segurança do host Linux."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {session && !session.pinConfigured && (
@@ -398,7 +398,7 @@ export function OverviewPage() {
                 <div className="rounded-lg border p-3.5">
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                      <Database className="h-3.5 w-3.5" /> MongoDB Atlas (Mongoose)
+                      <Database className="h-3.5 w-3.5" /> MongoDB (Mongoose)
                     </span>
                     <Badge
                       variant={
@@ -425,14 +425,31 @@ export function OverviewPage() {
                 <div className="rounded-lg border p-3.5">
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                      <ShieldCheck className="h-3.5 w-3.5" /> Cloudflare Access SSO
+                      <ShieldCheck className="h-3.5 w-3.5" />{' '}
+                      {status.authMode === 'local' ? 'Autenticação Local' : 'Cloudflare Access SSO'}
                     </span>
-                    <Badge variant={status.services.cloudflareAccess.enabled ? 'success' : 'warning'}>
-                      {status.services.cloudflareAccess.enabled ? 'JWT RS256' : 'Modo Dev'}
+                    <Badge
+                      variant={
+                        status.authMode === 'cloudflare'
+                          ? 'success'
+                          : status.authMode === 'local'
+                            ? 'secondary'
+                            : 'warning'
+                      }
+                    >
+                      {status.authMode === 'cloudflare'
+                        ? 'JWT RS256'
+                        : status.authMode === 'local'
+                          ? 'Cookie Local'
+                          : 'Modo Dev'}
                     </Badge>
                   </div>
                   <p className="mt-2 truncate font-mono text-xs text-muted-foreground">
-                    {status.services.cloudflareAccess.teamDomain}
+                    {status.authMode === 'cloudflare'
+                      ? status.services.cloudflareAccess.teamDomain || 'Cloudflare Zero Trust'
+                      : status.authMode === 'local'
+                        ? 'scrypt + HMAC-SHA256 HttpOnly'
+                        : 'DEV_AUTH_BYPASS'}
                   </p>
                 </div>
 

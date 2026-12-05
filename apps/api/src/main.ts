@@ -3,17 +3,30 @@ import { loadEnv } from './config/env.js';
 
 async function main() {
   const env = loadEnv();
-  const { app, mongo, metricsCollector, healthCheckService, alertsService, backupService, ptyManager } =
-    await buildApp(env);
+  const {
+    app,
+    mongo,
+    metricsCollector,
+    healthCheckService,
+    alertsService,
+    backupService,
+    ptyManager,
+    bootstrapLocalAuth,
+  } = await buildApp(env);
 
-  // Conexão não-bloqueante com MongoDB Atlas (graceful degradation)
+  // Conexão não-bloqueante com MongoDB (graceful degradation)
   await mongo.connect();
+  // Bootstrap local (se configurado via env) só roda DEPOIS de conectar ao MongoDB para nunca sobrescrever usuários existentes
+  await bootstrapLocalAuth();
   await metricsCollector.start();
   await healthCheckService.start();
   await alertsService.start();
   backupService.start();
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     app.log.info({ signal }, 'Encerrando VM Control v2...');
     backupService.stop();
     alertsService.stop();

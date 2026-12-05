@@ -6,6 +6,7 @@ import {
   AllowedEmailsResponseSchema,
   AuthSessionSchema,
   ChangePinBodySchema,
+  CloudflareAccessSyncResultSchema,
   LocalAuthChangePasswordBodySchema,
   LocalAuthLoginBodySchema,
   LocalAuthSetupBodySchema,
@@ -23,6 +24,7 @@ import {
   type LocalAuthService,
 } from '../../application/auth/local-auth.service.js';
 import { SUDO_COOKIE_NAME, type SudoPinService } from '../../application/auth/sudo-pin.service.js';
+import type { CloudflareApiService } from '../../application/monitoring/cloudflare-api.service.js';
 import type { AppEnv } from '../../config/env.js';
 import { ForbiddenError, NotFoundError } from '../../domain/errors/app-error.js';
 import {
@@ -35,6 +37,7 @@ export interface AuthRoutesDeps {
   sudoPin: SudoPinService;
   allowedEmails: AllowedEmailsService;
   localAuth: LocalAuthService;
+  cloudflareApi?: CloudflareApiService;
   audit: AuditService;
 }
 
@@ -209,7 +212,24 @@ export async function registerPublicAuthRoutes(
     },
   );
 
-  typed.post('/api/auth/local/logout', async (_request, reply) => {
+  typed.post('/api/auth/local/logout', async (request, reply) => {
+    const cookieVal = request.cookies?.[LOCAL_SESSION_COOKIE_NAME];
+    if (deps.env.AUTH_MODE === 'local' && cookieVal) {
+      try {
+        const verified = await deps.localAuth.verifySessionCookie(cookieVal);
+        await deps.localAuth.revokeSessions(verified.email);
+        await deps.audit.record({
+          actorEmail: verified.email,
+          action: 'auth.local.logout',
+          resource: 'auth',
+          target: verified.email,
+          status: 'success',
+          ip: request.ip,
+        });
+      } catch {
+        // Cookie já inválido/expirado
+      }
+    }
     reply.clearCookie(LOCAL_SESSION_COOKIE_NAME, sessionCookieOpts);
     reply.clearCookie(SUDO_COOKIE_NAME, sudoCookieOpts);
     return { ok: true };
@@ -393,7 +413,17 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     async () => {
       await deps.sudoPin.syncFromStorage(false);
       await deps.localAuth.syncFromStorage(false);
-      return deps.allowedEmails.list(pinLookup);
+      const list = await deps.allowedEmails.list(pinLookup);
+      const cloudflareSync =
+        deps.env.AUTH_MODE === 'cloudflare' && deps.cloudflareApi
+          ? await deps.cloudflareApi
+              .getPanelAccessSyncStatus(deps.env.CF_ACCESS_AUD, deps.env.PUBLIC_ORIGIN)
+              .catch(() => undefined)
+          : undefined;
+      return {
+        ...list,
+        ...(cloudflareSync ? { cloudflareSync } : {}),
+      };
     },
   );
 
@@ -410,6 +440,16 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
       const actor = request.actor!;
       await deps.sudoPin.syncFromStorage(false);
       const updated = await deps.allowedEmails.add(request.body.email, actor.email, pinLookup);
+      const lastCloudflareSync =
+        request.body.syncCloudflareAccess &&
+        deps.env.AUTH_MODE === 'cloudflare' &&
+        deps.cloudflareApi
+          ? await deps.cloudflareApi.syncPanelAccessEmails({
+              panelAud: deps.env.CF_ACCESS_AUD,
+              publicOrigin: deps.env.PUBLIC_ORIGIN,
+              addEmail: request.body.email,
+            })
+          : undefined;
       await deps.audit.record({
         actorEmail: actor.email,
         action: 'auth.allowed_emails.add',
@@ -418,8 +458,12 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
         elevated: true,
         status: 'success',
         ip: request.ip,
+        metadata: lastCloudflareSync ? { cloudflareSynced: lastCloudflareSync.synced } : undefined,
       });
-      return updated;
+      return {
+        ...updated,
+        ...(lastCloudflareSync ? { lastCloudflareSync } : {}),
+      };
     },
   );
 
@@ -439,6 +483,14 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
       const updated = await deps.allowedEmails.remove(email, actor.email, pinLookup);
       await deps.sudoPin.removeUserPin(email);
       await deps.localAuth.removeUser(email);
+      const lastCloudflareSync =
+        deps.env.AUTH_MODE === 'cloudflare' && deps.cloudflareApi
+          ? await deps.cloudflareApi.syncPanelAccessEmails({
+              panelAud: deps.env.CF_ACCESS_AUD,
+              publicOrigin: deps.env.PUBLIC_ORIGIN,
+              removeEmail: email,
+            })
+          : undefined;
       await deps.audit.record({
         actorEmail: actor.email,
         action: 'auth.allowed_emails.remove',
@@ -447,8 +499,52 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
         elevated: true,
         status: 'success',
         ip: request.ip,
+        metadata: lastCloudflareSync ? { cloudflareSynced: lastCloudflareSync.synced } : undefined,
       });
-      return updated;
+      return {
+        ...updated,
+        ...(lastCloudflareSync ? { lastCloudflareSync } : {}),
+      };
+    },
+  );
+
+  typed.post(
+    '/api/auth/allowed-emails/sync-cloudflare',
+    {
+      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      schema: {
+        response: { 200: CloudflareAccessSyncResultSchema },
+      },
+    },
+    async (request) => {
+      const actor = request.actor!;
+      if (!deps.cloudflareApi) {
+        return {
+          attempted: false,
+          synced: false,
+          appName: null,
+          policyName: null,
+          message: 'API da Cloudflare indisponível.',
+        };
+      }
+      const list = await deps.allowedEmails.list(pinLookup);
+      const allEmails = list.emails.map((e) => e.email);
+      const result = await deps.cloudflareApi.syncPanelAccessEmails({
+        panelAud: deps.env.CF_ACCESS_AUD,
+        publicOrigin: deps.env.PUBLIC_ORIGIN,
+        mergeEmails: allEmails,
+      });
+      await deps.audit.record({
+        actorEmail: actor.email,
+        action: 'auth.allowed_emails.sync_cloudflare',
+        resource: 'cloudflare-access',
+        target: result.appName ?? 'panel-access',
+        elevated: true,
+        status: result.synced ? 'success' : 'error',
+        ip: request.ip,
+        metadata: { count: allEmails.length, message: result.message },
+      });
+      return result;
     },
   );
 

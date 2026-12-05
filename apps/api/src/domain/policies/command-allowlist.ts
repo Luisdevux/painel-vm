@@ -57,7 +57,7 @@ export function assertCommandAllowed(binary: string, args: readonly string[], us
     throw new CommandDeniedError(`Binário inválido: ${binary}`);
   }
 
-  const rule = ALLOWED_BINARIES[binary];
+  const rule = Object.hasOwn(ALLOWED_BINARIES, binary) ? ALLOWED_BINARIES[binary] : undefined;
   if (!rule) {
     throw new CommandDeniedError(`Executável não autorizado: ${binary}`);
   }

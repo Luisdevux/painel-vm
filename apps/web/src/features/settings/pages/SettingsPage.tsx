@@ -148,6 +148,7 @@ export function SettingsPage() {
 
   // --- Whitelist & Usuários ---
   const [newEmail, setNewEmail] = useState('');
+  const [syncCfAccess, setSyncCfAccess] = useState(true);
   const allowedEmailsQuery = useQuery({
     queryKey: queryKeys.auth.allowedEmails,
     queryFn: authApi.listAllowedEmails,
@@ -155,11 +156,21 @@ export function SettingsPage() {
   const allowedEmailsData = allowedEmailsQuery.data;
 
   const addEmailMutation = useMutation({
-    mutationFn: (email: string) => authApi.addAllowedEmail({ email }),
+    mutationFn: (email: string) =>
+      authApi.addAllowedEmail({ email, syncCloudflareAccess: syncCfAccess }),
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.auth.allowedEmails, updated);
       setNewEmail('');
-      toast.success('E-mail autorizado! No primeiro acesso, a pessoa criará seu próprio PIN pessoal.');
+      const cfSync = updated.lastCloudflareSync;
+      if (cfSync?.attempted) {
+        if (cfSync.synced) {
+          toast.success(`E-mail autorizado no painel e sincronizado no Cloudflare Access! ${cfSync.message}`);
+        } else {
+          toast.warning(`E-mail autorizado no painel, mas o Cloudflare Access não sincronizou: ${cfSync.message}`);
+        }
+      } else {
+        toast.success('E-mail autorizado! No primeiro acesso, a pessoa criará seu próprio PIN pessoal.');
+      }
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao autorizar e-mail.');
@@ -170,10 +181,34 @@ export function SettingsPage() {
     mutationFn: (email: string) => authApi.removeAllowedEmail(email),
     onSuccess: (updated, email) => {
       qc.setQueryData(queryKeys.auth.allowedEmails, updated);
-      toast.success(`Acesso revogado e PIN removido para ${email}.`);
+      const cfSync = updated.lastCloudflareSync;
+      if (cfSync?.attempted && !cfSync.synced) {
+        toast.warning(`Acesso revogado no painel para ${email}. Cloudflare Access: ${cfSync.message}`);
+      } else if (cfSync?.synced) {
+        toast.success(`Acesso revogado no painel e removido do Cloudflare Access para ${email}.`);
+      } else {
+        toast.success(`Acesso revogado e PIN removido para ${email}.`);
+      }
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover e-mail.');
+    },
+  });
+
+  const syncCfAllMutation = useMutation({
+    mutationFn: authApi.syncAllowedEmailsCloudflare,
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.allowedEmails });
+      if (res.synced) {
+        toast.success(res.message);
+      } else {
+        toast.warning(res.message);
+      }
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiClientError ? err.message : 'Erro ao sincronizar com Cloudflare Access.',
+      );
     },
   });
 
@@ -499,7 +534,7 @@ export function SettingsPage() {
                       : 'Criar Meu PIN Pessoal'}
                 </CardTitle>
                 <CardDescription>
-                  Armazenado com hash criptográfico scrypt no MongoDB Atlas + cache local 0600. Alterar o PIN revoga imediatamente sua sessão elevada atual.
+                  Armazenado com hash criptográfico scrypt no MongoDB + cache local 0600. Alterar o PIN revoga imediatamente sua sessão elevada atual.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -679,21 +714,50 @@ export function SettingsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
-                <Info className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>
-                  {isLocalAuth ? (
-                    <>
-                      Modo <strong>Autenticação Local</strong> ativo: após autorizar um novo e-mail abaixo, use{' '}
-                      <strong>Definir Senha</strong> para criar a senha inicial de login dessa pessoa. Cada usuário cria seu próprio PIN de ações críticas no primeiro acesso.
-                    </>
-                  ) : (
-                    <>
-                      Lembrete: além de liberar o e-mail abaixo, adicione-o também na política{' '}
-                      <strong>Acesso Admin</strong> do Cloudflare Zero Trust (ou na aba Access) para que ele receba o código OTP de login. Se um usuário esquecer o PIN, o Owner pode usar <strong>Resetar PIN</strong> sem ver o PIN anterior.
-                    </>
-                  )}
-                </span>
+              <div className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {isLocalAuth ? (
+                      <>
+                        Modo <strong>Autenticação Local</strong> ativo: após autorizar um novo e-mail abaixo, use{' '}
+                        <strong>Definir Senha</strong> para criar a senha inicial de login dessa pessoa. Cada usuário cria seu próprio PIN de ações críticas no primeiro acesso.
+                      </>
+                    ) : allowedEmailsData?.cloudflareSync?.panelAppFound ? (
+                      <>
+                        <strong>Sincronização automática com Cloudflare Access ativa</strong> (
+                        <span className="font-mono">
+                          {allowedEmailsData.cloudflareSync.appName}
+                          {allowedEmailsData.cloudflareSync.policyName
+                            ? ` → ${allowedEmailsData.cloudflareSync.policyName}`
+                            : ''}
+                        </span>
+                        ): liberar ou revogar e-mails aqui atualiza automaticamente a política de OTP na Cloudflare (preservando outras regras).
+                      </>
+                    ) : (
+                      <>
+                        Configure a API da Cloudflare em{' '}
+                        <Link to="/domains" className="font-semibold underline">
+                          Domínios &amp; Cloudflare
+                        </Link>{' '}
+                        com permissão <strong>Access: Apps and Policies (Write)</strong> para liberar/revogar e-mails de OTP automaticamente na Cloudflare também.
+                      </>
+                    )}
+                  </span>
+                </div>
+                {!isLocalAuth && isOwner && allowedEmailsData?.cloudflareSync?.panelAppFound && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 shrink-0 text-xs"
+                    disabled={syncCfAllMutation.isPending}
+                    onClick={() => syncCfAllMutation.mutate()}
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    {syncCfAllMutation.isPending ? 'Sincronizando...' : 'Sincronizar Todos (PIN)'}
+                  </Button>
+                )}
               </div>
 
               {isOwner ? (
@@ -702,23 +766,31 @@ export function SettingsPage() {
                     e.preventDefault();
                     if (newEmail.trim()) addEmailMutation.mutate(newEmail.trim());
                   }}
-                  className="flex flex-col gap-2 sm:flex-row"
+                  className="space-y-2"
                 >
-                  <Input
-                    type="email"
-                    placeholder="novo.operador@exemplo.com"
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    className="font-mono text-xs"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    className="shrink-0"
-                    disabled={!newEmail.trim() || addEmailMutation.isPending}
-                  >
-                    <Plus className="h-4 w-4" /> Liberar E-mail (PIN)
-                  </Button>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input
+                      type="email"
+                      placeholder="novo.operador@exemplo.com"
+                      value={newEmail}
+                      onChange={(e) => setNewEmail(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className="shrink-0"
+                      disabled={!newEmail.trim() || addEmailMutation.isPending}
+                    >
+                      <Plus className="h-4 w-4" /> Liberar E-mail (PIN)
+                    </Button>
+                  </div>
+                  {!isLocalAuth && allowedEmailsData?.cloudflareSync?.panelAppFound && (
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                      <Switch checked={syncCfAccess} onCheckedChange={setSyncCfAccess} />
+                      <span>Liberar automaticamente na política do Cloudflare Access (para receber código OTP)</span>
+                    </label>
+                  )}
                 </form>
               ) : (
                 <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -739,7 +811,9 @@ export function SettingsPage() {
                 <div className="divide-y rounded-lg border">
                   {!allowedEmailsData?.emails.length ? (
                     <p className="px-4 py-4 text-center text-xs text-muted-foreground">
-                      Nenhuma restrição adicional de e-mail configurada (qualquer usuário aprovado pelo Cloudflare Access pode entrar).
+                      {isLocalAuth
+                        ? 'Nenhum usuário adicional cadastrado. Adicione e-mails acima e defina uma senha local.'
+                        : 'Nenhuma restrição adicional de e-mail configurada (qualquer usuário aprovado pelo Cloudflare Access pode entrar).'}
                     </p>
                   ) : (
                     allowedEmailsData.emails.map((item) => {
@@ -976,7 +1050,7 @@ export function SettingsPage() {
                       >
                         {RETENTION_OPTIONS.map((days) => (
                           <option key={days} value={days}>
-                            {days} dias no MongoDB Atlas
+                            {days} dias no MongoDB
                           </option>
                         ))}
                       </select>
@@ -992,10 +1066,13 @@ export function SettingsPage() {
                       <select
                         id="pref-tz"
                         disabled={!isOwner}
-                        value={COMMON_TIMEZONES.includes(displayTimezone) ? displayTimezone : 'UTC'}
+                        value={displayTimezone || 'America/Sao_Paulo'}
                         onChange={(e) => setDisplayTimezone(e.target.value)}
                         className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs"
                       >
+                        {!COMMON_TIMEZONES.includes(displayTimezone) && displayTimezone && (
+                          <option value={displayTimezone}>{displayTimezone} (personalizado)</option>
+                        )}
                         {COMMON_TIMEZONES.map((tz) => (
                           <option key={tz} value={tz}>
                             {tz}
@@ -1127,7 +1204,7 @@ export function SettingsPage() {
             <Card className="lg:col-span-2">
               <CardHeader>
                 <CardTitle className="flex items-center justify-between gap-2">
-                  <span>Snippets de Comandos (MongoDB Atlas)</span>
+                  <span>Snippets de Comandos (MongoDB)</span>
                   {editingSnippetId && (
                     <Badge variant="warning" className="text-[10px]">
                       Editando snippet

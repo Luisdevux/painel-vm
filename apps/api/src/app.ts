@@ -96,12 +96,21 @@ export interface AppContext {
   backupService: BackupService;
   ptyManager: PtyManager;
   sudoPin: SudoPinService;
+  bootstrapLocalAuth: () => Promise<void>;
 }
 
 export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promise<AppContext> {
+  const isHttpsOrigin = (() => {
+    try {
+      return new URL(env.PUBLIC_ORIGIN).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  })();
+
   const app = Fastify({
     logger: opts?.logger ?? env.NODE_ENV !== 'test',
-    trustProxy: true,
+    trustProxy: env.HOST === '0.0.0.0' ? 'loopback' : true,
     bodyLimit: 6 * 1024 * 1024, // 6 MiB para suportar edição de arquivos de até 2 MiB + metadados JSON
   });
 
@@ -109,10 +118,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);
 
-  // Segurança HTTP base (OWASP A05)
+  // Segurança HTTP base (OWASP A05) — adapta upgrade-insecure-requests/HSTS para LAN HTTP quando necessário
   await app.register(helmet, {
     frameguard: { action: 'deny' },
     referrerPolicy: { policy: 'no-referrer' },
+    hsts: isHttpsOrigin ? undefined : false,
+    crossOriginOpenerPolicy: isHttpsOrigin ? undefined : false,
     contentSecurityPolicy:
       env.NODE_ENV === 'production'
         ? {
@@ -129,6 +140,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
               frameAncestors: ["'none'"],
               objectSrc: ["'none'"],
               baseUri: ["'self'"],
+              upgradeInsecureRequests: isHttpsOrigin ? [] : null,
             },
           }
         : false,
@@ -194,13 +206,6 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   }
   const mongo = new MongoManager(effectiveMongoUri);
   const encryptedSettings = new EncryptedSettingsService(cryptoVault, mongo, localStore);
-  const panelDatabase = new PanelDatabaseService(
-    mongo,
-    cryptoVault,
-    localStore,
-    encryptedSettings,
-    env.MONGODB_URI,
-  );
   const panelPreferences = new PanelPreferencesService(env.SUDO_TTL_SECONDS, mongo, localStore);
   const localAuth = new LocalAuthService(
     env.SUDO_COOKIE_SECRET,
@@ -215,13 +220,15 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     env.NODE_ENV !== 'production' && env.DEV_AUTH_BYPASS ? env.DEV_USER_EMAIL : undefined,
     () => localAuth.getOwnerEmail(),
   );
-  if (env.AUTH_MODE === 'local' && env.LOCAL_AUTH_EMAIL && env.LOCAL_AUTH_PASSWORD) {
-    await localAuth.bootstrapFromEnv(env.LOCAL_AUTH_EMAIL, env.LOCAL_AUTH_PASSWORD);
-    const bootstrappedOwner = localAuth.getOwnerEmail();
-    if (bootstrappedOwner) {
-      await allowedEmailsService.ensureEmailRegistered(bootstrappedOwner);
+  const bootstrapLocalAuth = async () => {
+    if (env.AUTH_MODE === 'local' && env.LOCAL_AUTH_EMAIL && env.LOCAL_AUTH_PASSWORD) {
+      await localAuth.bootstrapFromEnv(env.LOCAL_AUTH_EMAIL, env.LOCAL_AUTH_PASSWORD);
+      const bootstrappedOwner = localAuth.getOwnerEmail();
+      if (bootstrappedOwner) {
+        await allowedEmailsService.ensureEmailRegistered(bootstrappedOwner);
+      }
     }
-  }
+  };
   const cfJwt = new CloudflareJwtService({
     teamDomain: env.CF_ACCESS_TEAM_DOMAIN,
     audience: env.CF_ACCESS_AUD,
@@ -266,6 +273,23 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     cloudflareApi: cloudflareApiService,
     k8sConfigNet,
   });
+  const panelDatabase = new PanelDatabaseService(
+    mongo,
+    cryptoVault,
+    localStore,
+    encryptedSettings,
+    env.MONGODB_URI,
+    async () => {
+      await Promise.allSettled([
+        encryptedSettings.reloadFromMongo(),
+        localAuth.reloadFromMongo(),
+        allowedEmailsService.reloadFromMongo(),
+        sudoPin.reloadFromMongo(),
+        panelPreferences.reloadFromMongo(),
+      ]);
+      healthCheckService.resetAfterDatabaseChange();
+    },
+  );
   const dockerClient = new DockerEngineClient(env.DOCKER_SOCKET_PATH);
   const dockerService = new DockerService(dockerClient);
   const dockerComposeService = new DockerComposeService(env.APLICACOES_ROOT, dockerService, runner);
@@ -339,6 +363,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       sudoPin,
       allowedEmails: allowedEmailsService,
       localAuth,
+      cloudflareApi: cloudflareApiService,
       audit,
     });
     await registerSystemRoutes(protectedApp, {
@@ -424,6 +449,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerFilesTailWs(protectedApp, {
       aplicacoesRoot: env.APLICACOES_ROOT,
       repoRoot: env.repoRoot,
+      audit,
     });
     await registerK8sExecWs(protectedApp, { provider: k8sProvider, audit });
     await registerK8sLogsWs(protectedApp, { provider: k8sProvider });
@@ -443,7 +469,12 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
 
     app.setNotFoundHandler((request, reply) => {
-      if (request.url.startsWith('/api/')) {
+      const pathname = request.url.split('?')[0] ?? '';
+      if (
+        pathname === '/api' ||
+        pathname.startsWith('/api/') ||
+        (request.method !== 'GET' && request.method !== 'HEAD')
+      ) {
         void reply.status(404).send({ code: 'NOT_FOUND', message: 'Endpoint não encontrado.' });
         return;
       }
@@ -460,5 +491,6 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     backupService,
     ptyManager,
     sudoPin,
+    bootstrapLocalAuth,
   };
 }

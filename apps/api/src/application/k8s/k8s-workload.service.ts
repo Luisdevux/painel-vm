@@ -392,7 +392,8 @@ export class K8sWorkloadService {
   async listPods(namespace?: string): Promise<K8sPod[]> {
     if (!this.provider.isAvailable()) return [];
     const { core, metrics } = this.provider.requireClients();
-    const ns = namespace ? assertValidK8sName(namespace, 'namespace') : undefined;
+    const ns =
+      namespace && namespace !== 'all' ? assertValidK8sName(namespace, 'namespace') : undefined;
 
     try {
       const [podsRes, metricsRes] = await Promise.all([

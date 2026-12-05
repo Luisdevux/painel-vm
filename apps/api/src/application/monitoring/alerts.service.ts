@@ -536,7 +536,7 @@ export class AlertsService {
         : null;
 
       const k8sPods = neededMetrics.has('k8s_pod_crash')
-        ? await this.deps.k8sWorkloads.listPods('all').catch(() => null)
+        ? await this.deps.k8sWorkloads.listPods().catch(() => null)
         : null;
 
       const systemdUnits = neededMetrics.has('systemd_unit_failed')

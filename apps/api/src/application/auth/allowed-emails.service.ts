@@ -61,17 +61,47 @@ export class AllowedEmailsService {
   isOwner(email: string): boolean {
     const clean = normalizeEmail(email);
     if (!clean) return false;
+    const localOwner = this.localOwnerLookup?.();
+    if (localOwner && clean === normalizeEmail(localOwner)) {
+      return true;
+    }
     if (this.envEmails.size > 0) {
       return this.envEmails.has(clean);
     }
-    const localOwner = this.localOwnerLookup?.();
     if (localOwner) {
-      return clean === normalizeEmail(localOwner);
+      return false;
     }
     if (this.devOwnerEmail) {
       return clean === this.devOwnerEmail;
     }
     return true;
+  }
+
+  async reloadFromMongo(): Promise<void> {
+    this.hydratedFromDb = false;
+    if (!this.mongo.isConnected()) return;
+    try {
+      const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
+      if (doc && Array.isArray(doc.allowedEmails)) {
+        const next = new Set<string>();
+        for (const e of doc.allowedEmails) {
+          const clean = normalizeEmail(e);
+          if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
+            next.add(clean);
+          }
+        }
+        this.dynamicEmails = next;
+        const mongoUpdatedMs = doc.allowedEmailsUpdatedAt
+          ? new Date(doc.allowedEmailsUpdatedAt).getTime()
+          : 0;
+        this.persistLocal(
+          mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : new Date().toISOString(),
+        );
+      }
+      this.hydratedFromDb = true;
+    } catch {
+      // fallback local
+    }
   }
 
   async ensureEmailRegistered(rawEmail: string): Promise<void> {
@@ -93,40 +123,41 @@ export class AllowedEmailsService {
         ? Date.parse(localData.allowedEmailsUpdatedAt) || 0
         : 0;
       const doc = await PanelSettingModel.findOne({ key: 'global' }).lean();
-      if (doc && Array.isArray(doc.allowedEmails)) {
-        const mongoUpdatedMs = doc.allowedEmailsUpdatedAt ? doc.allowedEmailsUpdatedAt.getTime() : 0;
-        // Se houver alteração local mais recente (feita offline) ou Mongo ainda não inicializado, promove local
-        if (
-          localUpdatedMs > mongoUpdatedMs ||
-          (mongoUpdatedMs === 0 && doc.allowedEmails.length === 0 && this.dynamicEmails.size > 0)
-        ) {
-          const sortedLocal = Array.from(this.dynamicEmails).sort();
-          const promoteDate = localUpdatedMs > 0 ? new Date(localUpdatedMs) : new Date();
-          void PanelSettingModel.findOneAndUpdate(
-            { key: 'global' },
-            {
-              $set: {
-                allowedEmails: sortedLocal,
-                allowedEmailsUpdatedAt: promoteDate,
-              },
+      const mongoEmails = doc && Array.isArray(doc.allowedEmails) ? doc.allowedEmails : [];
+      const mongoUpdatedMs = doc?.allowedEmailsUpdatedAt
+        ? new Date(doc.allowedEmailsUpdatedAt).getTime()
+        : 0;
+      // Se houver alteração local mais recente (feita offline) ou Mongo ainda não inicializado, promove local
+      if (
+        localUpdatedMs > mongoUpdatedMs ||
+        (mongoUpdatedMs === 0 && mongoEmails.length === 0 && this.dynamicEmails.size > 0)
+      ) {
+        const sortedLocal = Array.from(this.dynamicEmails).sort();
+        const promoteDate = localUpdatedMs > 0 ? new Date(localUpdatedMs) : new Date();
+        void PanelSettingModel.findOneAndUpdate(
+          { key: 'global' },
+          {
+            $set: {
+              allowedEmails: sortedLocal,
+              allowedEmailsUpdatedAt: promoteDate,
             },
-            { upsert: true },
-          ).catch(() => undefined);
-          this.hydratedFromDb = true;
-          return;
-        }
+          },
+          { upsert: true },
+        ).catch(() => undefined);
+        this.hydratedFromDb = true;
+        return;
+      }
 
-        if (mongoUpdatedMs > 0 || (doc.allowedEmails.length > 0 && localUpdatedMs === 0)) {
-          const next = new Set<string>();
-          for (const e of doc.allowedEmails) {
-            const clean = normalizeEmail(e);
-            if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
-              next.add(clean);
-            }
+      if (mongoUpdatedMs > 0 || (mongoEmails.length > 0 && localUpdatedMs === 0)) {
+        const next = new Set<string>();
+        for (const e of mongoEmails) {
+          const clean = normalizeEmail(e);
+          if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
+            next.add(clean);
           }
-          this.dynamicEmails = next;
-          this.persistLocal(mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : null);
         }
+        this.dynamicEmails = next;
+        this.persistLocal(mongoUpdatedMs > 0 ? new Date(mongoUpdatedMs).toISOString() : null);
       }
       this.hydratedFromDb = true;
     } catch {
@@ -256,6 +287,12 @@ export class AllowedEmailsService {
     if (this.envEmails.has(clean)) {
       throw new ForbiddenError(
         `O e-mail principal ${clean} (definido no .env) é protegido contra remoção para evitar bloqueio de acesso.`,
+      );
+    }
+    const localOwner = this.localOwnerLookup?.();
+    if (localOwner && clean === normalizeEmail(localOwner)) {
+      throw new ForbiddenError(
+        `O e-mail Owner local ${clean} é protegido contra remoção para evitar bloqueio de acesso.`,
       );
     }
     if (clean === actor) {

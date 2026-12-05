@@ -7,7 +7,11 @@ export async function registerMetricsStreamWs(
   app: FastifyInstance,
   collector: MetricsCollector,
 ): Promise<void> {
-  app.get('/api/metrics/stream', { websocket: true }, async (socket) => {
+  app.get('/api/metrics/stream', { websocket: true }, async (socket, request) => {
+    if (!request.actor) {
+      socket.close(1008, 'Unauthorized');
+      return;
+    }
     const sendJson = (payload: unknown) => {
       if (socket.readyState !== 1) return;
       try {

@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import type { FastifyInstance } from 'fastify';
+import type { AuditService } from '../../application/audit/audit.service.js';
 import { PathPolicy } from '../../domain/policies/path-policy.js';
 
 const MAX_TAIL_STREAMS = 8;
@@ -27,12 +28,15 @@ function readTailChunkSync(filePath: string, maxBytes = 256 * 1024): string {
  */
 export async function registerFilesTailWs(
   app: FastifyInstance,
-  deps: { aplicacoesRoot: string; repoRoot?: string },
+  deps: { aplicacoesRoot: string; repoRoot?: string; audit?: AuditService },
 ): Promise<void> {
   app.get('/api/files/tail', { websocket: true }, (socket, request) => {
     const sendJson = (payload: Record<string, unknown>) => {
-      if (socket.readyState === 1) {
+      if (socket.readyState !== 1) return;
+      try {
         socket.send(JSON.stringify(payload));
+      } catch {
+        // socket closing
       }
     };
 
@@ -126,19 +130,62 @@ export async function registerFilesTailWs(
         } catch {
           // noop
         }
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          if (useSudo && pid) {
-            execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+        if (useSudo && pid) {
+          execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+        } else {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // noop
           }
         }
         child = null;
       }
     };
 
-    socket.on('close', cleanup);
-    socket.on('error', cleanup);
+    if (rootMode && deps.audit) {
+      void deps.audit.record({
+        actorEmail: actor.email,
+        action: 'files.tail.root',
+        resource: 'file',
+        target: resolvedPath,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+    }
+
+    let alive = true;
+    const heartbeat = setInterval(() => {
+      if (closed) return;
+      if (!alive) {
+        cleanup();
+        try {
+          socket.terminate();
+        } catch {
+          // noop
+        }
+        return;
+      }
+      alive = false;
+      try {
+        socket.ping();
+      } catch {
+        cleanup();
+      }
+    }, 30_000);
+    heartbeat.unref();
+
+    const fullCleanup = () => {
+      clearInterval(heartbeat);
+      cleanup();
+    };
+
+    socket.on('pong', () => {
+      alive = true;
+    });
+    socket.on('close', fullCleanup);
+    socket.on('error', fullCleanup);
 
     if (process.platform !== 'linux') {
       // Fallback para dev Windows: lê apenas últimos 256 KiB do arquivo
@@ -172,11 +219,13 @@ export async function registerFilesTailWs(
     });
 
     child.on('error', (err) => {
+      if (closed) return;
       sendJson({ type: 'error', message: `Erro ao executar tail: ${err.message}` });
       socket.close(1011, 'TAIL_ERROR');
     });
 
     child.on('close', () => {
+      if (closed) return;
       const rem = decoder.end();
       if (rem) sendJson({ type: 'log', data: rem });
       if (socket.readyState === 1) socket.close(1000, 'EOF');

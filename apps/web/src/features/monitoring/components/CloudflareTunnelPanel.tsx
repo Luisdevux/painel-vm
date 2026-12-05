@@ -38,7 +38,7 @@ import { CloudflareEdgeControlTab } from './CloudflareEdgeControlTab';
 export function CloudflareTunnelPanel() {
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const { data, isLoading, refetch, isFetching } = useCloudflareStatus();
+  const { data, isLoading, isError, error, refetch, isFetching } = useCloudflareStatus();
   const [activeSection, setActiveSection] = useState<
     'status' | 'analytics' | 'routes' | 'dns' | 'access' | 'edge' | 'config'
   >('status');
@@ -232,8 +232,7 @@ export function CloudflareTunnelPanel() {
             variant="outline"
             onClick={() => {
               void refetch();
-              void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
-              void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+              void qc.invalidateQueries({ queryKey: ['monitoring', 'cloudflare'] });
             }}
             disabled={isFetching}
           >
@@ -278,7 +277,14 @@ export function CloudflareTunnelPanel() {
         {/* STATUS DO DAEMON */}
         {activeSection === 'status' && (
           <div className="space-y-4">
-            {isLoading || !data ? (
+            {isError ? (
+              <QueryErrorCard
+                error={error}
+                title="Erro ao consultar status do Cloudflare Tunnel"
+                onRetry={() => void refetch()}
+                isRetrying={isFetching}
+              />
+            ) : isLoading || !data ? (
               <Skeleton className="h-28 w-full" />
             ) : (
               <>
@@ -508,8 +514,14 @@ export function CloudflareTunnelPanel() {
                     className="h-8 font-mono text-xs"
                   />
                   <label className="flex items-center gap-1.5 px-1">
-                    <Switch checked={dnsProxied} onCheckedChange={setDnsProxied} />
-                    <span>Proxy</span>
+                    <Switch
+                      checked={dnsType === 'TXT' || dnsType === 'MX' ? false : dnsProxied}
+                      disabled={dnsType === 'TXT' || dnsType === 'MX'}
+                      onCheckedChange={setDnsProxied}
+                    />
+                    <span className={dnsType === 'TXT' || dnsType === 'MX' ? 'text-muted-foreground' : ''}>
+                      Proxy
+                    </span>
                   </label>
                   <Button
                     size="sm"

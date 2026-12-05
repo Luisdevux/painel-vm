@@ -1,6 +1,9 @@
+import net from 'node:net';
 import type {
   CloudflareAccessApp,
   CloudflareAccessAppsResponse,
+  CloudflareAccessSyncResult,
+  CloudflareAccessSyncStatus,
   CloudflareAnalyticsCountry,
   CloudflareAnalyticsPoint,
   CloudflareAnalyticsRange,
@@ -430,10 +433,13 @@ export class CloudflareApiService {
       };
       if (!res.ok) {
         const msg = json.errors?.map((e) => e.message).join('; ') || `Cloudflare GraphQL HTTP ${res.status}`;
+        const isAuth = res.status === 401 || res.status === 403;
         throw new AppError(
-          res.status === 401 || res.status === 403 ? 502 : 400,
+          isAuth ? 502 : res.status === 429 ? 429 : 502,
           'COMMAND_FAILED',
-          `Token da API Cloudflare sem permissão ou inválido (HTTP ${res.status}): ${msg}`,
+          isAuth
+            ? `Token da API Cloudflare sem permissão ou inválido (HTTP ${res.status}): ${msg}`
+            : `Erro na API GraphQL da Cloudflare (HTTP ${res.status}): ${msg}`,
         );
       }
       if (json.errors && json.errors.length > 0 && !json.data) {
@@ -449,6 +455,10 @@ export class CloudflareApiService {
         );
         if (authErr) {
           throw new AppError(502, 'COMMAND_FAILED', `Sem permissão GraphQL: ${authErr.message}`);
+        }
+        const viewer = (json.data as { viewer?: unknown } | undefined)?.viewer;
+        if (!viewer) {
+          throw new AppError(502, 'COMMAND_FAILED', json.errors.map((e) => e.message).join('; '));
         }
       }
       return json.data as T;
@@ -492,7 +502,8 @@ export class CloudflareApiService {
 
     const now = new Date();
     const is24h = range === '24h';
-    const sinceDate = new Date(now.getTime() - (is24h ? 24 * 3600_000 : 7 * 86400_000));
+    // 7 dias inclusivos: hoje - 6 dias até hoje (7 buckets)
+    const sinceDate = new Date(now.getTime() - (is24h ? 24 * 3600_000 : 6 * 86400_000));
 
     type RawGroup = {
       dimensions?: { datetime?: string; date?: string };
@@ -642,7 +653,7 @@ export class CloudflareApiService {
 
       const cacheHitPercent =
         totalRequests > 0
-          ? Number(((totalCachedRequests / totalRequests) * 100).toFixed(1))
+          ? Math.min(100, Math.max(0, Number(((totalCachedRequests / totalRequests) * 100).toFixed(1))))
           : 0;
 
       const statusBreakdown: CloudflareAnalyticsStatusBucket[] = (
@@ -737,7 +748,10 @@ export class CloudflareApiService {
           ? (secRaw as CloudflareSecurityLevel)
           : 'medium',
         developmentMode: devEntry?.value === 'on',
-        developmentModeRemainingSeconds: Math.max(0, Number(devEntry?.time_remaining ?? 0) || 0),
+        developmentModeRemainingSeconds: Math.max(
+          0,
+          Math.round(Number(devEntry?.time_remaining ?? 0) || 0),
+        ),
         http3: byId.get('http3')?.value === 'on',
         brotli: byId.get('brotli')?.value === 'on',
         minTlsVersion: String(byId.get('min_tls_version')?.value ?? '1.2'),
@@ -795,6 +809,20 @@ export class CloudflareApiService {
     const files = (body.files ?? []).map((u) => u.trim()).filter(Boolean);
     if (files.length === 0) {
       throw new ValidationError('Informe ao menos uma URL para limpar ou selecione Limpar Tudo.');
+    }
+    if (files.length > 30) {
+      throw new ValidationError('A API da Cloudflare aceita no máximo 30 URLs por limpeza.');
+    }
+    for (const fileUrl of files) {
+      let parsed: URL;
+      try {
+        parsed = new URL(fileUrl);
+      } catch {
+        throw new ValidationError(`URL inválida para limpeza de cache: ${fileUrl}`);
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new ValidationError(`Apenas URLs HTTP/HTTPS são aceitas na limpeza de cache: ${fileUrl}`);
+      }
     }
     await this.cfRequest(cfg, 'POST', `/zones/${encodeURIComponent(cfg.zoneId)}/purge_cache`, {
       files,
@@ -924,13 +952,32 @@ export class CloudflareApiService {
       if (match) appId = match.id;
     }
 
+    let existingAppRaw: Record<string, unknown> | null = null;
+    if (appId) {
+      try {
+        existingAppRaw = await this.cfRequest<Record<string, unknown>>(
+          cfg,
+          'GET',
+          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(appId)}`,
+        );
+      } catch {
+        existingAppRaw = null;
+      }
+    }
+
     const appPayload = {
+      ...(existingAppRaw ?? {}),
       name: body.name.trim(),
       domain: cleanDomain,
       type: 'self_hosted',
       session_duration: body.sessionDuration,
     };
+    delete (appPayload as Record<string, unknown>).id;
+    delete (appPayload as Record<string, unknown>).aud;
+    delete (appPayload as Record<string, unknown>).created_at;
+    delete (appPayload as Record<string, unknown>).updated_at;
 
+    const isCreate = !appId;
     const savedApp = appId
       ? await this.cfRequest<{ id: string; name: string; domain: string; session_duration?: string; created_at?: string }>(
           cfg,
@@ -945,48 +992,333 @@ export class CloudflareApiService {
           appPayload,
         );
 
-    // Sincroniza política Allow do aplicativo
-    const existingPolicies = await this.cfRequest<Array<{ id: string; decision?: string; name?: string }>>(
-      cfg,
-      'GET',
-      `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies`,
-    ).catch(() => []);
-
-    const allowPolicy = existingPolicies.find((p) => p.decision === 'allow');
-    const policyPayload = {
-      name: allowPolicy?.name || 'Acesso Autorizado (VM Control)',
-      decision: 'allow',
-      precedence: 1,
-      include: includeRules,
-    };
-
-    if (allowPolicy) {
-      await this.cfRequest(
+    try {
+      // Sincroniza política Allow do aplicativo (sem engolir erros do GET de políticas)
+      const existingPolicies = await this.cfRequest<
+        Array<{
+          id: string;
+          decision?: string;
+          name?: string;
+          precedence?: number;
+          exclude?: unknown[];
+          require?: unknown[];
+          include?: Array<Record<string, unknown>>;
+        }>
+      >(
         cfg,
-        'PUT',
-        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies/${encodeURIComponent(allowPolicy.id)}`,
-        policyPayload,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies`,
       );
-    } else {
+
+      const allowPolicy = existingPolicies.find((p) => p.decision === 'allow');
+      const maxPrecedence = existingPolicies.reduce((m, p) => Math.max(m, p.precedence ?? 0), 0);
+      const policyPayload = {
+        name: allowPolicy?.name || 'Acesso Autorizado (VM Control)',
+        decision: 'allow',
+        precedence: allowPolicy?.precedence ?? maxPrecedence + 1,
+        include: includeRules,
+        ...(allowPolicy?.exclude ? { exclude: allowPolicy.exclude } : {}),
+        ...(allowPolicy?.require ? { require: allowPolicy.require } : {}),
+      };
+
+      if (allowPolicy) {
+        await this.cfRequest(
+          cfg,
+          'PUT',
+          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies/${encodeURIComponent(allowPolicy.id)}`,
+          policyPayload,
+        );
+      } else {
+        await this.cfRequest(
+          cfg,
+          'POST',
+          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies`,
+          policyPayload,
+        );
+      }
+
+      return {
+        id: savedApp.id,
+        name: savedApp.name || body.name.trim(),
+        domain: savedApp.domain || cleanDomain,
+        type: 'self_hosted',
+        sessionDuration: savedApp.session_duration || body.sessionDuration,
+        allowedEmails: emails,
+        allowedEmailDomains: domains,
+        policyCount: Math.max(1, existingPolicies.length),
+        createdAt: savedApp.created_at ?? null,
+      };
+    } catch (err) {
+      // Evita deixar aplicativo Access órfão sem política (bloqueando todo tráfego)
+      if (isCreate && savedApp.id) {
+        await this.deleteAccessApp(savedApp.id).catch(() => undefined);
+      }
+      throw err;
+    }
+  }
+
+  private async findPanelAccessAppRaw(
+    cfg: StoredCfConfig,
+    panelAud?: string,
+    publicOrigin?: string,
+  ): Promise<{ id: string; name: string; domain: string; aud?: string } | null> {
+    const rawApps = await this.cfRequest<
+      Array<{ id: string; name?: string; domain?: string; aud?: string; type?: string }>
+    >(cfg, 'GET', `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps?per_page=100`);
+
+    const cleanAud = (panelAud ?? '').trim();
+    let targetHost = '';
+    if (publicOrigin?.trim()) {
+      try {
+        targetHost = new URL(publicOrigin.trim()).hostname.toLowerCase();
+      } catch {
+        targetHost = '';
+      }
+    }
+
+    const match =
+      (cleanAud ? rawApps.find((a) => a.aud && a.aud.trim() === cleanAud) : undefined) ??
+      (targetHost
+        ? rawApps.find((a) => (a.domain ?? '').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') === targetHost)
+        : undefined);
+
+    if (!match) return null;
+    return {
+      id: match.id,
+      name: match.name || match.domain || match.id,
+      domain: match.domain || targetHost,
+      aud: match.aud,
+    };
+  }
+
+  async getPanelAccessSyncStatus(
+    panelAud?: string,
+    publicOrigin?: string,
+  ): Promise<CloudflareAccessSyncStatus> {
+    const cfg = await this.getStored();
+    if (!cfg || !cfg.apiToken || !cfg.accountId) {
+      return { configured: false, panelAppFound: false, appName: null, policyName: null };
+    }
+    try {
+      const app = await this.findPanelAccessAppRaw(cfg, panelAud, publicOrigin);
+      if (!app) {
+        return { configured: true, panelAppFound: false, appName: null, policyName: null };
+      }
+      const policies = await this.cfRequest<Array<{ id: string; decision?: string; name?: string }>>(
+        cfg,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies`,
+      ).catch(() => []);
+      const allowPol = policies.find((p) => p.decision === 'allow');
+      return {
+        configured: true,
+        panelAppFound: true,
+        appName: app.name,
+        policyName: allowPol?.name ?? null,
+      };
+    } catch {
+      return { configured: true, panelAppFound: false, appName: null, policyName: null };
+    }
+  }
+
+  /**
+   * Sincroniza e-mails da whitelist do painel diretamente na política Allow do aplicativo
+   * Cloudflare Zero Trust Access que protege este painel (preservando regras não-email).
+   */
+  async syncPanelAccessEmails(opts: {
+    panelAud?: string;
+    publicOrigin?: string;
+    addEmail?: string;
+    removeEmail?: string;
+    mergeEmails?: string[];
+  }): Promise<CloudflareAccessSyncResult> {
+    const cfg = await this.getStored();
+    if (!cfg || !cfg.apiToken || !cfg.accountId) {
+      return {
+        attempted: false,
+        synced: false,
+        appName: null,
+        policyName: null,
+        message: 'API da Cloudflare não configurada (sincronize manualmente ou configure em Domínios & Cloudflare).',
+      };
+    }
+
+    try {
+      const app = await this.findPanelAccessAppRaw(cfg, opts.panelAud, opts.publicOrigin);
+      if (!app) {
+        return {
+          attempted: true,
+          synced: false,
+          appName: null,
+          policyName: null,
+          message:
+            'Aplicativo do painel não encontrado no Cloudflare Access (confira CF_ACCESS_AUD / PUBLIC_ORIGIN).',
+        };
+      }
+
+      const policies = await this.cfRequest<
+        Array<{
+          id: string;
+          name?: string;
+          decision?: string;
+          precedence?: number;
+          include?: Array<Record<string, unknown>>;
+          exclude?: Array<Record<string, unknown>>;
+          require?: Array<Record<string, unknown>>;
+        }>
+      >(
+        cfg,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies`,
+      );
+
+      const allowPolicies = policies.filter((p) => p.decision === 'allow');
+
+      // Remoção: limpa o e-mail de TODAS as políticas allow para não ficar brecha em política secundária
+      if (opts.removeEmail) {
+        const target = opts.removeEmail.trim().toLowerCase();
+        let removedAny = false;
+        let touchedPolicyName: string | null = allowPolicies[0]?.name ?? null;
+
+        for (const pol of allowPolicies) {
+          const curInclude = Array.isArray(pol.include) ? pol.include : [];
+          const nextInclude = curInclude.filter((rule) => {
+            const em = (rule as { email?: { email?: string } }).email?.email;
+            return !em || em.trim().toLowerCase() !== target;
+          });
+          if (nextInclude.length !== curInclude.length) {
+            if (nextInclude.length === 0) {
+              // Nunca esvaziar a única regra de uma política Allow (Cloudflare rejeitaria ou bloquearia todos)
+              return {
+                attempted: true,
+                synced: false,
+                appName: app.name,
+                policyName: pol.name ?? null,
+                message: `Política "${pol.name || 'Allow'}" ficaria sem regras — remoção no Cloudflare Access ignorada por segurança.`,
+              };
+            }
+            await this.cfRequest(
+              cfg,
+              'PUT',
+              `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies/${encodeURIComponent(pol.id)}`,
+              {
+                name: pol.name || 'Acesso Admin',
+                decision: 'allow',
+                precedence: pol.precedence ?? 1,
+                include: nextInclude,
+                ...(pol.exclude ? { exclude: pol.exclude } : {}),
+                ...(pol.require ? { require: pol.require } : {}),
+              },
+            );
+            removedAny = true;
+            touchedPolicyName = pol.name ?? touchedPolicyName;
+          }
+        }
+
+        return {
+          attempted: true,
+          synced: true,
+          appName: app.name,
+          policyName: touchedPolicyName,
+          message: removedAny
+            ? `E-mail ${target} removido também da política "${touchedPolicyName || 'Allow'}" no Cloudflare Access.`
+            : `E-mail ${target} não constava na política do Cloudflare Access (já sincronizado).`,
+        };
+      }
+
+      // Adição / Merge de e-mails na política Allow principal (preservando todas as regras existentes)
+      const toAdd = Array.from(
+        new Set(
+          [...(opts.addEmail ? [opts.addEmail] : []), ...(opts.mergeEmails ?? [])]
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean),
+        ),
+      );
+      if (toAdd.length === 0) {
+        return {
+          attempted: true,
+          synced: true,
+          appName: app.name,
+          policyName: allowPolicies[0]?.name ?? null,
+          message: 'Nenhum e-mail para sincronizar.',
+        };
+      }
+
+      const primary = allowPolicies[0];
+      if (primary) {
+        const curInclude = Array.isArray(primary.include) ? [...primary.include] : [];
+        const existingEmails = new Set<string>();
+        for (const rule of curInclude) {
+          const em = (rule as { email?: { email?: string } }).email?.email;
+          if (em) existingEmails.add(em.trim().toLowerCase());
+        }
+        let addedCount = 0;
+        for (const em of toAdd) {
+          if (!existingEmails.has(em)) {
+            curInclude.push({ email: { email: em } });
+            existingEmails.add(em);
+            addedCount += 1;
+          }
+        }
+        if (addedCount > 0) {
+          await this.cfRequest(
+            cfg,
+            'PUT',
+            `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies/${encodeURIComponent(primary.id)}`,
+            {
+              name: primary.name || 'Acesso Admin',
+              decision: 'allow',
+              precedence: primary.precedence ?? 1,
+              include: curInclude,
+              ...(primary.exclude ? { exclude: primary.exclude } : {}),
+              ...(primary.require ? { require: primary.require } : {}),
+            },
+          );
+        }
+        return {
+          attempted: true,
+          synced: true,
+          appName: app.name,
+          policyName: primary.name || 'Acesso Admin',
+          message:
+            addedCount > 0
+              ? `Sincronizado no Cloudflare Access (${app.name} → "${primary.name || 'Acesso Admin'}"): +${addedCount} e-mail(s) liberado(s) para receber OTP.`
+              : `Já sincronizado no Cloudflare Access (${app.name} → "${primary.name || 'Acesso Admin'}").`,
+        };
+      }
+
+      // Se o app ainda não tinha política Allow, cria uma
+      const maxPrecedence = policies.reduce((m, p) => Math.max(m, p.precedence ?? 0), 0);
       await this.cfRequest(
         cfg,
         'POST',
-        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies`,
-        policyPayload,
+        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies`,
+        {
+          name: 'Acesso Admin (VM Control)',
+          decision: 'allow',
+          precedence: maxPrecedence + 1,
+          include: toAdd.map((email) => ({ email: { email } })),
+        },
       );
+      return {
+        attempted: true,
+        synced: true,
+        appName: app.name,
+        policyName: 'Acesso Admin (VM Control)',
+        message: `Política Allow criada e ${toAdd.length} e-mail(s) sincronizado(s) no Cloudflare Access (${app.name}).`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao sincronizar com Cloudflare Access.';
+      return {
+        attempted: true,
+        synced: false,
+        appName: null,
+        policyName: null,
+        message: this.isPermissionError(err)
+          ? 'Permissão "Account → Access: Apps and Policies → Write" ausente no token da Cloudflare.'
+          : msg,
+      };
     }
-
-    return {
-      id: savedApp.id,
-      name: savedApp.name || body.name.trim(),
-      domain: savedApp.domain || cleanDomain,
-      type: 'self_hosted',
-      sessionDuration: savedApp.session_duration || body.sessionDuration,
-      allowedEmails: emails,
-      allowedEmailDomains: domains,
-      policyCount: Math.max(1, existingPolicies.length),
-      createdAt: savedApp.created_at ?? null,
-    };
   }
 
   async deleteAccessApp(appId: string): Promise<void> {
@@ -1041,6 +1373,16 @@ export class CloudflareApiService {
     const cfg = await this.requireConfig();
     const rawValue = body.value.trim();
     const value = body.target === 'country' ? rawValue.toUpperCase() : rawValue;
+    let cfTarget: string = body.target;
+    if (body.target === 'ip') {
+      const ipVer = net.isIP(value);
+      if (ipVer === 6) cfTarget = 'ip6';
+      else if (ipVer !== 4) {
+        throw new ValidationError('Informe um endereço IPv4 ou IPv6 válido.');
+      }
+    } else if (body.target === 'country' && !/^[A-Z]{2}$/.test(value)) {
+      throw new ValidationError('Informe um código de país ISO-2 válido (ex: BR, US, NL).');
+    }
     const created = await this.cfRequest<{
       id: string;
       mode?: string;
@@ -1050,7 +1392,7 @@ export class CloudflareApiService {
     }>(cfg, 'POST', `/zones/${encodeURIComponent(cfg.zoneId)}/firewall/access_rules/rules`, {
       mode: body.mode,
       configuration: {
-        target: body.target,
+        target: cfTarget,
         value,
       },
       notes: body.notes.trim() || 'Criada via VM Control',
@@ -1059,7 +1401,7 @@ export class CloudflareApiService {
     return {
       id: created.id,
       mode: created.mode || body.mode,
-      target: created.configuration?.target || body.target,
+      target: created.configuration?.target || cfTarget,
       value: created.configuration?.value || value,
       notes: created.notes || body.notes,
       createdOn: created.created_on ?? null,

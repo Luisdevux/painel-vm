@@ -83,13 +83,31 @@ export const AllowedEmailEntrySchema = z.object({
   hasLocalPassword: z.boolean().default(false),
 });
 
+export const CloudflareAccessSyncResultSchema = z.object({
+  attempted: z.boolean(),
+  synced: z.boolean(),
+  appName: z.string().nullable(),
+  policyName: z.string().nullable(),
+  message: z.string(),
+});
+
+export const CloudflareAccessSyncStatusSchema = z.object({
+  configured: z.boolean(),
+  panelAppFound: z.boolean(),
+  appName: z.string().nullable(),
+  policyName: z.string().nullable(),
+});
+
 export const AllowedEmailsResponseSchema = z.object({
   restrictionActive: z.boolean(),
   emails: z.array(AllowedEmailEntrySchema),
+  cloudflareSync: CloudflareAccessSyncStatusSchema.optional(),
+  lastCloudflareSync: CloudflareAccessSyncResultSchema.optional(),
 });
 
 export const AddAllowedEmailBodySchema = z.object({
   email: z.string().trim().toLowerCase().email('Informe um endereço de e-mail válido.').max(180),
+  syncCloudflareAccess: z.boolean().default(true),
 });
 
 export const ResetUserPinResponseSchema = z.object({
@@ -105,6 +123,8 @@ export type UnlockSudoBody = z.infer<typeof UnlockSudoBodySchema>;
 export type SudoStatus = z.infer<typeof SudoStatusSchema>;
 export type AllowedEmailEntry = z.infer<typeof AllowedEmailEntrySchema>;
 export type AllowedEmailsResponse = z.infer<typeof AllowedEmailsResponseSchema>;
+export type CloudflareAccessSyncResult = z.infer<typeof CloudflareAccessSyncResultSchema>;
+export type CloudflareAccessSyncStatus = z.infer<typeof CloudflareAccessSyncStatusSchema>;
 export type AddAllowedEmailBody = z.infer<typeof AddAllowedEmailBodySchema>;
 export type ResetUserPinResponse = z.infer<typeof ResetUserPinResponseSchema>;
 export type LocalAuthStatusResponse = z.infer<typeof LocalAuthStatusResponseSchema>;

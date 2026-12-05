@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -72,6 +72,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [commandOpen, setCommandOpen] = useState(false);
   const [countdown, setCountdown] = useState('');
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(readCollapsedSections);
+  const expiredHandledRef = useRef<string | null>(null);
 
   const isSudoActive = isSudoValid(session);
   const firingCount = alerts?.activeFiringCount ?? 0;
@@ -131,19 +132,24 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!session?.sudoActive || !session.sudoExpiresAt) {
       setCountdown('');
+      expiredHandledRef.current = null;
       return;
     }
-    const expiresAtMs = Date.parse(session.sudoExpiresAt);
+    const expiresAtIso = session.sudoExpiresAt;
+    const expiresAtMs = Date.parse(expiresAtIso);
     const tick = () => {
       if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
         setCountdown('');
-        qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
-          prev ? { ...prev, sudoActive: false, sudoExpiresAt: null } : prev,
-        );
-        void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+        if (expiredHandledRef.current !== expiresAtIso) {
+          expiredHandledRef.current = expiresAtIso;
+          qc.setQueryData<AuthSession>(queryKeys.auth.session, (prev) =>
+            prev ? { ...prev, sudoActive: false, sudoExpiresAt: null } : prev,
+          );
+          void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+        }
         return false;
       }
-      setCountdown(formatCountdown(session.sudoExpiresAt));
+      setCountdown(formatCountdown(expiresAtIso));
       return true;
     };
     if (!tick()) return;
@@ -164,7 +170,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="min-w-0">
           <div className="truncate text-sm font-semibold tracking-tight">VM Control</div>
           <div className="truncate font-mono text-[11px] text-muted-foreground">
-            {status?.hostname ?? 'oracle-arm64'} · v2
+            {status?.hostname ?? 'linux-host'} · v2
           </div>
         </div>
       </div>
@@ -240,22 +246,24 @@ export function AppShell({ children }: { children: ReactNode }) {
               {session?.email ?? 'Carregando...'}
             </span>
             <div className="flex shrink-0 items-center gap-1">
-              <Badge
-                variant={
-                  session?.authMode === 'cloudflare'
-                    ? 'success'
-                    : session?.authMode === 'local'
-                      ? 'secondary'
-                      : 'warning'
-                }
-                className="text-[10px]"
-              >
-                {session?.authMode === 'cloudflare'
-                  ? 'CF SSO'
-                  : session?.authMode === 'local'
-                    ? 'LOCAL'
-                    : 'DEV'}
-              </Badge>
+              {session?.authMode && (
+                <Badge
+                  variant={
+                    session.authMode === 'cloudflare'
+                      ? 'success'
+                      : session.authMode === 'local'
+                        ? 'secondary'
+                        : 'warning'
+                  }
+                  className="text-[10px]"
+                >
+                  {session.authMode === 'cloudflare'
+                    ? 'CF SSO'
+                    : session.authMode === 'local'
+                      ? 'LOCAL'
+                      : 'DEV'}
+                </Badge>
+              )}
               {session?.authMode === 'local' && (
                 <button
                   type="button"
@@ -338,6 +346,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Button
               variant="outline"
               size="sm"
+              aria-label="Buscar comandos e módulos"
               onClick={() => setCommandOpen(true)}
               className="h-8 gap-2 text-xs text-muted-foreground sm:w-64 sm:justify-between"
             >

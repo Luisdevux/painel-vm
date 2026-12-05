@@ -3,6 +3,7 @@ import type {
   AllowedEmailsResponse,
   AuthSession,
   ChangePinBody,
+  CloudflareAccessSyncResult,
   LocalAuthChangePasswordBody,
   LocalAuthLoginBody,
   LocalAuthSetupBody,
@@ -46,4 +47,6 @@ export const authApi = {
     apiClient.post<ResetUserPinResponse>(
       `/api/auth/allowed-emails/${encodeURIComponent(email)}/reset-pin`,
     ),
+  syncAllowedEmailsCloudflare: () =>
+    apiClient.post<CloudflareAccessSyncResult>('/api/auth/allowed-emails/sync-cloudflare'),
 };

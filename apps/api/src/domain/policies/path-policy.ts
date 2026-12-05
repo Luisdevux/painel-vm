@@ -64,7 +64,13 @@ function resolveRealPathAllowingMissingLeaf(target: string): string {
 
 function isInsideOrEqual(candidate: string, base: string): boolean {
   const rel = path.relative(base, candidate);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return (
+    rel === '' ||
+    (rel !== '..' &&
+      !rel.startsWith(`..${path.sep}`) &&
+      !rel.startsWith('../') &&
+      !path.isAbsolute(rel))
+  );
 }
 
 export class PathPolicy {

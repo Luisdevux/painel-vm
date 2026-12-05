@@ -66,10 +66,12 @@ function assertSafeHostname(raw: string): string {
 }
 
 function escapeEnvValue(val: string): string {
+  // Em .env do Docker Compose, $ é interpretado como interpolação de variável — escapamos como $$
+  const escapedDollar = val.replace(/\$/g, '$$$$');
   if (/[\s#"'$`\\]/.test(val)) {
-    return JSON.stringify(val);
+    return JSON.stringify(escapedDollar);
   }
-  return val;
+  return escapedDollar;
 }
 
 export class GuidedDeployService {
@@ -527,8 +529,8 @@ export class GuidedDeployService {
     if (envContent) {
       files.push({ filename: '.env', content: envContent, language: 'env' });
     }
-    const cfStatus = await this.deps.cloudflareMonitor.getStatus().catch(() => ({ mode: 'none' }));
-    if (req.exposePublic && cfStatus.mode === 'k8s') {
+    const cfStatus = await this.deps.cloudflareMonitor.getStatus().catch(() => ({ mode: 'unavailable' as const }));
+    if (req.exposePublic && cfStatus.mode === 'k3s') {
       warnings.push(
         `O Cloudflare Tunnel está rodando dentro do K3s. Certifique-se de que a porta local 127.0.0.1:${boundHostPort} esteja acessível pelo túnel ou prefira o runtime Kubernetes (K3s).`,
       );
@@ -555,7 +557,7 @@ export class GuidedDeployService {
       configured: false,
       zoneName: '',
     }));
-    const cfStatus = await this.deps.cloudflareMonitor.getStatus().catch(() => ({ mode: 'none' }));
+    const cfStatus = await this.deps.cloudflareMonitor.getStatus().catch(() => ({ mode: 'unavailable' as const }));
 
     let appId = req.name;
     let appliedNamespace: string | null = null;
@@ -600,12 +602,12 @@ export class GuidedDeployService {
         tunnelTargetService = `http://${req.name}-svc.${ns}.svc.cluster.local:${req.port}`;
       } else if (req.ingressClass === 'nginx') {
         tunnelTargetService =
-          cfStatus.mode === 'k8s'
+          cfStatus.mode === 'k3s'
             ? 'http://ingress-nginx-controller.ingress-nginx.svc.cluster.local:80'
             : 'http://127.0.0.1:80';
       } else {
         tunnelTargetService =
-          cfStatus.mode === 'k8s'
+          cfStatus.mode === 'k3s'
             ? 'http://traefik.kube-system.svc.cluster.local:80'
             : 'http://127.0.0.1:80';
       }
@@ -746,7 +748,7 @@ export class GuidedDeployService {
       // 4. Health-check SLA opcional
       if (req.createHealthCheck) {
         try {
-          const existingHc = await this.deps.healthChecks.listWithStatus();
+          const existingHc = await this.deps.healthChecks.listWithStatus(true);
           const alreadyMonitored = existingHc.targets.some(
             (t) => t.url.replace(/\/$/, '').toLowerCase() === publicUrl!.toLowerCase(),
           );

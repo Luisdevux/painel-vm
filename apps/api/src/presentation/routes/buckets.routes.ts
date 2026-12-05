@@ -142,13 +142,22 @@ export async function registerBucketsRoutes(
     async (request) => deps.buckets.headObject(request.params.id, request.query.key),
   );
 
-  app.get('/api/buckets/:id/download', async (request, reply) => {
+  app.get('/api/buckets/:id/download', { preHandler: [requireSudoMiddleware] }, async (request, reply) => {
     const { id } = ConnIdParamsSchema.parse(request.params);
     const q = request.query as { key?: string };
     if (!q.key?.trim()) {
       throw new ValidationError('Parâmetro key obrigatório.');
     }
     const dl = await deps.buckets.downloadObject(id, q.key);
+    void deps.audit.record({
+      actorEmail: request.actor?.email ?? 'unknown',
+      action: 'buckets.object.download',
+      resource: 'bucket',
+      target: `${id}/${q.key}`,
+      elevated: true,
+      status: 'success',
+      ip: request.ip,
+    });
     reply
       .header('Content-Type', dl.contentType || 'application/octet-stream')
       .header('Content-Disposition', buildContentDisposition(dl.fileName))
@@ -164,6 +173,15 @@ export async function registerBucketsRoutes(
       throw new ValidationError('Parâmetro key obrigatório.');
     }
     const preview = await deps.buckets.previewObject(id, q.key);
+    void deps.audit.record({
+      actorEmail: request.actor?.email ?? 'unknown',
+      action: 'buckets.object.preview',
+      resource: 'bucket',
+      target: `${id}/${q.key}`,
+      elevated: false,
+      status: 'success',
+      ip: request.ip,
+    });
     reply
       .header('Content-Type', preview.contentType)
       .header(

@@ -132,11 +132,11 @@ export class GitReposService {
     const header = statusLines[0] ?? '';
     const ahead = Number.parseInt(header.match(/ahead (\d+)/)?.[1] ?? '0', 10) || 0;
     const behind = Number.parseInt(header.match(/behind (\d+)/)?.[1] ?? '0', 10) || 0;
-    const modifiedFiles = statusLines
+    const allDirty = statusLines
       .slice(1)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .slice(0, 50);
+      .map((l) => l.replace(/\r$/, ''))
+      .filter((l) => l.trim().length > 0);
+    const modifiedFiles = allDirty.slice(0, 50);
 
     const lastCommit = parseGitLogLines(logRaw)[0] ?? null;
 
@@ -147,7 +147,7 @@ export class GitReposService {
       remoteUrl: sanitizeGitRemoteUrl(remoteRaw) || null,
       ahead,
       behind,
-      dirtyCount: modifiedFiles.length,
+      dirtyCount: allDirty.length,
       modifiedFiles,
       lastCommit,
       isSelfPanel: entry.absPath === this.selfRepoReal,
@@ -234,6 +234,12 @@ export class GitReposService {
     }
     if (url.startsWith('https://')) {
       assertSafeHealthCheckUrl(url, { blockPrivateNetworks: true });
+    } else if (url.startsWith('git@')) {
+      const hostMatch = /^git@([^:/]+):/.exec(url);
+      if (!hostMatch?.[1]) {
+        throw new ValidationError('Host SSH inválido na URL Git.');
+      }
+      assertSafeHealthCheckUrl(`https://${hostMatch[1]}`, { blockPrivateNetworks: true });
     }
     const dest = path.resolve(this.rootReal, body.folderName);
     if (!dest.startsWith(this.rootReal + path.sep)) {
@@ -243,10 +249,11 @@ export class GitReposService {
       throw new ValidationError(`Já existe uma pasta chamada "${body.folderName}" em aplicações.`);
     }
     const started = performance.now();
-    const args = ['clone'];
-    if (body.branch?.trim()) {
-      if (body.branch.startsWith('-')) throw new ValidationError('Branch inválida.');
-      args.push('--branch', body.branch.trim());
+    const args = ['-c', 'http.followRedirects=false', 'clone'];
+    const trimmedBranch = body.branch?.trim();
+    if (trimmedBranch) {
+      if (trimmedBranch.startsWith('-')) throw new ValidationError('Branch inválida.');
+      args.push('--branch', trimmedBranch);
     }
     args.push('--', url, dest);
     const { stdout, stderr } = await this.runner.run('git', args, { timeoutMs: 120_000 });
@@ -278,7 +285,7 @@ export class GitReposService {
     const { stdout } = await this.runner
       .run(
         'systemctl',
-        ['list-units', '--type=service', '--state=running', '--no-legend', 'vmcontrol-self-update*'],
+        ['list-units', '--type=service', '--state=running,activating', '--no-legend', 'vmcontrol-self-update*'],
         { timeoutMs: 4000, allowNonZeroExit: true },
       )
       .catch(() => ({ stdout: '' }));
@@ -436,32 +443,41 @@ export class GitReposService {
         'trap \'rm -f "$0"\' EXIT',
         `cd "${this.selfRepoReal}"`,
         'export NVM_DIR="$HOME/.nvm"',
-        '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"',
+        'set +u; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; set -u',
         `git reset --hard "${targetCommit}"`,
         'echo "↩️ [rollback] Reinstalando dependências e recompilando commit $(git rev-parse --short HEAD)..."',
-        'npm ci --no-audit --no-fund',
+        'npm ci --no-audit --no-fund || npm install --no-audit --no-fund --no-save',
         'npm run build',
-        `sudo systemctl restart ${this.panelServiceName}`,
+        `sudo systemctl restart "${this.panelServiceName}"`,
         'echo "✅ [rollback] Concluído!"',
       ].join('\n'),
       { encoding: 'utf8', mode: 0o700 },
     );
 
-    await this.runner.run(
-      'systemd-run',
-      [
-        `--unit=${unitName}`,
-        `--uid=${uid}`,
-        `--gid=${gid}`,
-        `--working-directory=${this.selfRepoReal}`,
-        `--property=StandardOutput=truncate:${updateLogPath}`,
-        '--property=StandardError=inherit',
-        '--description=VM Control Rollback',
-        '/usr/bin/bash',
-        rebuildScript,
-      ],
-      { useSudo: true, timeoutMs: 10_000 },
-    );
+    try {
+      await this.runner.run(
+        'systemd-run',
+        [
+          `--unit=${unitName}`,
+          `--uid=${uid}`,
+          `--gid=${gid}`,
+          `--working-directory=${this.selfRepoReal}`,
+          `--property=StandardOutput=truncate:${updateLogPath}`,
+          '--property=StandardError=inherit',
+          '--description=VM Control Rollback',
+          '/usr/bin/bash',
+          rebuildScript,
+        ],
+        { useSudo: true, timeoutMs: 10_000 },
+      );
+    } catch (err) {
+      try {
+        if (fs.existsSync(rebuildScript)) fs.unlinkSync(rebuildScript);
+      } catch {
+        // noop
+      }
+      throw err;
+    }
 
     return {
       started: true,

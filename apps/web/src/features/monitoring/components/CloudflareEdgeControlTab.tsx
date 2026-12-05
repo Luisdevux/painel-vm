@@ -409,7 +409,14 @@ export function CloudflareEdgeControlTab({ apiConfigured }: { apiConfigured: boo
               </Button>
             </div>
 
-            {firewallQuery.isLoading ? (
+            {firewallQuery.isError ? (
+              <QueryErrorCard
+                error={firewallQuery.error}
+                title="Erro ao carregar regras de Firewall Cloudflare"
+                onRetry={() => void firewallQuery.refetch()}
+                isRetrying={firewallQuery.isFetching}
+              />
+            ) : firewallQuery.isLoading ? (
               <Skeleton className="h-24 w-full" />
             ) : rules.length === 0 ? (
               <p className="py-4 text-center text-muted-foreground">
@@ -442,6 +449,7 @@ export function CloudflareEdgeControlTab({ apiConfigured }: { apiConfigured: boo
                           variant="ghost"
                           className="h-7 w-7 text-rose-500"
                           title="Remover regra (PIN)"
+                          aria-label={`Remover regra ${r.mode} para ${r.value}`}
                           disabled={deleteFwMutation.isPending}
                           onClick={async () => {
                             if (await confirm(`Remover regra ${r.mode} para ${r.value}?`)) {

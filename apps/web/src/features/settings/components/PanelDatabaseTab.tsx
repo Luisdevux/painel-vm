@@ -60,10 +60,7 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
   });
 
   const invalidateAll = () => {
-    void qc.invalidateQueries({ queryKey: queryKeys.system.database });
-    void qc.invalidateQueries({ queryKey: queryKeys.system.status });
-    void qc.invalidateQueries({ queryKey: queryKeys.auth.allowedEmails });
-    void qc.invalidateQueries({ queryKey: queryKeys.snippets.list });
+    void qc.invalidateQueries();
   };
 
   const testMutation = useMutation({
@@ -87,6 +84,7 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
       toast.success(`Painel reconectado ao MongoDB "${updated.database ?? 'destino'}"!`);
       setTargetUri('');
       setTestResult(null);
+      setTestError(null);
       invalidateAll();
     },
     onError: (err) =>
@@ -119,6 +117,7 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
     },
     onSuccess: (res) => {
       setMigrateReport(res);
+      setTestError(null);
       toast.success(
         `Migração concluída: ${res.totalCopied} documento(s) copiado(s)${res.switched ? ' e conexão ativa trocada!' : '.'}`,
       );
@@ -147,7 +146,28 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
       const ok = await requestSudo();
       if (!ok) return;
     }
-    window.location.href = overviewApi.exportPanelDatabaseUrl(exportIncludeMetrics);
+    try {
+      const url = overviewApi.exportPanelDatabaseUrl(exportIncludeMetrics);
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) {
+        const parsed = (await res.json().catch(() => ({}))) as { message?: string };
+        toast.error(parsed.message || `Falha ao exportar snapshot (HTTP ${res.status}).`);
+        return;
+      }
+      const blob = await res.blob();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `vmcontrol-db-snapshot-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objectUrl);
+      toast.success('Snapshot JSON exportado com sucesso!');
+    } catch {
+      toast.error('Falha de rede ao exportar snapshot JSON.');
+    }
   };
 
   const handleImportFile = async (file: File) => {
@@ -176,6 +196,10 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
 
   const isCollectionChecked = (name: string, isMetrics: boolean) =>
     name in selectedCollections ? Boolean(selectedCollections[name]) : !isMetrics;
+
+  const selectedCollectionsCount = (db?.collections ?? []).filter((c) =>
+    isCollectionChecked(c.name, c.isMetrics),
+  ).length;
 
   return (
     <div className="space-y-4">
@@ -569,6 +593,7 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
                   !isOwner ||
                   !targetUri.trim() ||
                   db?.status !== 'connected' ||
+                  selectedCollectionsCount === 0 ||
                   migrateMutation.isPending
                 }
                 onClick={async () => {

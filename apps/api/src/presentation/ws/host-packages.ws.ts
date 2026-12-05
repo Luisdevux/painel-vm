@@ -50,19 +50,21 @@ export async function registerHostPackagesWs(
       return;
     }
 
-    const q = request.query as { action?: string; packages?: string };
-    const action = (q.action ?? '').trim();
-    const rawPackages = (q.packages ?? '')
-      .split(',')
-      .map((p) => p.trim())
-      .filter(Boolean);
+    activeAptOperation = true;
+    try {
+      const q = request.query as { action?: string; packages?: string };
+      const action = (q.action ?? '').trim();
+      const rawPackages = (q.packages ?? '')
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
 
-    const steps: StepCmd[] = [];
-    const aptOpts = [
-      '-o',
-      'Dpkg::Options::=--force-confdef',
-      '-o',
-      'Dpkg::Options::=--force-confold',
+      const steps: StepCmd[] = [];
+      const aptOpts = [
+        '-o',
+        'Dpkg::Options::=--force-confdef',
+        '-o',
+        'Dpkg::Options::=--force-confold',
     ];
 
     try {
@@ -121,12 +123,21 @@ export async function registerHostPackagesWs(
             bin: 'sudo',
             args: ['-n', '--', 'systemctl', 'enable', '--now', 'docker'],
           },
-          {
-            label: 'usermod -aG docker ubuntu',
-            bin: 'sudo',
-            args: ['-n', '--', 'usermod', '-aG', 'docker', 'ubuntu'],
-          },
         );
+        const rawUser = (() => {
+          try {
+            return os.userInfo().username;
+          } catch {
+            return process.env.USER ?? '';
+          }
+        })();
+        if (rawUser && rawUser !== 'root' && /^[a-z_][a-z0-9_-]*[$]?$/.test(rawUser)) {
+          steps.push({
+            label: `usermod -aG docker ${rawUser}`,
+            bin: 'sudo',
+            args: ['-n', '--', 'usermod', '-aG', 'docker', rawUser],
+          });
+        }
       } else {
         throw new Error(`Ação APT desconhecida: ${action}`);
       }
@@ -153,7 +164,6 @@ export async function registerHostPackagesWs(
       return;
     }
 
-    activeAptOperation = true;
     let closed = false;
     let currentChild: ChildProcess | null = null;
 
@@ -163,8 +173,17 @@ export async function registerHostPackagesWs(
       // apenas paramos de enviar dados ao socket encerrado.
     });
 
+    const STEP_TIMEOUT_MS = 10 * 60 * 1000;
     const runStep = (step: StepCmd): Promise<number> =>
       new Promise((resolve) => {
+        let settled = false;
+        const done = (code: number) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeoutHandle);
+          if (currentChild === child) currentChild = null;
+          resolve(code);
+        };
         sendJson({ type: 'output', data: `\n==> ${step.label}\n` });
         const child = spawn(step.bin, step.args, {
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -177,6 +196,13 @@ export async function registerHostPackagesWs(
           },
         });
         currentChild = child;
+        const timeoutHandle = setTimeout(() => {
+          if (!closed) {
+            sendJson({ type: 'output', data: '\n⚠️ Tempo limite da etapa APT excedido (10 min).\n' });
+          }
+          done(124);
+        }, STEP_TIMEOUT_MS);
+        timeoutHandle.unref();
         const outDec = new StringDecoder('utf8');
         const errDec = new StringDecoder('utf8');
 
@@ -192,34 +218,32 @@ export async function registerHostPackagesWs(
         });
         child.on('error', (err) => {
           if (!closed) sendJson({ type: 'output', data: `Erro: ${err.message}\n` });
-          resolve(1);
+          done(1);
         });
-        child.on('exit', (code) => {
+        child.on('close', (code) => {
           const r1 = outDec.end();
           const r2 = errDec.end();
           if (!closed && r1) sendJson({ type: 'output', data: r1 });
           if (!closed && r2) sendJson({ type: 'output', data: r2 });
-          if (currentChild === child) currentChild = null;
-          resolve(code ?? 1);
+          done(code ?? 1);
         });
       });
 
-    try {
-      let lastCode = 0;
-      for (const step of steps) {
-        lastCode = await runStep(step);
-        if (lastCode !== 0) break;
-      }
-      if (action === 'install-docker' && lastCode === 0 && !closed) {
-        sendJson({
-          type: 'output',
-          data: '\n✅ Docker Engine instalado! Nota: reinicie o serviço do painel em Systemd (ou aguarde) para aplicar o novo grupo docker ao processo.\n',
-        });
-      }
-      if (!closed) {
-        sendJson({ type: 'exit', code: lastCode, ok: lastCode === 0 });
-        socket.close(1000, 'DONE');
-      }
+    let lastCode = 0;
+    for (const step of steps) {
+      lastCode = await runStep(step);
+      if (lastCode !== 0) break;
+    }
+    if (action === 'install-docker' && lastCode === 0 && !closed) {
+      sendJson({
+        type: 'output',
+        data: '\n✅ Docker Engine instalado! Nota: reinicie o serviço do painel em Systemd (ou aguarde) para aplicar o novo grupo docker ao processo.\n',
+      });
+    }
+    if (!closed) {
+      sendJson({ type: 'exit', code: lastCode, ok: lastCode === 0 });
+      socket.close(1000, 'DONE');
+    }
     } finally {
       activeAptOperation = false;
     }

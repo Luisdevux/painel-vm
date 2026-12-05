@@ -57,7 +57,7 @@ function createMockDeps() {
     deleteStack: vi.fn(async () => undefined),
   };
   const cloudflareMonitor = {
-    getStatus: vi.fn(async () => ({ mode: 'k8s' })),
+    getStatus: vi.fn(async () => ({ mode: 'k3s' })),
   };
   const cloudflareApi = {
     getPublicConfig: vi.fn(async () => ({ configured: true, zoneName: 'exemplo.com' })),

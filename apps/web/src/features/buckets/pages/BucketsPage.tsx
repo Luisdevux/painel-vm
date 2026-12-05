@@ -34,6 +34,8 @@ import type {
   BucketProvider,
 } from '@vmcontrol/shared';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
+import { useSudo } from '@/app/providers/SudoProvider';
+import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -90,7 +92,10 @@ function ObjectTypeIcon({ kind }: { kind: BucketObjectItem['previewKind'] }) {
 export function BucketsPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const { requestSudo } = useSudo();
+  const { data: session } = useAuthSession();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadMoreSeqRef = useRef(0);
 
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [prefix, setPrefix] = useState('');
@@ -98,7 +103,8 @@ export function BucketsPage() {
   const [sortBy, setSortBy] = useState<SortKey>('name');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [extraObjects, setExtraObjects] = useState<BucketObjectItem[]>([]);
-  const [extraNextToken, setExtraNextToken] = useState<string | null>(null);
+  const [extraFolders, setExtraFolders] = useState<Array<{ prefix: string; name: string }>>([]);
+  const [extraNextToken, setExtraNextToken] = useState<string | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
 
   // Modais
@@ -133,8 +139,10 @@ export function BucketsPage() {
       setSelectedConnId(connections[0]!.id);
       setPrefix('');
       setSelectedKeys(new Set());
+      loadMoreSeqRef.current += 1;
       setExtraObjects([]);
-      setExtraNextToken(null);
+      setExtraFolders([]);
+      setExtraNextToken(undefined);
     }
   }, [connections, selectedConnId]);
 
@@ -155,14 +163,19 @@ export function BucketsPage() {
   // Limpa seleção e páginas extras quando troca de pasta ou conexão
   useEffect(() => {
     setSelectedKeys(new Set());
+    loadMoreSeqRef.current += 1;
     setExtraObjects([]);
-    setExtraNextToken(null);
+    setExtraFolders([]);
+    setExtraNextToken(undefined);
+    setLoadingMore(false);
   }, [selectedConnId, prefix]);
 
   const refreshObjects = () => {
     if (!selectedConnId) return;
+    loadMoreSeqRef.current += 1;
     setExtraObjects([]);
-    setExtraNextToken(null);
+    setExtraFolders([]);
+    setExtraNextToken(undefined);
     void qc.invalidateQueries({ queryKey: queryKeys.buckets.objects(selectedConnId, prefix) });
   };
 
@@ -265,15 +278,49 @@ export function BucketsPage() {
     }
   };
 
+  const handleDownloadObject = async (obj: BucketObjectItem) => {
+    if (!selectedConnId) return;
+    if (!isSudoValid(session)) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    try {
+      const res = await fetch(bucketsApi.downloadUrl(selectedConnId, obj.key), {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const parsed = (await res.json().catch(() => ({}))) as { message?: string };
+        toast.error(parsed.message || `Falha ao baixar objeto (HTTP ${res.status}).`);
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = obj.name || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error('Falha de rede ao baixar objeto do bucket.');
+    }
+  };
+
   const handleLoadMoreS3 = async () => {
-    const token = extraNextToken ?? objectsQuery.data?.nextContinuationToken;
+    const token =
+      extraNextToken !== undefined ? extraNextToken : objectsQuery.data?.nextContinuationToken;
     if (!selectedConnId || !token) return;
+    const seq = ++loadMoreSeqRef.current;
+    const targetConn = selectedConnId;
+    const targetPrefix = prefix;
     setLoadingMore(true);
     try {
-      const page = await bucketsApi.listObjects(selectedConnId, {
-        prefix: prefix || undefined,
+      const page = await bucketsApi.listObjects(targetConn, {
+        prefix: targetPrefix || undefined,
         continuationToken: token,
       });
+      if (loadMoreSeqRef.current !== seq) return;
       setExtraObjects((prev) => {
         const seen = new Set([
           ...(objectsQuery.data?.objects.map((o) => o.key) ?? []),
@@ -282,15 +329,34 @@ export function BucketsPage() {
         const fresh = page.objects.filter((o) => !seen.has(o.key));
         return [...prev, ...fresh];
       });
-      setExtraNextToken(page.nextContinuationToken);
+      if (page.folders?.length) {
+        setExtraFolders((prev) => {
+          const seen = new Set([
+            ...(objectsQuery.data?.folders.map((f) => f.prefix) ?? []),
+            ...prev.map((f) => f.prefix),
+          ]);
+          const fresh = page.folders.filter((f) => !seen.has(f.prefix));
+          return fresh.length ? [...prev, ...fresh] : prev;
+        });
+      }
+      setExtraNextToken(page.isTruncated && page.nextContinuationToken ? page.nextContinuationToken : null);
     } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao carregar mais objetos.');
+      if (loadMoreSeqRef.current === seq) {
+        toast.error(err instanceof ApiClientError ? err.message : 'Erro ao carregar mais objetos.');
+      }
     } finally {
-      setLoadingMore(false);
+      if (loadMoreSeqRef.current === seq) {
+        setLoadingMore(false);
+      }
     }
   };
 
-  const folders = objectsQuery.data?.folders ?? [];
+  const folders = useMemo(() => {
+    const base = objectsQuery.data?.folders ?? [];
+    if (!extraFolders.length) return base;
+    return [...base, ...extraFolders];
+  }, [objectsQuery.data?.folders, extraFolders]);
+
   const allObjects = useMemo(() => {
     const base = objectsQuery.data?.objects ?? [];
     if (!extraObjects.length) return base;
@@ -298,7 +364,7 @@ export function BucketsPage() {
   }, [objectsQuery.data?.objects, extraObjects]);
 
   const hasMoreS3 = Boolean(
-    extraNextToken !== null
+    extraNextToken !== undefined
       ? extraNextToken
       : objectsQuery.data?.isTruncated && objectsQuery.data?.nextContinuationToken,
   );
@@ -926,12 +992,11 @@ export function BucketsPage() {
                                   size="icon"
                                   variant="ghost"
                                   className="h-7 w-7"
-                                  title="Baixar arquivo"
-                                  asChild
+                                  title="Baixar arquivo (PIN)"
+                                  aria-label={`Baixar ${obj.name}`}
+                                  onClick={() => void handleDownloadObject(obj)}
                                 >
-                                  <a href={bucketsApi.downloadUrl(selectedConnId!, obj.key)}>
-                                    <Download className="h-3.5 w-3.5" />
-                                  </a>
+                                  <Download className="h-3.5 w-3.5" />
                                 </Button>
                                 {!activeConn?.readOnly && (
                                   <>
@@ -1010,6 +1075,7 @@ export function BucketsPage() {
         onOpenChange={setConnDialogOpen}
         onSaved={(saved) => {
           void qc.invalidateQueries({ queryKey: queryKeys.buckets.connections });
+          void qc.invalidateQueries({ queryKey: ['buckets', 'objects', saved.id] });
           setSelectedConnId(saved.id);
           setPrefix('');
         }}

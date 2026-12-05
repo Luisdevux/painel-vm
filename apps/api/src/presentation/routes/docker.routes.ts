@@ -244,7 +244,17 @@ export async function registerDockerRoutes(
     { preHandler: requireSudoMiddleware },
     async (request) => {
       const { name } = request.params as { name: string };
-      return deps.compose.getStackFiles(name);
+      const files = await deps.compose.getStackFiles(name);
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'docker.stack.files.read',
+        resource: 'docker-stack',
+        target: name,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return files;
     },
   );
 

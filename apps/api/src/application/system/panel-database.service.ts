@@ -76,6 +76,30 @@ export function maskMongoUri(rawUri: string): string {
   }
 }
 
+const TIME_SERIES_SPEC: Record<
+  string,
+  { timeField: string; metaField?: string; granularity: 'seconds' | 'minutes'; expireAfterSeconds: number }
+> = {
+  service_health: {
+    timeField: 'ts',
+    metaField: 'url',
+    granularity: 'minutes',
+    expireAfterSeconds: 35 * 24 * 60 * 60,
+  },
+  host_metrics: {
+    timeField: 'ts',
+    metaField: 'host',
+    granularity: 'seconds',
+    expireAfterSeconds: 30 * 24 * 60 * 60,
+  },
+};
+
+const UNIQUE_KEY_FIELD: Record<string, string> = {
+  panel_settings: 'key',
+  health_check_targets: 'url',
+  backup_runs: 'runId',
+};
+
 export class PanelDatabaseService {
   constructor(
     private readonly mongo: MongoManager,
@@ -83,7 +107,90 @@ export class PanelDatabaseService {
     private readonly localStore: LocalSecurityStore,
     private readonly encryptedSettings: EncryptedSettingsService,
     private readonly envMongoUri: string,
+    private readonly onDatabaseChanged?: () => Promise<void>,
   ) {}
+
+  private async notifyDatabaseChanged(): Promise<void> {
+    this.encryptedSettings.resetHydration();
+    // Garante índices e coleções dos modelos Mongoose no banco recém-conectado/importado
+    if (this.mongo.isConnected()) {
+      await Promise.allSettled(
+        Object.values(mongoose.models).map((m) => m.createIndexes().catch(() => undefined)),
+      );
+    }
+    if (this.onDatabaseChanged) {
+      await this.onDatabaseChanged().catch(() => undefined);
+    }
+  }
+
+  private async ensureTargetCollectionReady(
+    db: NonNullable<typeof mongoose.connection.db>,
+    collName: string,
+  ): Promise<void> {
+    const tsSpec = TIME_SERIES_SPEC[collName];
+    if (!tsSpec) return;
+    const existing = await db.listCollections({ name: collName }, { nameOnly: true }).toArray();
+    if (existing.length > 0) return;
+    await db
+      .createCollection(collName, {
+        timeseries: {
+          timeField: tsSpec.timeField,
+          ...(tsSpec.metaField ? { metaField: tsSpec.metaField } : {}),
+          granularity: tsSpec.granularity,
+        },
+        expireAfterSeconds: tsSpec.expireAfterSeconds,
+      })
+      .catch(() => undefined);
+  }
+
+  private async writeBatchToCollection(
+    db: NonNullable<typeof mongoose.connection.db>,
+    collName: string,
+    batch: Array<Record<string, unknown>>,
+  ): Promise<number> {
+    if (batch.length === 0) return 0;
+    const dstColl = db.collection(collName);
+
+    // Coleções Time-Series do MongoDB não suportam replaceOne(..., { upsert: true })
+    if (TIME_SERIES_SPEC[collName]) {
+      try {
+        await dstColl.insertMany(batch as never, { ordered: false });
+        return batch.length;
+      } catch (err) {
+        const bulkErr = err as { code?: number; result?: { insertedCount?: number } };
+        // Em modo upsert, ignora apenas documentos duplicados (E11000) e reporta inseridos reais
+        if (bulkErr?.code === 11000 || bulkErr?.result?.insertedCount !== undefined) {
+          return Number(bulkErr.result?.insertedCount ?? batch.length);
+        }
+        throw err;
+      }
+    }
+
+    const naturalKey = UNIQUE_KEY_FIELD[collName];
+    const ops = batch.map((doc) => {
+      if (naturalKey && doc[naturalKey] !== undefined && doc[naturalKey] !== null) {
+        const withoutId = { ...doc };
+        delete withoutId._id;
+        return {
+          updateOne: {
+            filter: { [naturalKey]: doc[naturalKey] },
+            update: { $set: withoutId },
+            upsert: true,
+          },
+        };
+      }
+      return {
+        replaceOne: {
+          filter: { _id: doc._id },
+          replacement: doc,
+          upsert: true,
+        },
+      };
+    });
+
+    await dstColl.bulkWrite(ops as never, { ordered: false });
+    return batch.length;
+  }
 
   private getCurrentSource(): 'panel-override' | 'env' | 'disabled' {
     const local = this.localStore.read();
@@ -205,8 +312,13 @@ export class PanelDatabaseService {
       socketTimeoutMS: 30_000,
       maxPoolSize: 4,
     });
-    await conn.asPromise();
-    return conn;
+    try {
+      await conn.asPromise();
+      return conn;
+    } catch (err) {
+      await conn.close().catch(() => undefined);
+      throw err;
+    }
   }
 
   async testUri(rawUri: string): Promise<PanelDatabaseTestResult> {
@@ -219,7 +331,7 @@ export class PanelDatabaseService {
       if (!db) {
         throw new Error('Conexão aberta sem referência de database.');
       }
-      await db.admin().ping();
+      await db.command({ ping: 1 });
       const latencyMs = Date.now() - started;
 
       let mongoVersion: string | null = null;
@@ -280,7 +392,7 @@ export class PanelDatabaseService {
     await this.testUri(uri);
     await this.mongo.switchUri(uri);
     this.persistEncryptedOverride(uri);
-    this.encryptedSettings.resetHydration();
+    await this.notifyDatabaseChanged();
     return this.getStatus();
   }
 
@@ -294,7 +406,7 @@ export class PanelDatabaseService {
       mongoUriEncrypted: null,
       mongoUriUpdatedAt: null,
     });
-    this.encryptedSettings.resetHydration();
+    await this.notifyDatabaseChanged();
     return this.getStatus();
   }
 
@@ -306,12 +418,16 @@ export class PanelDatabaseService {
     const sourceDb = mongoose.connection.db;
     const targetInfo = assertValidMongoUri(body.targetUri);
     const sourceUri = this.mongo.getUri();
+    let srcHostLower = '';
+    const srcDbName = sourceDb.databaseName || '';
     if (sourceUri.trim()) {
       try {
         const srcInfo = assertValidMongoUri(sourceUri);
+        srcHostLower = srcInfo.host.toLowerCase();
+        const effectiveSrcDb = srcDbName || srcInfo.database;
         if (
-          srcInfo.host.toLowerCase() === targetInfo.host.toLowerCase() &&
-          srcInfo.database === (sourceDb.databaseName || targetInfo.database)
+          srcHostLower === targetInfo.host.toLowerCase() &&
+          effectiveSrcDb.toLowerCase() === targetInfo.database.toLowerCase()
         ) {
           throw new ValidationError(
             'A URI de destino aponta para o mesmo host e database da conexão atual.',
@@ -343,13 +459,26 @@ export class PanelDatabaseService {
       if (!targetDb) {
         throw new Error('Conexão de destino sem database ativo.');
       }
-      await targetDb.admin().ping();
+      await targetDb.command({ ping: 1 });
       targetDbName = targetDb.databaseName || targetInfo.database;
+
+      // Re-verifica após conexão real antes de qualquer deleteMany (previne auto-sobrescrita)
+      if (
+        srcHostLower &&
+        srcHostLower === targetInfo.host.toLowerCase() &&
+        (srcDbName || '').toLowerCase() === targetDbName.toLowerCase()
+      ) {
+        throw new ValidationError(
+          'A URI de destino resolve para o mesmo host e database da conexão atual.',
+        );
+      }
 
       for (const collName of selectedNames) {
         const srcColl = sourceDb.collection(collName);
-        const dstColl = targetDb.collection(collName);
         const sourceCount = await srcColl.countDocuments();
+
+        await this.ensureTargetCollectionReady(targetDb, collName);
+        const dstColl = targetDb.collection(collName);
 
         if (body.mode === 'replace') {
           await dstColl.deleteMany({});
@@ -362,15 +491,7 @@ export class PanelDatabaseService {
 
           const flushBatch = async () => {
             if (batch.length === 0) return;
-            const ops = batch.map((doc) => ({
-              replaceOne: {
-                filter: { _id: doc._id },
-                replacement: doc,
-                upsert: true,
-              },
-            }));
-            await dstColl.bulkWrite(ops as never, { ordered: false });
-            copied += batch.length;
+            copied += await this.writeBatchToCollection(targetDb, collName, batch);
             batch = [];
           };
 
@@ -403,7 +524,7 @@ export class PanelDatabaseService {
     if (body.switchActive) {
       await this.mongo.switchUri(targetInfo.uri);
       this.persistEncryptedOverride(targetInfo.uri);
-      this.encryptedSettings.resetHydration();
+      await this.notifyDatabaseChanged();
       switched = true;
     }
 
@@ -460,40 +581,55 @@ export class PanelDatabaseService {
     const db = mongoose.connection.db;
     const { EJSON } = mongoose.mongo.BSON;
 
+    // 1. Desserializa e valida TODO o snapshot em memória ANTES de qualquer deleteMany
+    const parsedCollections: Array<{ name: string; docs: Array<Record<string, unknown>> }> = [];
+    for (const [collName, rawDocs] of Object.entries(body.snapshot.collections)) {
+      if (!PANEL_COLLECTION_NAMES.has(collName) || !Array.isArray(rawDocs)) continue;
+      const docs: Array<Record<string, unknown>> = [];
+      for (const item of rawDocs.slice(0, EXPORT_MAX_DOCS_PER_COLL)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          throw new ValidationError(`Documento inválido na coleção "${collName}" do snapshot JSON.`);
+        }
+        try {
+          const deserialized = EJSON.deserialize(item as Record<string, unknown>);
+          if (!deserialized || typeof deserialized !== 'object' || Array.isArray(deserialized)) {
+            throw new Error('Documento desserializado não é um objeto.');
+          }
+          docs.push(deserialized as Record<string, unknown>);
+        } catch (err) {
+          throw new ValidationError(
+            `EJSON inválido na coleção "${collName}": ${err instanceof Error ? err.message : 'erro de leitura'}`,
+          );
+        }
+      }
+      parsedCollections.push({ name: collName, docs });
+    }
+
+    // 2. Grava nas coleções já validadas
     const results: Array<{ name: string; imported: number }> = [];
     let totalImported = 0;
 
-    for (const [collName, rawDocs] of Object.entries(body.snapshot.collections)) {
-      if (!PANEL_COLLECTION_NAMES.has(collName) || !Array.isArray(rawDocs)) continue;
+    for (const { name: collName, docs } of parsedCollections) {
+      await this.ensureTargetCollectionReady(db, collName);
       const dst = db.collection(collName);
       if (body.mode === 'replace') {
         await dst.deleteMany({});
       }
-      if (rawDocs.length === 0) {
+      if (docs.length === 0) {
         results.push({ name: collName, imported: 0 });
         continue;
       }
 
-      const docs = rawDocs
-        .slice(0, EXPORT_MAX_DOCS_PER_COLL)
-        .map((item) => EJSON.deserialize(item as Record<string, unknown>) as Record<string, unknown>);
-
+      let imported = 0;
       for (let i = 0; i < docs.length; i += MIGRATE_BATCH_SIZE) {
         const slice = docs.slice(i, i + MIGRATE_BATCH_SIZE);
-        const ops = slice.map((doc) => ({
-          replaceOne: {
-            filter: { _id: doc._id },
-            replacement: doc,
-            upsert: true,
-          },
-        }));
-        await dst.bulkWrite(ops as never, { ordered: false });
+        imported += await this.writeBatchToCollection(db, collName, slice);
       }
-      totalImported += docs.length;
-      results.push({ name: collName, imported: docs.length });
+      totalImported += imported;
+      results.push({ name: collName, imported });
     }
 
-    this.encryptedSettings.resetHydration();
+    await this.notifyDatabaseChanged();
     return { ok: true, totalImported, collections: results };
   }
 }

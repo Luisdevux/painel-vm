@@ -185,7 +185,10 @@ export async function registerSystemRoutes(
       preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
       schema: {
         querystring: z.object({
-          includeMetrics: z.coerce.boolean().default(false),
+          includeMetrics: z
+            .enum(['true', 'false'])
+            .default('false')
+            .transform((v) => v === 'true'),
         }),
       },
     },
@@ -211,6 +214,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/database/import',
     {
+      bodyLimit: 32 * 1024 * 1024,
       preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
       schema: { body: PanelDatabaseImportBodySchema },
     },

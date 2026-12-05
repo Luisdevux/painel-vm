@@ -11,6 +11,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { useQueryClient } from '@tanstack/react-query';
+import { queryKeys } from '@/core/query/query-client';
 import { ApiClientError } from '@/core/api/api-client';
 import { useSetupPinMutation, useUnlockSudoMutation } from '../hooks/use-session';
 
@@ -41,6 +43,7 @@ export function SudoPinDialog({
   onDismissOnboarding,
   onResolved,
 }: SudoPinDialogProps) {
+  const qc = useQueryClient();
   const [pin, setPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -118,6 +121,9 @@ export function SudoPinDialog({
       onResolved(true);
     } catch (err) {
       if (err instanceof ApiClientError) {
+        if (err.code === 'PIN_NOT_CONFIGURED') {
+          void qc.invalidateQueries({ queryKey: queryKeys.auth.session });
+        }
         setError(err.message);
       } else {
         setError('Erro ao validar o PIN.');

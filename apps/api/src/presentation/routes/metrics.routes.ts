@@ -82,7 +82,7 @@ export async function registerMetricsRoutes(
     async () => {
       const [procRes, podsRes] = await Promise.all([
         deps.processes.list(12).catch(() => ({ total: 0, running: 0, processes: [] })),
-        deps.k8sWorkloads.listPods('all').catch(() => []),
+        deps.k8sWorkloads.listPods().catch(() => []),
       ]);
 
       const processes = procRes.processes.slice(0, 10).map((p) => ({

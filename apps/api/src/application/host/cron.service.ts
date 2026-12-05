@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import os from 'node:os';
 import type {
   CreateCronJobBody,
   CronJob,
@@ -100,8 +101,14 @@ export class CronService {
 
   async list(): Promise<CronListResponse> {
     const raw = await this.readRawCrontab();
+    let user = process.env.USER ?? 'linux';
+    try {
+      user = os.userInfo().username || user;
+    } catch {
+      // fallback
+    }
     return {
-      user: process.env.USER ?? 'ubuntu',
+      user,
       jobs: parseCrontabLines(raw),
     };
   }

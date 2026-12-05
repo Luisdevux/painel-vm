@@ -52,7 +52,7 @@ import type { NetworkSecurityService } from '../../application/host/network-secu
 import type { PackagesPowerService } from '../../application/host/packages-power.service.js';
 import type { ProcessService } from '../../application/host/process.service.js';
 import type { SystemdService } from '../../application/host/systemd.service.js';
-import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
+import { requireOwnerMiddleware, requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface HostRoutesDeps {
   processes: ProcessService;
@@ -167,7 +167,19 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
         response: { 200: SystemdUnitFileResponseSchema },
       },
     },
-    async (request) => deps.systemd.getUnitFile(request.params.unit),
+    async (request) => {
+      const unitFile = await deps.systemd.getUnitFile(request.params.unit);
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'host.systemd.unit.read',
+        resource: 'systemd',
+        target: request.params.unit,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return unitFile;
+    },
   );
 
   typed.put(
@@ -384,7 +396,7 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
   typed.post(
     '/api/host/power/reboot',
     {
-      preHandler: [requireSudoMiddleware],
+      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
       schema: { body: RebootHostBodySchema },
     },
     async (request) => {

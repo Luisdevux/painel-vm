@@ -76,20 +76,51 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
         } catch {
           // noop
         }
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          // Processo sudo pertence a UID 0 (EPERM ao enviar sinal direto): encerra via sudo kill
-          if (pid) {
-            execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+        // Processo sudo pertence a UID 0 (child.kill retorna false com EPERM sem lançar exceção)
+        if (pid) {
+          execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+        } else {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // noop
           }
         }
         child = null;
       }
     };
 
-    socket.on('close', cleanup);
-    socket.on('error', cleanup);
+    let alive = true;
+    const heartbeat = setInterval(() => {
+      if (closed) return;
+      if (!alive) {
+        cleanup();
+        try {
+          socket.terminate();
+        } catch {
+          // noop
+        }
+        return;
+      }
+      alive = false;
+      try {
+        socket.ping();
+      } catch {
+        cleanup();
+      }
+    }, 30_000);
+    heartbeat.unref();
+
+    const fullCleanup = () => {
+      clearInterval(heartbeat);
+      cleanup();
+    };
+
+    socket.on('pong', () => {
+      alive = true;
+    });
+    socket.on('close', fullCleanup);
+    socket.on('error', fullCleanup);
 
     try {
       child = spawn('sudo', args, {
@@ -104,10 +135,14 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
 
     const decoder = new StringDecoder('utf8');
     let lineBuf = '';
+    const MAX_LINE_BUF = 512 * 1024;
 
     child.stdout?.on('data', (chunk: Buffer) => {
       if (closed) return;
       lineBuf += decoder.write(chunk);
+      if (lineBuf.length > MAX_LINE_BUF) {
+        lineBuf = lineBuf.slice(-MAX_LINE_BUF);
+      }
       const parts = lineBuf.split('\n');
       lineBuf = parts.pop() ?? '';
       if (parts.length > 0) {
@@ -130,8 +165,14 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
       socket.close(1011, 'JOURNAL_ERROR');
     });
 
-    child.on('exit', () => {
+    child.on('close', () => {
       if (closed) return;
+      const rem = (lineBuf + decoder.end()).trim();
+      if (rem) {
+        for (const entry of parseJournalJsonLines(rem)) {
+          sendJson({ type: 'entry', data: entry });
+        }
+      }
       sendJson({ type: 'end' });
       socket.close(1000, 'EOF');
     });

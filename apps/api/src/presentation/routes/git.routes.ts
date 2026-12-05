@@ -13,7 +13,7 @@ import {
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import { sanitizeGitRemoteUrl, type GitReposService } from '../../application/host/git-repos.service.js';
-import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
+import { requireOwnerMiddleware, requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface GitRoutesDeps {
   gitRepos: GitReposService;
@@ -40,7 +40,7 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
   typed.post(
     '/api/host/self-update/run',
     {
-      preHandler: [requireSudoMiddleware],
+      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
       schema: { response: { 200: SelfUpdateTriggerResponseSchema } },
     },
     async (request) => {
@@ -61,7 +61,7 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
   typed.post(
     '/api/host/self-update/rollback',
     {
-      preHandler: [requireSudoMiddleware],
+      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
       schema: {
         body: SelfUpdateRollbackBodySchema,
         response: { 200: SelfUpdateTriggerResponseSchema },

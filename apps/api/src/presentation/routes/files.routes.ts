@@ -47,6 +47,17 @@ export async function registerFilesRoutes(
     if (!q.path) throw new ValidationError('Parâmetro path é obrigatório.');
     const rootMode = parseBoolQuery(q.rootMode);
     const dl = await deps.files.prepareDownload(q.path, rootMode, Boolean(request.actor?.sudoActive));
+    if (rootMode) {
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'files.download.root',
+        resource: 'file',
+        target: q.path,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+    }
 
     reply
       .header('Content-Type', dl.contentType)
@@ -63,6 +74,17 @@ export async function registerFilesRoutes(
     if (!q.path) throw new ValidationError('Parâmetro path é obrigatório.');
     const rootMode = parseBoolQuery(q.rootMode);
     const preview = await deps.files.preparePreview(q.path, rootMode, Boolean(request.actor?.sudoActive));
+    if (rootMode) {
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'files.preview.root',
+        resource: 'file',
+        target: q.path,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+    }
     reply
       .header('Content-Type', preview.contentType)
       .header('Content-Disposition', `inline; filename="${preview.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`)
@@ -100,6 +122,17 @@ export async function registerFilesRoutes(
       body.rootMode,
       Boolean(request.actor?.sudoActive),
     );
+    if (body.rootMode) {
+      void deps.audit.record({
+        actorEmail: request.actor?.email ?? 'unknown',
+        action: 'files.batch.zip.root',
+        resource: 'file',
+        target: `${body.paths.length} item(ns)`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+    }
     reply
       .header('Content-Type', 'application/zip')
       .header('Content-Disposition', buildContentDisposition(zip.fileName))

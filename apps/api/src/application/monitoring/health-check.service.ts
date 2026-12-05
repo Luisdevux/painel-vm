@@ -75,6 +75,11 @@ export class HealthCheckService {
     this.cachedList = null;
   }
 
+  resetAfterDatabaseChange(): void {
+    this.seededChecked = false;
+    this.cachedList = null;
+  }
+
   constructor(
     private readonly mongo: MongoManager,
     private readonly intervalMs = 60_000,
@@ -88,6 +93,7 @@ export class HealthCheckService {
   }
 
   async start(): Promise<void> {
+    if (this.timer) return;
     await this.ensureDefaultTargetsInMongo();
     void this.runAllChecks().catch(() => undefined);
     this.timer = setInterval(() => {
@@ -438,7 +444,7 @@ export class HealthCheckService {
             const samples: HealthCheckSample[] = docs.map((d) => ({
               ts: d.ts.toISOString(),
               ok: d.ok,
-              statusCode: d.statusCode,
+              statusCode: d.statusCode ?? null,
               latencyMs: d.latencyMs,
               error: d.error ?? null,
             }));

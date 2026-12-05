@@ -54,12 +54,16 @@ export function parseJournalJsonLines(stdout: string): JournalEntry[] {
     if (!line) continue;
     try {
       const obj = JSON.parse(line) as Record<string, unknown>;
-      const usec = Number(obj.__REALTIME_TIMESTAMP);
+      const tsRaw = obj.__REALTIME_TIMESTAMP;
+      const usec =
+        tsRaw !== null && tsRaw !== undefined && tsRaw !== '' ? Number(tsRaw) : Number.NaN;
       const ts = Number.isFinite(usec)
         ? new Date(Math.floor(usec / 1000)).toISOString()
         : new Date().toISOString();
       const unit = String(obj._SYSTEMD_UNIT ?? obj.SYSLOG_IDENTIFIER ?? 'kernel');
-      const prioNum = obj.PRIORITY !== undefined ? Number(obj.PRIORITY) : null;
+      const prioRaw = obj.PRIORITY;
+      const prioNum =
+        prioRaw !== null && prioRaw !== undefined && prioRaw !== '' ? Number(prioRaw) : null;
       const msgRaw = obj.MESSAGE;
       const message =
         typeof msgRaw === 'string'
@@ -262,8 +266,8 @@ export class SystemdService {
     if (!safeName.endsWith('.service') && !safeName.endsWith('.timer')) {
       throw new ValidationError('O nome da unit deve terminar com .service ou .timer.');
     }
-    if (this.isPanelService(safeName)) {
-      throw new ForbiddenError(`${this.panelServiceFull} é protegido contra edição manual direta.`);
+    if (this.isPanelService(safeName) || PROTECTED_DELETE_UNITS.has(safeName.toLowerCase())) {
+      throw new ForbiddenError(`${safeName} é protegido contra edição manual direta.`);
     }
     if (body.content.includes('\0')) {
       throw new ValidationError('Conteúdo inválido.');
@@ -303,6 +307,9 @@ export class SystemdService {
 
   async deleteUnitFile(unit: string): Promise<void> {
     const safeName = assertSafeSystemdUnit(unit);
+    if (!safeName.endsWith('.service') && !safeName.endsWith('.timer')) {
+      throw new ValidationError('Apenas units .service ou .timer podem ser excluídas.');
+    }
     if (PROTECTED_DELETE_UNITS.has(safeName.toLowerCase()) || this.isPanelService(safeName)) {
       throw new ForbiddenError(`Unit crítica protegida contra exclusão: ${safeName}`);
     }

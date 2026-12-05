@@ -15,11 +15,17 @@ export class ApiClientError extends Error {
 }
 
 type SudoRequestHandler = () => Promise<boolean>;
+type UnauthorizedHandler = () => void;
 
 let onSudoRequired: SudoRequestHandler | null = null;
+let onUnauthorized: UnauthorizedHandler | null = null;
 
 export function registerSudoRequiredHandler(handler: SudoRequestHandler | null): void {
   onSudoRequired = handler;
+}
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  onUnauthorized = handler;
 }
 
 export async function triggerSudoRequired(): Promise<boolean> {
@@ -60,7 +66,15 @@ async function executeFetch<T>(path: string, options: RequestOptions = {}): Prom
 
   if (response.ok) {
     if (response.status === 204) return undefined as T;
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new ApiClientError(
+        response.status,
+        'INTERNAL_ERROR',
+        'Resposta inesperada do servidor (sessão expirada ou redirecionamento HTML).',
+      );
+    }
   }
 
   let parsed: Partial<ErrorResponse> = {};
@@ -79,6 +93,16 @@ async function executeFetch<T>(path: string, options: RequestOptions = {}): Prom
     if (unlocked) {
       return executeFetch<T>(path, { ...options, skipSudoRetry: true });
     }
+  }
+
+  if (
+    response.status === 401 &&
+    onUnauthorized &&
+    !path.startsWith('/api/auth/local/login') &&
+    !path.startsWith('/api/auth/local/setup') &&
+    !path.startsWith('/api/auth/session')
+  ) {
+    onUnauthorized();
   }
 
   throw new ApiClientError(response.status, code, message, parsed.details);

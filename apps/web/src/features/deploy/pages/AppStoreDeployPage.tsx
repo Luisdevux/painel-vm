@@ -415,9 +415,12 @@ export function AppStoreDeployPage() {
     onSuccess: (res) => {
       setLaunchResult(res);
       void qc.invalidateQueries({ queryKey: queryKeys.deploy.managedApps });
+      void qc.invalidateQueries({ queryKey: queryKeys.deploy.catalog });
       void qc.invalidateQueries({ queryKey: ['k8s'] });
       void qc.invalidateQueries({ queryKey: ['docker'] });
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareAccessApps });
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.healthChecks });
       toast.success(`Aplicativo "${res.name}" implantado com sucesso!`);
     },
@@ -439,8 +442,13 @@ export function AppStoreDeployPage() {
     onSuccess: (res, vars) => {
       setUndeployTarget(null);
       void qc.invalidateQueries({ queryKey: queryKeys.deploy.managedApps });
+      void qc.invalidateQueries({ queryKey: queryKeys.deploy.catalog });
       void qc.invalidateQueries({ queryKey: ['k8s'] });
       void qc.invalidateQueries({ queryKey: ['docker'] });
+      if (vars.unpublishRoute) {
+        void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+        void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+      }
       toast.success(
         `"${vars.app.name}" removido (${res.removedResources.length} recurso(s) limpo(s)).`,
       );
@@ -1516,6 +1524,8 @@ export function AppStoreDeployPage() {
                             >
                               {s.status === 'ok' ? (
                                 <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                              ) : s.status === 'error' ? (
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
                               ) : s.status === 'warning' ? (
                                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
                               ) : (

@@ -23,6 +23,24 @@ export function SudoProvider({ children }: { children: ReactNode }) {
   const onboardingCheckedForRef = useRef<string | null>(null);
   const resolversRef = useRef<Array<(unlocked: boolean) => void>>([]);
 
+  // Limpa modal e promises pendentes se a sessão encerrar ou ao desmontar
+  useEffect(() => {
+    if (!session?.authenticated) {
+      onboardingCheckedForRef.current = null;
+      setIsOnboardingMode(false);
+      setDialogOpen(false);
+      const pending = resolversRef.current.splice(0);
+      pending.forEach((resolve) => resolve(false));
+    }
+  }, [session?.authenticated]);
+
+  useEffect(() => {
+    return () => {
+      const pending = resolversRef.current.splice(0);
+      pending.forEach((resolve) => resolve(false));
+    };
+  }, []);
+
   // Primeiro acesso: se o e-mail logado ainda não possui PIN pessoal configurado,
   // abre o modal amigável de criação uma vez por aba/sessão
   useEffect(() => {

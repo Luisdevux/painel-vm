@@ -101,7 +101,7 @@ export class AuditService {
             actorEmail: d.actorEmail,
             action: d.action,
             resource: d.resource,
-            target: d.target,
+            target: d.target ?? null,
             elevated: d.elevated,
             status: d.status,
             ip: d.ip,
