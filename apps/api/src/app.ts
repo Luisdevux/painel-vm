@@ -384,6 +384,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       cloudflareApi: cloudflareApiService,
       healthChecks: healthCheckService,
       audit,
+      env,
     });
     await registerAlertsRoutes(protectedApp, {
       alerts: alertsService,

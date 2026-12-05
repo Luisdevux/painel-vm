@@ -280,15 +280,30 @@ export function CloudflareAccessTab({ apiConfigured, tunnelRoutes }: Props) {
       ) : (
         <div className="grid items-start gap-3 md:grid-cols-2">
           {apps.map((app) => (
-            <div key={app.id} className="space-y-2 rounded-lg border bg-card p-3.5">
+            <div
+              key={app.id}
+              className={`space-y-2 rounded-lg border bg-card p-3.5 ${
+                app.isCurrentPanel ? 'border-emerald-500/40 ring-1 ring-emerald-500/15' : ''
+              }`}
+            >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                     <span className="truncate font-semibold">{app.name}</span>
+                    {app.isCurrentPanel && (
+                      <Badge variant="success" className="text-[10px]">
+                        Este Painel
+                      </Badge>
+                    )}
                     <Badge variant="outline" className="font-mono text-[10px]">
                       {app.sessionDuration}
                     </Badge>
+                    {app.scope === 'zone' && (
+                      <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                        Zona
+                      </Badge>
+                    )}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[11px] text-primary">
                     {app.domain}
@@ -311,11 +326,10 @@ export function CloudflareAccessTab({ apiConfigured, tunnelRoutes }: Props) {
                     title="Remover proteção Access (PIN)"
                     disabled={deleteMutation.isPending}
                     onClick={async () => {
-                      if (
-                        await confirm(
-                          `Remover a proteção Cloudflare Access de "${app.domain}"? O domínio ficará público na internet.`,
-                        )
-                      ) {
+                      const msg = app.isCurrentPanel
+                        ? `ATENÇÃO: "${app.name}" (${app.domain}) é o aplicativo Cloudflare Access que protege ESTE PRÓPRIO PAINEL! Removê-lo desativará o login Zero Trust deste servidor. Tem certeza absoluta?`
+                        : `Remover a proteção Cloudflare Access de "${app.domain}"? O domínio ficará público na internet.`;
+                      if (await confirm(msg)) {
                         deleteMutation.mutate(app.id);
                       }
                     }}

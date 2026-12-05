@@ -733,6 +733,16 @@ export function SettingsPage() {
                             : ''}
                         </span>
                         ): liberar ou revogar e-mails aqui atualiza automaticamente a política de OTP na Cloudflare (preservando outras regras).
+                        {allowedEmailsData.cloudflareSync.scope === 'zone' &&
+                          allowedEmailsData.cloudflareSync.reusablePolicy && (
+                            <>
+                              {' '}
+                              <span className="text-amber-700 dark:text-amber-300">
+                                (Política reutilizável detectada via escopo de Zona: para alterá-la pelo painel, confirme que seu token também possui{' '}
+                                <strong>Account → Access: Apps and Policies → Edit</strong>.)
+                              </span>
+                            </>
+                          )}
                       </>
                     ) : (
                       <>

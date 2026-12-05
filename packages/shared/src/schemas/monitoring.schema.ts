@@ -269,6 +269,9 @@ export const CloudflareAccessAppSchema = z.object({
   allowedEmailDomains: z.array(z.string()),
   policyCount: z.number().int().nonnegative(),
   createdAt: z.string().nullable(),
+  scope: z.enum(['account', 'zone']).optional(),
+  isCurrentPanel: z.boolean().optional(),
+  hasReusablePolicy: z.boolean().optional(),
 });
 
 export const CloudflareAccessAppsResponseSchema = z.object({

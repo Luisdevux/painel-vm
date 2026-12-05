@@ -36,6 +36,7 @@ import type { CloudflareApiService } from '../../application/monitoring/cloudfla
 import type { CloudflareMonitorService } from '../../application/monitoring/cloudflare.service.js';
 import type { DiskService } from '../../application/monitoring/disk.service.js';
 import type { HealthCheckService } from '../../application/monitoring/health-check.service.js';
+import type { AppEnv } from '../../config/env.js';
 import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface MonitoringRoutesDeps {
@@ -44,6 +45,7 @@ export interface MonitoringRoutesDeps {
   cloudflareApi: CloudflareApiService;
   healthChecks: HealthCheckService;
   audit: AuditService;
+  env?: Pick<AppEnv, 'CF_ACCESS_AUD' | 'PUBLIC_ORIGIN'>;
 }
 
 export async function registerMonitoringRoutes(
@@ -316,7 +318,8 @@ export async function registerMonitoringRoutes(
   typed.get(
     '/api/monitoring/cloudflare/api/access/apps',
     { schema: { response: { 200: CloudflareAccessAppsResponseSchema } } },
-    async () => deps.cloudflareApi.listAccessApps(),
+    async () =>
+      deps.cloudflareApi.listAccessApps(deps.env?.CF_ACCESS_AUD, deps.env?.PUBLIC_ORIGIN),
   );
 
   typed.post(

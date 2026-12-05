@@ -39,8 +39,34 @@ interface StoredCfConfig {
 
 interface CfEnvelope<T> {
   success: boolean;
-  errors?: Array<{ code: number; message: string }>;
+  errors?: Array<{ code: number; message?: string; error?: string }>;
   result?: T;
+}
+
+type CfAccessScope = 'account' | 'zone';
+
+interface RawCfAccessPolicy {
+  id: string;
+  name?: string;
+  decision?: string;
+  precedence?: number;
+  reusable?: boolean;
+  include?: Array<Record<string, unknown>>;
+  exclude?: Array<Record<string, unknown>>;
+  require?: Array<Record<string, unknown>>;
+}
+
+interface RawCfAccessApp {
+  id: string;
+  name?: string;
+  domain?: string;
+  self_hosted_domains?: string[];
+  aud?: string;
+  type?: string;
+  session_duration?: string;
+  created_at?: string;
+  policies?: RawCfAccessPolicy[];
+  [key: string]: unknown;
 }
 
 const VAULT_CF_KEY = 'cloudflare:api';
@@ -127,7 +153,10 @@ export class CloudflareApiService {
       const json = (await res.json().catch(() => ({}))) as CfEnvelope<T>;
       if (!res.ok || !json.success) {
         const msg =
-          json.errors?.map((e) => e.message).join('; ') || `Cloudflare API HTTP ${res.status}`;
+          json.errors
+            ?.map((e) => e.message || e.error)
+            .filter(Boolean)
+            .join('; ') || `Cloudflare API HTTP ${res.status}`;
         // Nunca repassa 401/403 do Cloudflare como status de autenticação do painel
         const mappedStatus =
           res.status === 401 || res.status === 403
@@ -138,7 +167,9 @@ export class CloudflareApiService {
         const prefix =
           res.status === 401 || res.status === 403
             ? `Token da API Cloudflare sem permissão ou inválido (HTTP ${res.status}): `
-            : '';
+            : res.status === 404
+              ? `Recurso não encontrado na Cloudflare (HTTP 404): `
+              : '';
         throw new AppError(mappedStatus, 'COMMAND_FAILED', `${prefix}${msg}`);
       }
       return json.result as T;
@@ -831,10 +862,249 @@ export class CloudflareApiService {
   }
 
   // --- CLOUDFLARE ACCESS (ZERO TRUST SSO APPS & POLICIES) ---
+  private normalizeAccessDomain(raw?: string): string {
+    return (raw ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '');
+  }
+
+  private getAppDomains(app: Pick<RawCfAccessApp, 'domain' | 'self_hosted_domains'>): string[] {
+    const domains = new Set<string>();
+    const primary = this.normalizeAccessDomain(app.domain);
+    if (primary) domains.add(primary);
+    for (const d of app.self_hosted_domains ?? []) {
+      const clean = this.normalizeAccessDomain(d);
+      if (clean) domains.add(clean);
+    }
+    return Array.from(domains);
+  }
+
+  private extractOriginHostname(publicOrigin?: string): string {
+    if (!publicOrigin?.trim()) return '';
+    try {
+      return new URL(publicOrigin.trim()).hostname.toLowerCase();
+    } catch {
+      return this.normalizeAccessDomain(publicOrigin);
+    }
+  }
+
+  private isPanelAccessAppMatch(
+    app: Pick<RawCfAccessApp, 'aud' | 'domain' | 'self_hosted_domains'>,
+    panelAud?: string,
+    publicOrigin?: string,
+  ): boolean {
+    const cleanAud = (panelAud ?? '').trim();
+    if (cleanAud && app.aud && app.aud.trim() === cleanAud) {
+      return true;
+    }
+    const targetHost = this.extractOriginHostname(publicOrigin);
+    if (targetHost && this.getAppDomains(app).includes(targetHost)) {
+      return true;
+    }
+    return false;
+  }
+
+  private isScopeFallbackError(err: unknown): boolean {
+    if (this.isPermissionError(err)) return true;
+    const msg = err instanceof Error ? err.message : String(err);
+    return /HTTP 404|não encontrado|not found|does not exist|invalid_app_id|unknown_application/i.test(msg);
+  }
+
+  private accessScopePrefix(cfg: StoredCfConfig, scope: CfAccessScope): string {
+    return scope === 'zone'
+      ? `/zones/${encodeURIComponent(cfg.zoneId)}/access`
+      : `/accounts/${encodeURIComponent(cfg.accountId)}/access`;
+  }
+
+  /**
+   * Consulta aplicativos Access nos escopos Account e Zone em paralelo.
+   * Quando um API Token possui apenas permissão de Zona (Zone → Access: Apps and Policies),
+   * a rota `/accounts/{id}/access/apps` retorna `[]` silenciosamente enquanto
+   * `/zones/{zoneId}/access/apps` lista normalmente os apps da zona (incluindo o próprio painel).
+   */
+  private async fetchAllAccessAppsRaw(
+    cfg: StoredCfConfig,
+  ): Promise<Array<{ app: RawCfAccessApp; scope: CfAccessScope }>> {
+    const attempts: Array<{ scope: CfAccessScope; path: string }> = [];
+    if (cfg.accountId) {
+      attempts.push({
+        scope: 'account',
+        path: `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps?per_page=100`,
+      });
+    }
+    if (cfg.zoneId) {
+      attempts.push({
+        scope: 'zone',
+        path: `/zones/${encodeURIComponent(cfg.zoneId)}/access/apps?per_page=100`,
+      });
+    }
+    if (attempts.length === 0) return [];
+
+    const settled = await Promise.allSettled(
+      attempts.map((a) => this.cfRequest<RawCfAccessApp[]>(cfg, 'GET', a.path)),
+    );
+
+    const byId = new Map<string, { app: RawCfAccessApp; scope: CfAccessScope }>();
+    let anySuccess = false;
+    let firstError: unknown = null;
+
+    for (let i = 0; i < attempts.length; i++) {
+      const res = settled[i]!;
+      const { scope } = attempts[i]!;
+      if (res.status === 'fulfilled') {
+        anySuccess = true;
+        for (const app of res.value ?? []) {
+          if (!app?.id) continue;
+          const existing = byId.get(app.id);
+          if (!existing) {
+            byId.set(app.id, { app, scope });
+          } else {
+            const mergedPolicies =
+              existing.app.policies && existing.app.policies.length > 0
+                ? existing.app.policies
+                : app.policies;
+            if (scope === 'account' && existing.scope !== 'account') {
+              byId.set(app.id, { app: { ...app, policies: mergedPolicies }, scope: 'account' });
+            } else if (mergedPolicies && (!existing.app.policies || existing.app.policies.length === 0)) {
+              byId.set(app.id, {
+                app: { ...existing.app, policies: mergedPolicies },
+                scope: existing.scope,
+              });
+            }
+          }
+        }
+      } else if (!firstError) {
+        firstError = res.reason;
+      }
+    }
+
+    if (!anySuccess && firstError) {
+      throw firstError;
+    }
+
+    return Array.from(byId.values());
+  }
+
+  private async resolveAccessAppById(
+    cfg: StoredCfConfig,
+    appId: string,
+    preferredScope?: CfAccessScope,
+  ): Promise<{ app: RawCfAccessApp; scope: CfAccessScope } | null> {
+    const order: CfAccessScope[] =
+      preferredScope === 'zone' ? ['zone', 'account'] : ['account', 'zone'];
+
+    for (const scope of order) {
+      if (scope === 'account' && !cfg.accountId) continue;
+      if (scope === 'zone' && !cfg.zoneId) continue;
+      try {
+        const app = await this.cfRequest<RawCfAccessApp>(
+          cfg,
+          'GET',
+          `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(appId)}`,
+        );
+        if (app?.id) return { app, scope };
+      } catch (err) {
+        if (!this.isScopeFallbackError(err)) {
+          throw err;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async fetchAccessAppPolicies(
+    cfg: StoredCfConfig,
+    appId: string,
+    scope: CfAccessScope,
+    inlineFallback?: RawCfAccessPolicy[],
+  ): Promise<RawCfAccessPolicy[]> {
+    try {
+      const policies = await this.cfRequest<RawCfAccessPolicy[]>(
+        cfg,
+        'GET',
+        `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(appId)}/policies`,
+      );
+      return Array.isArray(policies) ? policies : [];
+    } catch (err) {
+      if (inlineFallback && inlineFallback.length > 0) {
+        return inlineFallback;
+      }
+      throw err;
+    }
+  }
+
+  private async updateAllowPolicy(
+    cfg: StoredCfConfig,
+    appId: string,
+    scope: CfAccessScope,
+    policy: RawCfAccessPolicy,
+    nextInclude: Array<Record<string, unknown>>,
+  ): Promise<void> {
+    const baseBody = {
+      name: policy.name || 'Acesso Autorizado (VM Control)',
+      decision: 'allow' as const,
+      include: nextInclude,
+      ...(policy.exclude ? { exclude: policy.exclude } : {}),
+      ...(policy.require ? { require: policy.require } : {}),
+    };
+
+    if (policy.reusable) {
+      let accountErr: unknown = null;
+      if (cfg.accountId) {
+        try {
+          await this.cfRequest(
+            cfg,
+            'PUT',
+            `/accounts/${encodeURIComponent(cfg.accountId)}/access/policies/${encodeURIComponent(policy.id)}`,
+            baseBody,
+          );
+          return;
+        } catch (err) {
+          accountErr = err;
+          if (!this.isScopeFallbackError(err)) {
+            throw err;
+          }
+        }
+      }
+
+      try {
+        await this.cfRequest(
+          cfg,
+          'PUT',
+          `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(appId)}/policies/${encodeURIComponent(policy.id)}`,
+          {
+            ...baseBody,
+            precedence: policy.precedence ?? 1,
+          },
+        );
+        return;
+      } catch (fallbackErr) {
+        const hint = `A política "${policy.name || 'Allow'}" é reutilizável no nível da Conta Cloudflare. Para alterá-la pelo painel, adicione "Account → Access: Apps and Policies → Edit" ao API Token na Cloudflare.`;
+        if (this.isPermissionError(accountErr) || this.isPermissionError(fallbackErr)) {
+          throw new AppError(502, 'COMMAND_FAILED', hint);
+        }
+        const rawMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+        throw new AppError(502, 'COMMAND_FAILED', `${hint} (${rawMsg})`);
+      }
+    }
+
+    await this.cfRequest(
+      cfg,
+      'PUT',
+      `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(appId)}/policies/${encodeURIComponent(policy.id)}`,
+      {
+        ...baseBody,
+        precedence: policy.precedence ?? 1,
+      },
+    );
+  }
+
   private parseAccessPolicyRules(
     policies: Array<{
       decision?: string;
-      include?: Array<{ email?: { email?: string }; email_domain?: { domain?: string } }>;
+      include?: Array<Record<string, unknown>>;
     }>,
   ): { allowedEmails: string[]; allowedEmailDomains: string[] } {
     const emails = new Set<string>();
@@ -842,8 +1112,10 @@ export class CloudflareApiService {
     for (const pol of policies) {
       if (pol.decision && pol.decision !== 'allow') continue;
       for (const rule of pol.include ?? []) {
-        if (rule.email?.email) emails.add(rule.email.email.toLowerCase());
-        if (rule.email_domain?.domain) domains.add(rule.email_domain.domain.toLowerCase());
+        const emailVal = (rule as { email?: { email?: string } }).email?.email;
+        const domainVal = (rule as { email_domain?: { domain?: string } }).email_domain?.domain;
+        if (emailVal) emails.add(emailVal.toLowerCase());
+        if (domainVal) domains.add(domainVal.toLowerCase());
       }
     }
     return {
@@ -852,53 +1124,50 @@ export class CloudflareApiService {
     };
   }
 
-  async listAccessApps(): Promise<CloudflareAccessAppsResponse> {
+  async listAccessApps(
+    panelAud?: string,
+    publicOrigin?: string,
+  ): Promise<CloudflareAccessAppsResponse> {
     const cfg = await this.getStored();
-    if (!cfg || !cfg.apiToken || !cfg.accountId) {
+    if (!cfg || !cfg.apiToken || (!cfg.accountId && !cfg.zoneId)) {
       return { configured: false, permissionError: null, apps: [] };
     }
     try {
-      const rawApps = await this.cfRequest<
-        Array<{
-          id: string;
-          name?: string;
-          domain?: string;
-          type?: string;
-          session_duration?: string;
-          created_at?: string;
-          policies?: Array<{
-            decision?: string;
-            include?: Array<{ email?: { email?: string }; email_domain?: { domain?: string } }>;
-          }>;
-        }>
-      >(cfg, 'GET', `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps?per_page=50`);
+      const mergedEntries = await this.fetchAllAccessAppsRaw(cfg);
 
-      const selfHosted = (rawApps ?? []).filter((a) => !a.type || a.type === 'self_hosted');
+      const selfHosted = mergedEntries.filter(
+        ({ app }) =>
+          !app.type ||
+          app.type === 'self_hosted' ||
+          this.isPanelAccessAppMatch(app, panelAud, publicOrigin),
+      );
       const apps: CloudflareAccessApp[] = await Promise.all(
-        selfHosted.slice(0, 25).map(async (app) => {
+        selfHosted.slice(0, 25).map(async ({ app, scope }) => {
           let policies = app.policies ?? [];
           if (policies.length === 0) {
             try {
-              policies = await this.cfRequest(
-                cfg,
-                'GET',
-                `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies`,
-              );
+              policies = await this.fetchAccessAppPolicies(cfg, app.id, scope);
             } catch {
               policies = [];
             }
           }
           const { allowedEmails, allowedEmailDomains } = this.parseAccessPolicyRules(policies);
+          const isCurrentPanel = this.isPanelAccessAppMatch(app, panelAud, publicOrigin);
+          const hasReusablePolicy = policies.some((p) => Boolean(p.reusable));
+          const displayDomain = app.domain || app.self_hosted_domains?.[0] || '';
           return {
             id: app.id,
-            name: app.name || app.domain || app.id,
-            domain: app.domain || '',
+            name: app.name || displayDomain || app.id,
+            domain: displayDomain,
             type: app.type || 'self_hosted',
             sessionDuration: app.session_duration || '24h',
             allowedEmails,
             allowedEmailDomains,
             policyCount: policies.length,
             createdAt: app.created_at ?? null,
+            scope,
+            isCurrentPanel,
+            hasReusablePolicy,
           };
         }),
       );
@@ -906,14 +1175,19 @@ export class CloudflareApiService {
       return {
         configured: true,
         permissionError: null,
-        apps: apps.sort((a, b) => a.domain.localeCompare(b.domain)),
+        apps: apps.sort((a, b) => {
+          if (Boolean(a.isCurrentPanel) !== Boolean(b.isCurrentPanel)) {
+            return a.isCurrentPanel ? -1 : 1;
+          }
+          return a.domain.localeCompare(b.domain);
+        }),
       };
     } catch (err) {
       if (this.isPermissionError(err)) {
         return {
           configured: true,
           permissionError:
-            'Permissão ausente no token da Cloudflare: adicione "Account → Access: Apps and Policies → Write" para gerenciar proteção SSO.',
+            'Permissão ausente no token da Cloudflare: adicione "Account → Access: Apps and Policies → Edit" (e/ou "Zone → Access: Apps and Policies → Edit") para gerenciar proteção SSO.',
           apps: [],
         };
       }
@@ -926,7 +1200,7 @@ export class CloudflareApiService {
     existingAppId?: string,
   ): Promise<CloudflareAccessApp> {
     const cfg = await this.requireConfig();
-    const cleanDomain = body.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    const cleanDomain = this.normalizeAccessDomain(body.domain);
     const emails = Array.from(new Set(body.allowedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)));
     const domains = Array.from(
       new Set(
@@ -945,95 +1219,154 @@ export class CloudflareApiService {
     ];
 
     let appId = existingAppId;
-    if (!appId) {
-      // Verifica se já existe app Access para esse domínio para evitar conflito 409
-      const existing = await this.listAccessApps().catch(() => ({ apps: [] as CloudflareAccessApp[] }));
-      const match = existing.apps.find((a) => a.domain.toLowerCase() === cleanDomain);
-      if (match) appId = match.id;
-    }
+    let resolvedScope: CfAccessScope | undefined;
+    let existingAppRaw: RawCfAccessApp | null = null;
 
-    let existingAppRaw: Record<string, unknown> | null = null;
-    if (appId) {
-      try {
-        existingAppRaw = await this.cfRequest<Record<string, unknown>>(
-          cfg,
-          'GET',
-          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(appId)}`,
-        );
-      } catch {
-        existingAppRaw = null;
+    if (!appId) {
+      // Verifica se já existe app Access para esse domínio (em Account ou Zone) para evitar conflito 409
+      const allExisting = await this.fetchAllAccessAppsRaw(cfg).catch(() => []);
+      const match = allExisting.find(({ app }) => this.getAppDomains(app).includes(cleanDomain));
+      if (match) {
+        appId = match.app.id;
+        resolvedScope = match.scope;
+        existingAppRaw = match.app;
       }
     }
 
-    const appPayload = {
-      ...(existingAppRaw ?? {}),
-      name: body.name.trim(),
-      domain: cleanDomain,
-      type: 'self_hosted',
-      session_duration: body.sessionDuration,
-    };
-    delete (appPayload as Record<string, unknown>).id;
-    delete (appPayload as Record<string, unknown>).aud;
-    delete (appPayload as Record<string, unknown>).created_at;
-    delete (appPayload as Record<string, unknown>).updated_at;
+    if (appId) {
+      const resolved = await this.resolveAccessAppById(cfg, appId, resolvedScope);
+      if (resolved) {
+        existingAppRaw = resolved.app;
+        resolvedScope = resolved.scope;
+      }
+    }
 
     const isCreate = !appId;
-    const savedApp = appId
-      ? await this.cfRequest<{ id: string; name: string; domain: string; session_duration?: string; created_at?: string }>(
+    let activeScope: CfAccessScope = resolvedScope ?? 'account';
+    let savedApp: RawCfAccessApp;
+
+    if (appId) {
+      const prevDomain = this.normalizeAccessDomain(existingAppRaw?.domain);
+      const prevSession = existingAppRaw?.session_duration || '24h';
+      const metadataChanged =
+        !existingAppRaw ||
+        (existingAppRaw.name ?? '').trim() !== body.name.trim() ||
+        prevDomain !== cleanDomain ||
+        prevSession !== body.sessionDuration;
+
+      if (!metadataChanged && existingAppRaw) {
+        savedApp = existingAppRaw;
+      } else {
+        const appPayload: Record<string, unknown> = {
+          ...(existingAppRaw ?? {}),
+          name: body.name.trim(),
+          domain: cleanDomain,
+          type: existingAppRaw?.type || 'self_hosted',
+          session_duration: body.sessionDuration,
+        };
+        delete appPayload.id;
+        delete appPayload.uid;
+        delete appPayload.aud;
+        delete appPayload.created_at;
+        delete appPayload.updated_at;
+
+        // Formata referências de políticas reutilizáveis ao atualizar metadados do app (sem enviar blocos expandidos)
+        if (Array.isArray(existingAppRaw?.policies)) {
+          const reusableRefs = existingAppRaw.policies
+            .filter((p) => p?.id && p.reusable)
+            .map((p) => ({
+              id: p.id,
+              ...(typeof p.precedence === 'number' ? { precedence: p.precedence } : {}),
+            }));
+          if (reusableRefs.length > 0) {
+            appPayload.policies = reusableRefs;
+          } else {
+            delete appPayload.policies;
+          }
+        }
+
+        if (prevDomain && prevDomain !== cleanDomain) {
+          delete appPayload.destinations;
+          if (Array.isArray(existingAppRaw?.self_hosted_domains)) {
+            appPayload.self_hosted_domains = Array.from(
+              new Set(
+                existingAppRaw.self_hosted_domains.map((d) =>
+                  this.normalizeAccessDomain(d) === prevDomain ? cleanDomain : d,
+                ),
+              ),
+            );
+          }
+        }
+
+        savedApp = await this.cfRequest<RawCfAccessApp>(
           cfg,
           'PUT',
-          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(appId)}`,
-          appPayload,
-        )
-      : await this.cfRequest<{ id: string; name: string; domain: string; session_duration?: string; created_at?: string }>(
-          cfg,
-          'POST',
-          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps`,
+          `${this.accessScopePrefix(cfg, activeScope)}/apps/${encodeURIComponent(appId)}`,
           appPayload,
         );
+      }
+    } else {
+      const createPayload = {
+        name: body.name.trim(),
+        domain: cleanDomain,
+        type: 'self_hosted',
+        session_duration: body.sessionDuration,
+      };
+      try {
+        savedApp = await this.cfRequest<RawCfAccessApp>(
+          cfg,
+          'POST',
+          `${this.accessScopePrefix(cfg, 'account')}/apps`,
+          createPayload,
+        );
+        activeScope = 'account';
+      } catch (err) {
+        if (this.isPermissionError(err) && cfg.zoneId) {
+          savedApp = await this.cfRequest<RawCfAccessApp>(
+            cfg,
+            'POST',
+            `${this.accessScopePrefix(cfg, 'zone')}/apps`,
+            createPayload,
+          );
+          activeScope = 'zone';
+        } else {
+          throw err;
+        }
+      }
+    }
 
     try {
-      // Sincroniza política Allow do aplicativo (sem engolir erros do GET de políticas)
-      const existingPolicies = await this.cfRequest<
-        Array<{
-          id: string;
-          decision?: string;
-          name?: string;
-          precedence?: number;
-          exclude?: unknown[];
-          require?: unknown[];
-          include?: Array<Record<string, unknown>>;
-        }>
-      >(
+      const existingPolicies = await this.fetchAccessAppPolicies(
         cfg,
-        'GET',
-        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies`,
+        savedApp.id,
+        activeScope,
+        existingAppRaw?.policies,
       );
 
       const allowPolicy = existingPolicies.find((p) => p.decision === 'allow');
       const maxPrecedence = existingPolicies.reduce((m, p) => Math.max(m, p.precedence ?? 0), 0);
-      const policyPayload = {
-        name: allowPolicy?.name || 'Acesso Autorizado (VM Control)',
-        decision: 'allow',
-        precedence: allowPolicy?.precedence ?? maxPrecedence + 1,
-        include: includeRules,
-        ...(allowPolicy?.exclude ? { exclude: allowPolicy.exclude } : {}),
-        ...(allowPolicy?.require ? { require: allowPolicy.require } : {}),
-      };
 
       if (allowPolicy) {
-        await this.cfRequest(
-          cfg,
-          'PUT',
-          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies/${encodeURIComponent(allowPolicy.id)}`,
-          policyPayload,
-        );
+        // Preserva eventuais regras avançadas (ex: service_token, group, ip) na política existente
+        const preservedNonEmailRules = (allowPolicy.include ?? []).filter((r) => {
+          const rec = r as { email?: unknown; email_domain?: unknown };
+          return !rec.email && !rec.email_domain;
+        });
+        await this.updateAllowPolicy(cfg, savedApp.id, activeScope, allowPolicy, [
+          ...preservedNonEmailRules,
+          ...includeRules,
+        ]);
       } else {
         await this.cfRequest(
           cfg,
           'POST',
-          `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(savedApp.id)}/policies`,
-          policyPayload,
+          `${this.accessScopePrefix(cfg, activeScope)}/apps/${encodeURIComponent(savedApp.id)}/policies`,
+          {
+            name: 'Acesso Autorizado (VM Control)',
+            decision: 'allow',
+            precedence: maxPrecedence + 1,
+            include: includeRules,
+          },
         );
       }
 
@@ -1041,17 +1374,19 @@ export class CloudflareApiService {
         id: savedApp.id,
         name: savedApp.name || body.name.trim(),
         domain: savedApp.domain || cleanDomain,
-        type: 'self_hosted',
+        type: savedApp.type || 'self_hosted',
         sessionDuration: savedApp.session_duration || body.sessionDuration,
         allowedEmails: emails,
         allowedEmailDomains: domains,
         policyCount: Math.max(1, existingPolicies.length),
         createdAt: savedApp.created_at ?? null,
+        scope: activeScope,
+        hasReusablePolicy: Boolean(allowPolicy?.reusable),
       };
     } catch (err) {
       // Evita deixar aplicativo Access órfão sem política (bloqueando todo tráfego)
       if (isCreate && savedApp.id) {
-        await this.deleteAccessApp(savedApp.id).catch(() => undefined);
+        await this.deleteAccessApp(savedApp.id, activeScope).catch(() => undefined);
       }
       throw err;
     }
@@ -1061,33 +1396,33 @@ export class CloudflareApiService {
     cfg: StoredCfConfig,
     panelAud?: string,
     publicOrigin?: string,
-  ): Promise<{ id: string; name: string; domain: string; aud?: string } | null> {
-    const rawApps = await this.cfRequest<
-      Array<{ id: string; name?: string; domain?: string; aud?: string; type?: string }>
-    >(cfg, 'GET', `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps?per_page=100`);
-
+  ): Promise<{
+    id: string;
+    name: string;
+    domain: string;
+    aud?: string;
+    scope: CfAccessScope;
+    inlinePolicies?: RawCfAccessPolicy[];
+  } | null> {
+    const entries = await this.fetchAllAccessAppsRaw(cfg);
     const cleanAud = (panelAud ?? '').trim();
-    let targetHost = '';
-    if (publicOrigin?.trim()) {
-      try {
-        targetHost = new URL(publicOrigin.trim()).hostname.toLowerCase();
-      } catch {
-        targetHost = '';
-      }
-    }
+    const targetHost = this.extractOriginHostname(publicOrigin);
 
     const match =
-      (cleanAud ? rawApps.find((a) => a.aud && a.aud.trim() === cleanAud) : undefined) ??
+      (cleanAud ? entries.find(({ app }) => app.aud && app.aud.trim() === cleanAud) : undefined) ??
       (targetHost
-        ? rawApps.find((a) => (a.domain ?? '').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') === targetHost)
+        ? entries.find(({ app }) => this.getAppDomains(app).includes(targetHost))
         : undefined);
 
     if (!match) return null;
+    const displayDomain = match.app.domain || match.app.self_hosted_domains?.[0] || targetHost;
     return {
-      id: match.id,
-      name: match.name || match.domain || match.id,
-      domain: match.domain || targetHost,
-      aud: match.aud,
+      id: match.app.id,
+      name: match.app.name || displayDomain || match.app.id,
+      domain: displayDomain,
+      aud: match.app.aud,
+      scope: match.scope,
+      inlinePolicies: match.app.policies,
     };
   }
 
@@ -1096,7 +1431,7 @@ export class CloudflareApiService {
     publicOrigin?: string,
   ): Promise<CloudflareAccessSyncStatus> {
     const cfg = await this.getStored();
-    if (!cfg || !cfg.apiToken || !cfg.accountId) {
+    if (!cfg || !cfg.apiToken || (!cfg.accountId && !cfg.zoneId)) {
       return { configured: false, panelAppFound: false, appName: null, policyName: null };
     }
     try {
@@ -1104,17 +1439,18 @@ export class CloudflareApiService {
       if (!app) {
         return { configured: true, panelAppFound: false, appName: null, policyName: null };
       }
-      const policies = await this.cfRequest<Array<{ id: string; decision?: string; name?: string }>>(
-        cfg,
-        'GET',
-        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies`,
-      ).catch(() => []);
+      const policies =
+        app.inlinePolicies && app.inlinePolicies.length > 0
+          ? app.inlinePolicies
+          : await this.fetchAccessAppPolicies(cfg, app.id, app.scope).catch(() => []);
       const allowPol = policies.find((p) => p.decision === 'allow');
       return {
         configured: true,
         panelAppFound: true,
         appName: app.name,
         policyName: allowPol?.name ?? null,
+        scope: app.scope,
+        reusablePolicy: Boolean(allowPol?.reusable),
       };
     } catch {
       return { configured: true, panelAppFound: false, appName: null, policyName: null };
@@ -1133,7 +1469,7 @@ export class CloudflareApiService {
     mergeEmails?: string[];
   }): Promise<CloudflareAccessSyncResult> {
     const cfg = await this.getStored();
-    if (!cfg || !cfg.apiToken || !cfg.accountId) {
+    if (!cfg || !cfg.apiToken || (!cfg.accountId && !cfg.zoneId)) {
       return {
         attempted: false,
         synced: false,
@@ -1152,24 +1488,15 @@ export class CloudflareApiService {
           appName: null,
           policyName: null,
           message:
-            'Aplicativo do painel não encontrado no Cloudflare Access (confira CF_ACCESS_AUD / PUBLIC_ORIGIN).',
+            'Aplicativo do painel não encontrado no Cloudflare Access (confira CF_ACCESS_AUD / PUBLIC_ORIGIN e permissões Access do token).',
         };
       }
 
-      const policies = await this.cfRequest<
-        Array<{
-          id: string;
-          name?: string;
-          decision?: string;
-          precedence?: number;
-          include?: Array<Record<string, unknown>>;
-          exclude?: Array<Record<string, unknown>>;
-          require?: Array<Record<string, unknown>>;
-        }>
-      >(
+      const policies = await this.fetchAccessAppPolicies(
         cfg,
-        'GET',
-        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies`,
+        app.id,
+        app.scope,
+        app.inlinePolicies,
       );
 
       const allowPolicies = policies.filter((p) => p.decision === 'allow');
@@ -1197,19 +1524,7 @@ export class CloudflareApiService {
                 message: `Política "${pol.name || 'Allow'}" ficaria sem regras — remoção no Cloudflare Access ignorada por segurança.`,
               };
             }
-            await this.cfRequest(
-              cfg,
-              'PUT',
-              `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies/${encodeURIComponent(pol.id)}`,
-              {
-                name: pol.name || 'Acesso Admin',
-                decision: 'allow',
-                precedence: pol.precedence ?? 1,
-                include: nextInclude,
-                ...(pol.exclude ? { exclude: pol.exclude } : {}),
-                ...(pol.require ? { require: pol.require } : {}),
-              },
-            );
+            await this.updateAllowPolicy(cfg, app.id, app.scope, pol, nextInclude);
             removedAny = true;
             touchedPolicyName = pol.name ?? touchedPolicyName;
           }
@@ -1261,19 +1576,7 @@ export class CloudflareApiService {
           }
         }
         if (addedCount > 0) {
-          await this.cfRequest(
-            cfg,
-            'PUT',
-            `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies/${encodeURIComponent(primary.id)}`,
-            {
-              name: primary.name || 'Acesso Admin',
-              decision: 'allow',
-              precedence: primary.precedence ?? 1,
-              include: curInclude,
-              ...(primary.exclude ? { exclude: primary.exclude } : {}),
-              ...(primary.require ? { require: primary.require } : {}),
-            },
-          );
+          await this.updateAllowPolicy(cfg, app.id, app.scope, primary, curInclude);
         }
         return {
           attempted: true,
@@ -1287,12 +1590,12 @@ export class CloudflareApiService {
         };
       }
 
-      // Se o app ainda não tinha política Allow, cria uma
+      // Se o app ainda não tinha política Allow, cria uma no mesmo escopo do app
       const maxPrecedence = policies.reduce((m, p) => Math.max(m, p.precedence ?? 0), 0);
       await this.cfRequest(
         cfg,
         'POST',
-        `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(app.id)}/policies`,
+        `${this.accessScopePrefix(cfg, app.scope)}/apps/${encodeURIComponent(app.id)}/policies`,
         {
           name: 'Acesso Admin (VM Control)',
           decision: 'allow',
@@ -1315,19 +1618,36 @@ export class CloudflareApiService {
         appName: null,
         policyName: null,
         message: this.isPermissionError(err)
-          ? 'Permissão "Account → Access: Apps and Policies → Write" ausente no token da Cloudflare.'
+          ? 'Permissão "Account → Access: Apps and Policies → Edit" ausente no token da Cloudflare.'
           : msg,
       };
     }
   }
 
-  async deleteAccessApp(appId: string): Promise<void> {
+  async deleteAccessApp(appId: string, preferredScope?: CfAccessScope): Promise<void> {
     const cfg = await this.requireConfig();
-    await this.cfRequest(
-      cfg,
-      'DELETE',
-      `/accounts/${encodeURIComponent(cfg.accountId)}/access/apps/${encodeURIComponent(appId)}`,
-    );
+    const order: CfAccessScope[] =
+      preferredScope === 'zone' ? ['zone', 'account'] : ['account', 'zone'];
+    let lastErr: unknown = null;
+
+    for (const scope of order) {
+      if (scope === 'account' && !cfg.accountId) continue;
+      if (scope === 'zone' && !cfg.zoneId) continue;
+      try {
+        await this.cfRequest(
+          cfg,
+          'DELETE',
+          `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(appId)}`,
+        );
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (!this.isScopeFallbackError(err)) {
+          throw err;
+        }
+      }
+    }
+    if (lastErr) throw lastErr;
   }
 
   // --- FIREWALL / IP ACCESS RULES NA BORDA ---

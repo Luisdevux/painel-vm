@@ -96,6 +96,8 @@ export const CloudflareAccessSyncStatusSchema = z.object({
   panelAppFound: z.boolean(),
   appName: z.string().nullable(),
   policyName: z.string().nullable(),
+  scope: z.enum(['account', 'zone']).optional(),
+  reusablePolicy: z.boolean().optional(),
 });
 
 export const AllowedEmailsResponseSchema = z.object({
