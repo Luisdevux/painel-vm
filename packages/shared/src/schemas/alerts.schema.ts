@@ -16,6 +16,31 @@ export const AlertMetricTypeSchema = z.enum([
   'ssh_login',
 ]);
 
+export const AlertRemediationActionSchema = z.enum([
+  'none',
+  'disk_crictl_prune',
+  'disk_journal_vacuum',
+  'systemd_restart',
+  'k8s_rollout_restart',
+  'docker_restart',
+]);
+
+export const AlertRemediationConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  action: AlertRemediationActionSchema.default('none'),
+  target: z.string().trim().max(160).nullable().default(null),
+  cooldownMinutes: z.number().int().min(15).max(1_440).default(30),
+  maxExecutionsPerDay: z.number().int().min(1).max(10).default(3),
+});
+
+export const AlertRemediationResultSchema = z.object({
+  action: AlertRemediationActionSchema,
+  target: z.string().nullable(),
+  ok: z.boolean(),
+  summary: z.string(),
+  executedAt: z.string().datetime(),
+});
+
 export const AlertChannelViewSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -60,9 +85,12 @@ export const AlertRuleSchema = z.object({
   cooldownMinutes: z.number().int().min(1).max(1_440),
   targetFilter: z.string().nullable(),
   notifyOnRecovery: z.boolean(),
+  remediation: AlertRemediationConfigSchema.optional(),
   active: z.boolean(),
   lastTriggeredAt: z.string().datetime().nullable(),
   lastResolvedAt: z.string().datetime().nullable(),
+  lastRemediation: AlertRemediationResultSchema.nullable().optional(),
+  remediationsToday: z.number().int().nonnegative().optional(),
 });
 
 export const CreateAlertRuleBodySchema = z.object({
@@ -75,6 +103,7 @@ export const CreateAlertRuleBodySchema = z.object({
   cooldownMinutes: z.number().int().min(1).max(1_440).default(15),
   targetFilter: z.string().trim().max(120).nullable().optional(),
   notifyOnRecovery: z.boolean().default(true),
+  remediation: AlertRemediationConfigSchema.optional(),
 });
 
 export const UpdateAlertRuleBodySchema = z.object({
@@ -86,6 +115,7 @@ export const UpdateAlertRuleBodySchema = z.object({
   cooldownMinutes: z.number().int().min(1).max(1_440).optional(),
   targetFilter: z.string().trim().max(120).nullable().optional(),
   notifyOnRecovery: z.boolean().optional(),
+  remediation: AlertRemediationConfigSchema.optional(),
 });
 
 export const AlertEventSchema = z.object({
@@ -98,6 +128,7 @@ export const AlertEventSchema = z.object({
   message: z.string(),
   value: z.number().nullable(),
   notifiedChannels: z.array(z.string()),
+  remediationResult: AlertRemediationResultSchema.nullable().optional(),
   ts: z.string().datetime(),
 });
 
@@ -118,6 +149,9 @@ export const AlertChannelTestResultSchema = z.object({
 export type AlertChannelType = z.infer<typeof AlertChannelTypeSchema>;
 export type AlertSeverity = z.infer<typeof AlertSeveritySchema>;
 export type AlertMetricType = z.infer<typeof AlertMetricTypeSchema>;
+export type AlertRemediationAction = z.infer<typeof AlertRemediationActionSchema>;
+export type AlertRemediationConfig = z.infer<typeof AlertRemediationConfigSchema>;
+export type AlertRemediationResult = z.infer<typeof AlertRemediationResultSchema>;
 export type AlertChannelView = z.infer<typeof AlertChannelViewSchema>;
 export type CreateAlertChannelBody = z.infer<typeof CreateAlertChannelBodySchema>;
 export type UpdateAlertChannelBody = z.infer<typeof UpdateAlertChannelBodySchema>;

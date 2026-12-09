@@ -9,6 +9,8 @@ import type {
   MetricsRange,
   UpdateAlertChannelBody,
   UpdateAlertRuleBody,
+  UpdateHealthCheckBody,
+  UpdateStatusPageConfigBody,
 } from '@vmcontrol/shared';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
@@ -213,6 +215,44 @@ export function useCreateHealthCheckMutation() {
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao cadastrar endpoint.');
+    },
+  });
+}
+
+export function useUpdateHealthCheckMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: UpdateHealthCheckBody }) =>
+      monitoringApi.updateHealthCheck(id, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.healthChecks });
+      toast.success('Endpoint atualizado.');
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao atualizar endpoint.');
+    },
+  });
+}
+
+export function useStatusPageConfig() {
+  return useQuery({
+    queryKey: queryKeys.monitoring.statusPageConfig,
+    queryFn: monitoringApi.getStatusPageConfig,
+  });
+}
+
+export function useUpdateStatusPageConfigMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateStatusPageConfigBody) => monitoringApi.updateStatusPageConfig(body),
+    onSuccess: (saved) => {
+      qc.setQueryData(queryKeys.monitoring.statusPageConfig, saved);
+      toast.success('Configuração da Status Page salva.');
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiClientError ? err.message : 'Erro ao salvar configuração da Status Page.',
+      );
     },
   });
 }

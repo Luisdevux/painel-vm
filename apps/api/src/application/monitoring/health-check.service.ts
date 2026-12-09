@@ -8,6 +8,12 @@ import type {
   HealthCheckListResponse,
   HealthCheckSample,
   HealthCheckTargetView,
+  PublicStatusIncident,
+  PublicStatusPageResponse,
+  PublicStatusService,
+  StatusPageConfig,
+  UpdateHealthCheckBody,
+  UpdateStatusPageConfigBody,
 } from '@vmcontrol/shared';
 import { DbUnavailableError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
@@ -15,6 +21,7 @@ import { HealthCheckTargetModel } from '../../infrastructure/database/models/hea
 import { PanelSettingModel } from '../../infrastructure/database/models/panel-setting.model.js';
 import { ServiceHealthModel } from '../../infrastructure/database/models/service-health.model.js';
 import type { MongoManager } from '../../infrastructure/database/mongo.js';
+import type { EncryptedSettingsService } from '../../infrastructure/security/encrypted-settings.service.js';
 import type { K8sConfigNetworkService } from '../k8s/k8s-config-network.service.js';
 import type { CloudflareApiService } from './cloudflare-api.service.js';
 
@@ -23,20 +30,31 @@ interface TargetRecord {
   name: string;
   url: string;
   enabled: boolean;
+  publicVisible: boolean;
 }
 
 export interface HealthCheckDiscoveryDeps {
   publicOrigin?: string;
   cloudflareApi?: CloudflareApiService;
   k8sConfigNet?: K8sConfigNetworkService;
+  vault?: EncryptedSettingsService;
 }
+
+const STATUS_PAGE_VAULT_KEY = 'monitoring.statusPage.v1';
+const DEFAULT_STATUS_PAGE_CONFIG: StatusPageConfig = {
+  enabled: false,
+  title: 'Status dos Serviços',
+  subtitle: 'Monitoramento contínuo de disponibilidade e latência.',
+  customMessage: null,
+  showIncidentHistory: true,
+};
 
 function buildInitialDefaultTargets(publicOrigin?: string): Array<Omit<TargetRecord, 'id'>> {
   if (!publicOrigin?.trim()) return [];
   try {
     const parsed = assertSafeHealthCheckUrl(publicOrigin.trim());
     const normalized = parsed.toString().replace(/\/$/, '');
-    return [{ name: 'Painel VM', url: normalized, enabled: true }];
+    return [{ name: 'Painel VM', url: normalized, enabled: true, publicVisible: false }];
   } catch {
     // Em dev (localhost/IP privado), inicia sem alvos externos chumbados
     return [];
@@ -45,6 +63,7 @@ function buildInitialDefaultTargets(publicOrigin?: string): Array<Omit<TargetRec
 
 const MAX_MEMORY_SAMPLES_PER_TARGET = 48;
 const LIST_CACHE_TTL_MS = 20_000;
+const PUBLIC_STATUS_CACHE_TTL_MS = 15_000;
 
 const HC_RANGE_MS: Record<HealthCheckHistoryRange, number> = {
   '24h': 24 * 60 * 60 * 1000,
@@ -68,16 +87,20 @@ export class HealthCheckService {
   private readonly memoryTargets: TargetRecord[];
   private readonly memorySamples = new Map<string, HealthCheckSample[]>();
   private cachedList: { tsMs: number; value: HealthCheckListResponse } | null = null;
+  private cachedPublicStatus: { tsMs: number; value: PublicStatusPageResponse } | null = null;
+  private memoryStatusPageConfig: StatusPageConfig = { ...DEFAULT_STATUS_PAGE_CONFIG };
   private timer: NodeJS.Timeout | null = null;
   private seededChecked = false;
 
   private invalidateListCache(): void {
     this.cachedList = null;
+    this.cachedPublicStatus = null;
   }
 
   resetAfterDatabaseChange(): void {
     this.seededChecked = false;
     this.cachedList = null;
+    this.cachedPublicStatus = null;
   }
 
   constructor(
@@ -144,6 +167,7 @@ export class HealthCheckService {
             name: d.name,
             url: d.url,
             enabled: d.enabled,
+            publicVisible: Boolean(d.publicVisible),
           })),
         };
       } catch {
@@ -235,6 +259,7 @@ export class HealthCheckService {
         name: body.name,
         url: normalizedUrl,
         enabled: body.enabled,
+        publicVisible: Boolean(body.publicVisible),
       });
       const sample = await this.probeUrl(normalizedUrl);
       await this.persistSample(normalizedUrl, sample);
@@ -244,6 +269,7 @@ export class HealthCheckService {
         name: created.name,
         url: created.url,
         enabled: created.enabled,
+        publicVisible: Boolean(created.publicVisible),
         latest: sample,
         uptime24hPercent: sample.ok ? 100 : 0,
         avgLatencyMs: sample.latencyMs,
@@ -255,6 +281,316 @@ export class HealthCheckService {
       }
       throw err;
     }
+  }
+
+  async updateTarget(id: string, body: UpdateHealthCheckBody): Promise<HealthCheckTargetView> {
+    if (this.mongo.isConnected()) {
+      const update: Partial<{ name: string; enabled: boolean; publicVisible: boolean }> = {};
+      if (body.name !== undefined) update.name = body.name.trim();
+      if (body.enabled !== undefined) update.enabled = body.enabled;
+      if (body.publicVisible !== undefined) update.publicVisible = body.publicVisible;
+
+      const updated = await HealthCheckTargetModel.findByIdAndUpdate(
+        id,
+        { $set: update },
+        { new: true },
+      ).lean();
+      if (!updated) {
+        throw new NotFoundError('Alvo de health-check não encontrado.');
+      }
+      this.invalidateListCache();
+      const list = await this.listWithStatus(true);
+      const view = list.targets.find((t) => t.id === id);
+      if (view) return view;
+      return {
+        id: String(updated._id),
+        name: updated.name,
+        url: updated.url,
+        enabled: updated.enabled,
+        publicVisible: Boolean(updated.publicVisible),
+        latest: null,
+        uptime24hPercent: null,
+        avgLatencyMs: null,
+        history: [],
+      };
+    }
+
+    const mem = this.memoryTargets.find((t) => t.id === id);
+    if (!mem) {
+      throw new NotFoundError('Alvo de health-check não encontrado.');
+    }
+    if (body.name !== undefined) mem.name = body.name.trim();
+    if (body.enabled !== undefined) mem.enabled = body.enabled;
+    if (body.publicVisible !== undefined) mem.publicVisible = body.publicVisible;
+    this.invalidateListCache();
+    const list = await this.listWithStatus(true);
+    const view = list.targets.find((t) => t.id === id);
+    if (!view) {
+      throw new NotFoundError('Alvo de health-check não encontrado.');
+    }
+    return view;
+  }
+
+  async getStatusPageConfig(): Promise<StatusPageConfig> {
+    if (this.discovery.vault) {
+      const stored = await this.discovery.vault.getSecret<Partial<StatusPageConfig> | null>(
+        STATUS_PAGE_VAULT_KEY,
+        null,
+      );
+      if (stored && typeof stored === 'object') {
+        return {
+          enabled: Boolean(stored.enabled),
+          title:
+            typeof stored.title === 'string' && stored.title.trim()
+              ? stored.title.trim().slice(0, 80)
+              : DEFAULT_STATUS_PAGE_CONFIG.title,
+          subtitle:
+            typeof stored.subtitle === 'string'
+              ? stored.subtitle.trim().slice(0, 180)
+              : DEFAULT_STATUS_PAGE_CONFIG.subtitle,
+          customMessage:
+            typeof stored.customMessage === 'string' && stored.customMessage.trim()
+              ? stored.customMessage.trim().slice(0, 300)
+              : null,
+          showIncidentHistory:
+            stored.showIncidentHistory !== undefined
+              ? Boolean(stored.showIncidentHistory)
+              : DEFAULT_STATUS_PAGE_CONFIG.showIncidentHistory,
+        };
+      }
+    }
+    return { ...this.memoryStatusPageConfig };
+  }
+
+  async updateStatusPageConfig(body: UpdateStatusPageConfigBody): Promise<StatusPageConfig> {
+    const current = await this.getStatusPageConfig();
+    const next: StatusPageConfig = {
+      enabled: body.enabled ?? current.enabled,
+      title: body.title !== undefined ? body.title.trim() : current.title,
+      subtitle: body.subtitle !== undefined ? body.subtitle.trim() : current.subtitle,
+      customMessage:
+        body.customMessage !== undefined
+          ? body.customMessage && body.customMessage.trim()
+            ? body.customMessage.trim()
+            : null
+          : current.customMessage,
+      showIncidentHistory: body.showIncidentHistory ?? current.showIncidentHistory,
+    };
+    this.memoryStatusPageConfig = next;
+    if (this.discovery.vault) {
+      await this.discovery.vault.setSecret(STATUS_PAGE_VAULT_KEY, next);
+    }
+    this.cachedPublicStatus = null;
+    return next;
+  }
+
+  async getPublicStatusPage(forceRefresh = false): Promise<PublicStatusPageResponse> {
+    const now = Date.now();
+    if (
+      !forceRefresh &&
+      this.cachedPublicStatus &&
+      now - this.cachedPublicStatus.tsMs < PUBLIC_STATUS_CACHE_TTL_MS
+    ) {
+      return this.cachedPublicStatus.value;
+    }
+
+    const config = await this.getStatusPageConfig();
+    const generatedAt = new Date(now).toISOString();
+    if (!config.enabled) {
+      const disabledResp: PublicStatusPageResponse = {
+        enabled: false,
+        title: config.title,
+        subtitle: config.subtitle,
+        customMessage: null,
+        overallStatus: 'unknown',
+        generatedAt,
+        services: [],
+        incidents: [],
+      };
+      this.cachedPublicStatus = { tsMs: now, value: disabledResp };
+      return disabledResp;
+    }
+
+    const list = await this.listWithStatus(forceRefresh);
+    const visibleTargets = list.targets.filter((t) => t.enabled && t.publicVisible);
+
+    // Agrega SLA 7d em uma única query para todos os alvos públicos
+    const sla7dByUrl = new Map<string, number>();
+    if (this.mongo.isConnected() && visibleTargets.length > 0) {
+      try {
+        const since7d = new Date(now - 7 * 24 * 60 * 60 * 1000);
+        const agg7d = await ServiceHealthModel.aggregate<{
+          _id: string;
+          total: number;
+          okCount: number;
+        }>([
+          {
+            $match: {
+              'meta.kind': 'http',
+              'meta.target': { $in: visibleTargets.map((t) => t.url) },
+              ts: { $gte: since7d },
+            },
+          },
+          {
+            $group: {
+              _id: '$meta.target',
+              total: { $sum: 1 },
+              okCount: { $sum: { $cond: ['$ok', 1, 0] } },
+            },
+          },
+        ]);
+        for (const row of agg7d) {
+          if (row.total > 0) {
+            sla7dByUrl.set(row._id, Number(((row.okCount / row.total) * 100).toFixed(2)));
+          }
+        }
+      } catch {
+        // fallback para uptime24hPercent
+      }
+    }
+
+    const services: PublicStatusService[] = visibleTargets.map((target) => {
+      let displayHost = target.name;
+      try {
+        displayHost = new URL(target.url).host;
+      } catch {
+        displayHost = target.name;
+      }
+
+      let status: PublicStatusService['status'] = 'unknown';
+      if (target.latest) {
+        if (!target.latest.ok) {
+          status = 'down';
+        } else if (target.latest.latencyMs >= 3000) {
+          status = 'degraded';
+        } else {
+          status = 'operational';
+        }
+      }
+
+      return {
+        id: target.id,
+        name: target.name,
+        displayHost,
+        status,
+        latencyMs: target.latest?.latencyMs ?? null,
+        uptime24hPercent: target.uptime24hPercent,
+        sla7dPercent: sla7dByUrl.get(target.url) ?? target.uptime24hPercent,
+        bars: target.history.slice(-30).map((s) => ({
+          ts: s.ts,
+          ok: s.ok,
+          latencyMs: s.latencyMs,
+        })),
+      };
+    });
+
+    const incidents: PublicStatusIncident[] = [];
+    if (config.showIncidentHistory) {
+      for (const target of visibleTargets) {
+        const failed = target.history.filter((s) => !s.ok).slice(-5);
+        for (const sample of failed) {
+          incidents.push({
+            serviceName: target.name,
+            ts: sample.ts,
+            statusCode: sample.statusCode,
+            summary:
+              sample.statusCode && sample.statusCode >= 400
+                ? `Resposta HTTP ${sample.statusCode}`
+                : 'Serviço indisponível ou timeout',
+          });
+        }
+      }
+      incidents.sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+    }
+
+    let overallStatus: PublicStatusPageResponse['overallStatus'] = 'unknown';
+    if (services.length > 0) {
+      const hasDown = services.some((s) => s.status === 'down');
+      const hasDegraded = services.some((s) => s.status === 'degraded');
+      const hasKnown = services.some((s) => s.status !== 'unknown');
+      if (hasDown) overallStatus = 'outage';
+      else if (hasDegraded) overallStatus = 'degraded';
+      else if (hasKnown) overallStatus = 'operational';
+    }
+
+    const result: PublicStatusPageResponse = {
+      enabled: true,
+      title: config.title,
+      subtitle: config.subtitle,
+      customMessage: config.customMessage,
+      overallStatus,
+      generatedAt,
+      services,
+      incidents: incidents.slice(0, 12),
+    };
+    this.cachedPublicStatus = { tsMs: now, value: result };
+    return result;
+  }
+
+  async exportTargetsForTransfer(): Promise<
+    Array<{ name: string; url: string; enabled: boolean; publicVisible: boolean }>
+  > {
+    const { targets } = await this.getTargets();
+    return targets.map((t) => ({
+      name: t.name,
+      url: t.url,
+      enabled: t.enabled,
+      publicVisible: t.publicVisible,
+    }));
+  }
+
+  async importTargetsFromTransfer(
+    items: Array<{ name: string; url: string; enabled: boolean; publicVisible?: boolean }>,
+  ): Promise<{ imported: number; updated: number; skipped: number }> {
+    let imported = 0;
+    let updated = 0;
+    let skipped = 0;
+    for (const item of items) {
+      let normalizedUrl: string;
+      try {
+        normalizedUrl = assertSafeHealthCheckUrl(item.url).toString().replace(/\/$/, '');
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      if (this.mongo.isConnected()) {
+        const existing = await HealthCheckTargetModel.findOne({ url: normalizedUrl });
+        if (existing) {
+          existing.name = item.name.trim().slice(0, 80) || existing.name;
+          existing.enabled = Boolean(item.enabled);
+          if (item.publicVisible !== undefined) existing.publicVisible = Boolean(item.publicVisible);
+          await existing.save();
+          updated += 1;
+        } else {
+          await HealthCheckTargetModel.create({
+            name: item.name.trim().slice(0, 80),
+            url: normalizedUrl,
+            enabled: Boolean(item.enabled),
+            publicVisible: Boolean(item.publicVisible),
+          });
+          imported += 1;
+        }
+      } else {
+        const existing = this.memoryTargets.find((t) => t.url === normalizedUrl);
+        if (existing) {
+          existing.name = item.name.trim().slice(0, 80) || existing.name;
+          existing.enabled = Boolean(item.enabled);
+          if (item.publicVisible !== undefined) existing.publicVisible = Boolean(item.publicVisible);
+          updated += 1;
+        } else {
+          this.memoryTargets.push({
+            id: crypto.randomUUID(),
+            name: item.name.trim().slice(0, 80),
+            url: normalizedUrl,
+            enabled: Boolean(item.enabled),
+            publicVisible: Boolean(item.publicVisible),
+          });
+          imported += 1;
+        }
+      }
+    }
+    this.invalidateListCache();
+    return { imported, updated, skipped };
   }
 
   async deleteTarget(id: string): Promise<void> {
@@ -380,6 +716,7 @@ export class HealthCheckService {
           name: target.name,
           url: target.url,
           enabled: target.enabled,
+          publicVisible: target.publicVisible,
           latest,
           uptime24hPercent: Number(((mongoStat.okCount / mongoStat.total) * 100).toFixed(1)),
           avgLatencyMs: mongoStat.avgLatencyMs,
@@ -402,6 +739,7 @@ export class HealthCheckService {
         name: target.name,
         url: target.url,
         enabled: target.enabled,
+        publicVisible: target.publicVisible,
         latest,
         uptime24hPercent,
         avgLatencyMs,

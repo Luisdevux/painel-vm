@@ -15,3 +15,4 @@ export * from './schemas/backups.schema.js';
 export * from './schemas/databases.schema.js';
 export * from './schemas/deploy.schema.js';
 export * from './schemas/buckets.schema.js';
+export * from './schemas/logs.schema.js';

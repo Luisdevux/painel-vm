@@ -1,5 +1,19 @@
-import { useState, type FormEvent } from 'react';
-import { BarChart3, ExternalLink, Globe, Loader2, Play, Plus, Radar, Trash2, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  BarChart3,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  Loader2,
+  Play,
+  Plus,
+  Radar,
+  Radio,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -18,6 +32,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
 import { cn } from '@/core/utils/cn';
 import { formatDateTime } from '@/core/utils/format';
@@ -28,6 +43,9 @@ import {
   useHealthCheckHistory,
   useHealthChecks,
   useRunHealthChecksMutation,
+  useStatusPageConfig,
+  useUpdateHealthCheckMutation,
+  useUpdateStatusPageConfigMutation,
 } from '../hooks/use-monitoring';
 
 export function HealthChecksPanel() {
@@ -35,7 +53,10 @@ export function HealthChecksPanel() {
   const { data, isLoading, isError, error, refetch, isFetching } = useHealthChecks();
   const runNow = useRunHealthChecksMutation();
   const createTarget = useCreateHealthCheckMutation();
+  const updateTarget = useUpdateHealthCheckMutation();
   const deleteTarget = useDeleteHealthCheckMutation();
+  const statusPageQuery = useStatusPageConfig();
+  const saveStatusPage = useUpdateStatusPageConfigMutation();
 
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -43,6 +64,22 @@ export function HealthChecksPanel() {
   const [historyRange, setHistoryRange] = useState<HealthCheckHistoryRange>('24h');
   const [discovering, setDiscovering] = useState(false);
   const [discovered, setDiscovered] = useState<HealthCheckDiscoveredCandidate[] | null>(null);
+
+  const [spEnabled, setSpEnabled] = useState(false);
+  const [spTitle, setSpTitle] = useState('Status dos Serviços');
+  const [spSubtitle, setSpSubtitle] = useState('Monitoramento contínuo de disponibilidade e latência.');
+  const [spMessage, setSpMessage] = useState('');
+  const [spShowIncidents, setSpShowIncidents] = useState(true);
+  const [showStatusSettings, setShowStatusSettings] = useState(false);
+
+  useEffect(() => {
+    if (!statusPageQuery.data) return;
+    setSpEnabled(statusPageQuery.data.enabled);
+    setSpTitle(statusPageQuery.data.title);
+    setSpSubtitle(statusPageQuery.data.subtitle);
+    setSpMessage(statusPageQuery.data.customMessage ?? '');
+    setSpShowIncidents(statusPageQuery.data.showIncidentHistory);
+  }, [statusPageQuery.data]);
 
   const historyQuery = useHealthCheckHistory(expandedId, historyRange);
 
@@ -65,7 +102,7 @@ export function HealthChecksPanel() {
     e.preventDefault();
     if (!name.trim() || !url.trim()) return;
     createTarget.mutate(
-      { name: name.trim(), url: url.trim(), enabled: true },
+      { name: name.trim(), url: url.trim(), enabled: true, publicVisible: false },
       {
         onSuccess: () => {
           setName('');
@@ -75,7 +112,130 @@ export function HealthChecksPanel() {
     );
   };
 
+  const handleSaveStatusPage = (e: FormEvent) => {
+    e.preventDefault();
+    saveStatusPage.mutate({
+      enabled: spEnabled,
+      title: spTitle.trim() || 'Status dos Serviços',
+      subtitle: spSubtitle.trim(),
+      customMessage: spMessage.trim() ? spMessage.trim() : null,
+      showIncidentHistory: spShowIncidents,
+    });
+  };
+
+  const publicVisibleCount = (data?.targets ?? []).filter((t) => t.publicVisible).length;
+
   return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Radio className="h-4 w-4 text-sky-500" />
+              Status Page Pública (<code className="font-mono text-xs">/status</code>)
+            </CardTitle>
+            <CardDescription>
+              Publique um painel somente leitura sem login apenas para os serviços marcados como públicos abaixo ({publicVisibleCount} selecionado{publicVisibleCount === 1 ? '' : 's'}).
+            </CardDescription>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Badge variant={statusPageQuery.data?.enabled ? 'success' : 'secondary'}>
+              {statusPageQuery.data?.enabled ? 'Ativa' : 'Desativada'}
+            </Badge>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setShowStatusSettings((v) => !v)}
+            >
+              {showStatusSettings ? 'Ocultar opções' : 'Configurar'}
+            </Button>
+            <Button size="sm" variant="outline" asChild>
+              <a href="/status" target="_blank" rel="noreferrer">
+                <ExternalLink className="h-3.5 w-3.5" /> Abrir /status
+              </a>
+            </Button>
+          </div>
+        </CardHeader>
+
+        {showStatusSettings && (
+          <CardContent className="border-t pt-4">
+            <form onSubmit={handleSaveStatusPage} className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2.5">
+                <div>
+                  <p className="text-sm font-medium">Ativar Status Page Pública</p>
+                  <p className="text-xs text-muted-foreground">
+                    Quando ativa, <code className="font-mono">/status</code> e{' '}
+                    <code className="font-mono">/api/public/status</code> ficam acessíveis sem sessão.
+                  </p>
+                </div>
+                <Switch checked={spEnabled} onCheckedChange={setSpEnabled} aria-label="Ativar Status Page Pública" />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium" htmlFor="sp-title">
+                    Título da página
+                  </label>
+                  <Input
+                    id="sp-title"
+                    value={spTitle}
+                    onChange={(e) => setSpTitle(e.target.value)}
+                    maxLength={80}
+                    placeholder="Status dos Serviços"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium" htmlFor="sp-subtitle">
+                    Subtítulo
+                  </label>
+                  <Input
+                    id="sp-subtitle"
+                    value={spSubtitle}
+                    onChange={(e) => setSpSubtitle(e.target.value)}
+                    maxLength={180}
+                    placeholder="Monitoramento contínuo de disponibilidade"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="sp-msg">
+                  Aviso operacional (opcional — ex.: janela de manutenção)
+                </label>
+                <Input
+                  id="sp-msg"
+                  value={spMessage}
+                  onChange={(e) => setSpMessage(e.target.value)}
+                  maxLength={300}
+                  placeholder="Deixe vazio para não exibir banner de aviso"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Switch
+                    checked={spShowIncidents}
+                    onCheckedChange={setSpShowIncidents}
+                    aria-label="Exibir eventos recentes de falha na página pública"
+                  />
+                  Exibir histórico sanitizado de quedas nas últimas 24h
+                </label>
+                <Button type="submit" size="sm" disabled={saveStatusPage.isPending}>
+                  <Save className="h-3.5 w-3.5" />
+                  {saveStatusPage.isPending ? 'Salvando...' : 'Salvar Status Page (PIN)'}
+                </Button>
+              </div>
+
+              <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-muted-foreground">
+                <strong className="text-foreground">Dica Cloudflare Access:</strong> se o domínio do painel exigir login Zero Trust na raiz, crie uma regra <em>Bypass</em> no Cloudflare Access para os caminhos{' '}
+                <code className="font-mono">/status</code> e{' '}
+                <code className="font-mono">/api/public/status</code> (ou exponha via subdomínio dedicado).
+              </p>
+            </form>
+          </CardContent>
+        )}
+      </Card>
+
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -196,6 +356,7 @@ export function HealthChecksPanel() {
                               name: cand.name,
                               url: cand.url,
                               enabled: true,
+                              publicVisible: false,
                             })
                           }
                         >
@@ -278,6 +439,32 @@ export function HealthChecksPanel() {
                           SLA 24h: {target.uptime24hPercent !== null ? `${target.uptime24hPercent}%` : '—'}
                         </div>
                       </div>
+                      <Button
+                        variant={target.publicVisible ? 'secondary' : 'outline'}
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        disabled={updateTarget.isPending}
+                        onClick={() =>
+                          updateTarget.mutate({
+                            id: target.id,
+                            body: { publicVisible: !target.publicVisible },
+                          })
+                        }
+                        title={
+                          target.publicVisible
+                            ? 'Visível na Status Page pública /status (clique para ocultar)'
+                            : 'Oculto na Status Page pública /status (clique para exibir)'
+                        }
+                      >
+                        {target.publicVisible ? (
+                          <Eye className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
+                        )}
+                        <span className="hidden sm:inline">
+                          {target.publicVisible ? 'Público' : 'Privado'}
+                        </span>
+                      </Button>
                       <Button
                         variant={isExpanded ? 'default' : 'outline'}
                         size="sm"
@@ -435,5 +622,6 @@ export function HealthChecksPanel() {
         )}
       </CardContent>
     </Card>
+    </div>
   );
 }

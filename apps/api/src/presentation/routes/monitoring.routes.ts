@@ -25,10 +25,14 @@ import {
   HealthCheckListResponseSchema,
   HealthCheckTargetViewSchema,
   PublishCloudflareAppBodySchema,
+  PublicStatusPageResponseSchema,
   PurgeCloudflareCacheBodySchema,
   SaveCloudflareApiConfigBodySchema,
   SaveCloudflareTunnelRoutesBodySchema,
+  StatusPageConfigSchema,
   UpdateCloudflareZoneSettingsBodySchema,
+  UpdateHealthCheckBodySchema,
+  UpdateStatusPageConfigBodySchema,
   UpsertCloudflareAccessAppBodySchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
@@ -500,6 +504,65 @@ export async function registerMonitoringRoutes(
     },
   );
 
+  typed.patch(
+    '/api/monitoring/health-checks/:id',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ id: z.string().min(1).max(80) }),
+        body: UpdateHealthCheckBodySchema,
+        response: { 200: HealthCheckTargetViewSchema },
+      },
+    },
+    async (request) => {
+      const updated = await deps.healthChecks.updateTarget(request.params.id, request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.healthcheck.update',
+        resource: 'healthcheck',
+        target: updated.url,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: request.body,
+      });
+      return updated;
+    },
+  );
+
+  typed.get(
+    '/api/monitoring/status-page/config',
+    {
+      schema: { response: { 200: StatusPageConfigSchema } },
+    },
+    async () => deps.healthChecks.getStatusPageConfig(),
+  );
+
+  typed.put(
+    '/api/monitoring/status-page/config',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: UpdateStatusPageConfigBodySchema,
+        response: { 200: StatusPageConfigSchema },
+      },
+    },
+    async (request) => {
+      const saved = await deps.healthChecks.updateStatusPageConfig(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.status_page.update',
+        resource: 'status-page',
+        target: saved.enabled ? 'enabled' : 'disabled',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { enabled: saved.enabled, title: saved.title },
+      });
+      return saved;
+    },
+  );
+
   typed.delete(
     '/api/monitoring/health-checks/:id',
     {
@@ -539,6 +602,25 @@ export async function registerMonitoringRoutes(
         ip: request.ip,
       });
       return deps.healthChecks.listWithStatus();
+    },
+  );
+}
+
+export async function registerPublicStatusRoutes(
+  app: FastifyInstance,
+  deps: { healthChecks: HealthCheckService },
+): Promise<void> {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  typed.get(
+    '/api/public/status',
+    {
+      config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+      schema: { response: { 200: PublicStatusPageResponseSchema } },
+    },
+    async (_request, reply) => {
+      reply.header('Cache-Control', 'public, max-age=15');
+      return deps.healthChecks.getPublicStatusPage();
     },
   );
 }

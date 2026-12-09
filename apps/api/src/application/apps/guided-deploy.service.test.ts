@@ -222,6 +222,7 @@ describe('GuidedDeployService', () => {
       name: 'meu-n8n',
       url: 'https://n8n.exemplo.com',
       enabled: true,
+      publicVisible: false,
     });
   });
 

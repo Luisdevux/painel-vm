@@ -30,12 +30,19 @@ import type {
   MetricsHistoryResponse,
   MetricsRange,
   PublishCloudflareAppBody,
+  PublicStatusPageResponse,
   PurgeCloudflareCacheBody,
   SaveCloudflareApiConfigBody,
+  StatusPageConfig,
   TopConsumersResponse,
+  UnifiedLogQueryBody,
+  UnifiedLogQueryResponse,
+  UnifiedLogSourcesResponse,
   UpdateAlertChannelBody,
   UpdateAlertRuleBody,
   UpdateCloudflareZoneSettingsBody,
+  UpdateHealthCheckBody,
+  UpdateStatusPageConfigBody,
   UpsertCloudflareAccessAppBody,
 } from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
@@ -119,9 +126,18 @@ export const monitoringApi = {
     ),
   createHealthCheck: (body: CreateHealthCheckBody) =>
     apiClient.post<HealthCheckTargetView>('/api/monitoring/health-checks', body),
+  updateHealthCheck: (id: string, body: UpdateHealthCheckBody) =>
+    apiClient.patch<HealthCheckTargetView>(
+      `/api/monitoring/health-checks/${encodeURIComponent(id)}`,
+      body,
+    ),
   deleteHealthCheck: (id: string) =>
     apiClient.delete<{ ok: boolean }>(`/api/monitoring/health-checks/${id}`),
   runHealthChecks: () => apiClient.post<HealthCheckListResponse>('/api/monitoring/health-checks/run'),
+  getStatusPageConfig: () => apiClient.get<StatusPageConfig>('/api/monitoring/status-page/config'),
+  updateStatusPageConfig: (body: UpdateStatusPageConfigBody) =>
+    apiClient.put<StatusPageConfig>('/api/monitoring/status-page/config', body),
+  getPublicStatus: () => apiClient.get<PublicStatusPageResponse>('/api/public/status'),
   getAlerts: () => apiClient.get<AlertsOverviewResponse>('/api/monitoring/alerts'),
   evaluateAlerts: () => apiClient.post<AlertsOverviewResponse>('/api/monitoring/alerts/evaluate'),
   createAlertChannel: (body: CreateAlertChannelBody) =>
@@ -140,4 +156,7 @@ export const monitoringApi = {
     apiClient.patch<AlertRule>(`/api/monitoring/alerts/rules/${encodeURIComponent(id)}`, body),
   deleteAlertRule: (id: string) =>
     apiClient.delete<{ ok: boolean }>(`/api/monitoring/alerts/rules/${encodeURIComponent(id)}`),
+  getLogSources: () => apiClient.get<UnifiedLogSourcesResponse>('/api/logs/sources'),
+  queryLogs: (body: UnifiedLogQueryBody) =>
+    apiClient.post<UnifiedLogQueryResponse>('/api/logs/query', body),
 };

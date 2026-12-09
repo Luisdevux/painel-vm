@@ -763,6 +763,7 @@ export class GuidedDeployService {
               name: req.name,
               url: publicUrl,
               enabled: true,
+              publicVisible: false,
             });
             steps.push({
               step: 'Monitoramento SLA (Health-Check)',

@@ -76,6 +76,7 @@ export const HealthCheckTargetViewSchema = z.object({
   name: z.string(),
   url: z.string().url(),
   enabled: z.boolean(),
+  publicVisible: z.boolean().default(false),
   latest: HealthCheckSampleSchema.nullable(),
   uptime24hPercent: z.number().nullable(),
   avgLatencyMs: z.number().nullable().optional(),
@@ -107,6 +108,68 @@ export const CreateHealthCheckBodySchema = z.object({
   name: z.string().trim().min(1, 'Nome obrigatório').max(80),
   url: z.string().trim().url('URL inválida'),
   enabled: z.boolean().default(true),
+  publicVisible: z.boolean().default(false),
+});
+
+export const UpdateHealthCheckBodySchema = z.object({
+  name: z.string().trim().min(1, 'Nome obrigatório').max(80).optional(),
+  enabled: z.boolean().optional(),
+  publicVisible: z.boolean().optional(),
+});
+
+export const StatusPageConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  title: z.string().trim().min(1).max(80).default('Status dos Serviços'),
+  subtitle: z
+    .string()
+    .trim()
+    .max(180)
+    .default('Monitoramento contínuo de disponibilidade e latência.'),
+  customMessage: z.string().trim().max(300).nullable().default(null),
+  showIncidentHistory: z.boolean().default(true),
+});
+
+export const UpdateStatusPageConfigBodySchema = z.object({
+  enabled: z.boolean().optional(),
+  title: z.string().trim().min(1, 'Título obrigatório').max(80).optional(),
+  subtitle: z.string().trim().max(180).optional(),
+  customMessage: z.string().trim().max(300).nullable().optional(),
+  showIncidentHistory: z.boolean().optional(),
+});
+
+export const PublicStatusBarSchema = z.object({
+  ts: z.string().datetime(),
+  ok: z.boolean(),
+  latencyMs: z.number().nonnegative(),
+});
+
+export const PublicStatusServiceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  displayHost: z.string(),
+  status: z.enum(['operational', 'degraded', 'down', 'unknown']),
+  latencyMs: z.number().nonnegative().nullable(),
+  uptime24hPercent: z.number().nullable(),
+  sla7dPercent: z.number().nullable(),
+  bars: z.array(PublicStatusBarSchema),
+});
+
+export const PublicStatusIncidentSchema = z.object({
+  serviceName: z.string(),
+  ts: z.string().datetime(),
+  statusCode: z.number().int().nullable(),
+  summary: z.string(),
+});
+
+export const PublicStatusPageResponseSchema = z.object({
+  enabled: z.boolean(),
+  title: z.string(),
+  subtitle: z.string(),
+  customMessage: z.string().nullable(),
+  overallStatus: z.enum(['operational', 'degraded', 'outage', 'unknown']),
+  generatedAt: z.string().datetime(),
+  services: z.array(PublicStatusServiceSchema),
+  incidents: z.array(PublicStatusIncidentSchema),
 });
 
 export const HealthCheckDiscoveredCandidateSchema = z.object({
@@ -335,6 +398,13 @@ export type HealthCheckHistoryRange = z.infer<typeof HealthCheckHistoryRangeSche
 export type HealthCheckHistoryResponse = z.infer<typeof HealthCheckHistoryResponseSchema>;
 export type HealthCheckListResponse = z.infer<typeof HealthCheckListResponseSchema>;
 export type CreateHealthCheckBody = z.infer<typeof CreateHealthCheckBodySchema>;
+export type UpdateHealthCheckBody = z.infer<typeof UpdateHealthCheckBodySchema>;
+export type StatusPageConfig = z.infer<typeof StatusPageConfigSchema>;
+export type UpdateStatusPageConfigBody = z.infer<typeof UpdateStatusPageConfigBodySchema>;
+export type PublicStatusBar = z.infer<typeof PublicStatusBarSchema>;
+export type PublicStatusService = z.infer<typeof PublicStatusServiceSchema>;
+export type PublicStatusIncident = z.infer<typeof PublicStatusIncidentSchema>;
+export type PublicStatusPageResponse = z.infer<typeof PublicStatusPageResponseSchema>;
 export type HealthCheckDiscoveredCandidate = z.infer<typeof HealthCheckDiscoveredCandidateSchema>;
 export type HealthCheckDiscoverResponse = z.infer<typeof HealthCheckDiscoverResponseSchema>;
 export type CloudflareApiConfigPublic = z.infer<typeof CloudflareApiConfigPublicSchema>;

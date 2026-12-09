@@ -5,25 +5,34 @@ import type {
   AlertChannelView,
   AlertEvent,
   AlertMetricType,
+  AlertRemediationConfig,
+  AlertRemediationResult,
   AlertRule,
   AlertSeverity,
   AlertsOverviewResponse,
   CreateAlertChannelBody,
   CreateAlertRuleBody,
+  K8sWorkloadKind,
   UpdateAlertChannelBody,
   UpdateAlertRuleBody,
 } from '@vmcontrol/shared';
 import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import { assertValidDockerId } from '../../domain/policies/docker-validators.js';
+import { assertSafeSystemdUnit } from '../../domain/policies/host-validators.js';
+import { assertValidK8sName } from '../../domain/policies/k8s-validators.js';
 import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
 import { AlertEventModel } from '../../infrastructure/database/models/alert-event.model.js';
 import type { MongoManager } from '../../infrastructure/database/mongo.js';
 import { maskSecretValue, maskWebhookUrl } from '../../infrastructure/security/crypto-vault.js';
 import type { EncryptedSettingsService } from '../../infrastructure/security/encrypted-settings.service.js';
+import type { AuditService } from '../audit/audit.service.js';
+import type { DockerService } from '../docker/docker.service.js';
 import type { NetworkSecurityService } from '../host/network-security.service.js';
 import type { SystemdService } from '../host/systemd.service.js';
 import type { K8sWorkloadService } from '../k8s/k8s-workload.service.js';
 import type { MetricsCollector } from '../metrics/metrics.collector.js';
 import type { CloudflareMonitorService } from './cloudflare.service.js';
+import type { DiskService } from './disk.service.js';
 import type { HealthCheckService } from './health-check.service.js';
 
 interface StoredAlertChannel {
@@ -53,6 +62,7 @@ interface StoredAlertRule {
   cooldownMinutes: number;
   targetFilter: string | null;
   notifyOnRecovery: boolean;
+  remediation?: AlertRemediationConfig;
 }
 
 interface RuleRuntimeState {
@@ -61,7 +71,29 @@ interface RuleRuntimeState {
   lastTriggeredAt: string | null;
   lastResolvedAt: string | null;
   lastNotifiedMs: number;
+  lastRemediationMs: number;
+  remediationDayKey: string;
+  remediationsToday: number;
+  lastRemediation: AlertRemediationResult | null;
 }
+
+const PROTECTED_REMEDIATION_UNITS = new Set([
+  'ssh.service',
+  'sshd.service',
+  'networking.service',
+  'systemd-networkd.service',
+  'vmcontrol.service',
+  'ufw.service',
+  'iptables.service',
+]);
+
+const DEFAULT_REMEDIATION: AlertRemediationConfig = {
+  enabled: false,
+  action: 'none',
+  target: null,
+  cooldownMinutes: 30,
+  maxExecutionsPerDay: 3,
+};
 
 const VAULT_CHANNELS_KEY = 'alerts.channels.v1';
 const VAULT_RULES_KEY = 'alerts.rules.v1';
@@ -179,6 +211,9 @@ export interface AlertsServiceDeps {
   systemd: SystemdService;
   k8sWorkloads: K8sWorkloadService;
   networkSecurity: NetworkSecurityService;
+  disk?: DiskService;
+  docker?: DockerService;
+  audit?: AuditService;
 }
 
 export class AlertsService {
@@ -274,12 +309,110 @@ export class AlertsService {
 
   private toRuleView(rule: StoredAlertRule): AlertRule {
     const rt = this.runtimeState.get(rule.id);
+    const todayKey = new Date().toISOString().slice(0, 10);
     return {
       ...rule,
+      remediation: rule.remediation ?? { ...DEFAULT_REMEDIATION },
       active: rt?.active ?? false,
       lastTriggeredAt: rt?.lastTriggeredAt ?? null,
       lastResolvedAt: rt?.lastResolvedAt ?? null,
+      lastRemediation: rt?.lastRemediation ?? null,
+      remediationsToday: rt && rt.remediationDayKey === todayKey ? rt.remediationsToday : 0,
     };
+  }
+
+  private normalizeAndValidateRemediation(
+    raw?: AlertRemediationConfig,
+  ): AlertRemediationConfig {
+    if (!raw || !raw.enabled || raw.action === 'none') {
+      return {
+        enabled: false,
+        action: 'none',
+        target: null,
+        cooldownMinutes: raw?.cooldownMinutes ?? 30,
+        maxExecutionsPerDay: raw?.maxExecutionsPerDay ?? 3,
+      };
+    }
+
+    const cooldownMinutes = Math.min(1_440, Math.max(15, Math.round(raw.cooldownMinutes || 30)));
+    const maxExecutionsPerDay = Math.min(10, Math.max(1, Math.round(raw.maxExecutionsPerDay || 3)));
+    const target = raw.target?.trim() || null;
+
+    if (raw.action === 'disk_crictl_prune' || raw.action === 'disk_journal_vacuum') {
+      return {
+        enabled: true,
+        action: raw.action,
+        target: null,
+        cooldownMinutes,
+        maxExecutionsPerDay,
+      };
+    }
+
+    if (raw.action === 'systemd_restart') {
+      if (!target) {
+        throw new ValidationError('Informe o nome do serviço systemd para auto-remediação.');
+      }
+      const unit = assertSafeSystemdUnit(target.endsWith('.service') ? target : `${target}.service`);
+      if (PROTECTED_REMEDIATION_UNITS.has(unit.toLowerCase())) {
+        throw new ValidationError(
+          `A unit crítica "${unit}" é bloqueada para auto-remediação (proteção anti-lockout).`,
+        );
+      }
+      return {
+        enabled: true,
+        action: raw.action,
+        target: unit,
+        cooldownMinutes,
+        maxExecutionsPerDay,
+      };
+    }
+
+    if (raw.action === 'k8s_rollout_restart') {
+      if (!target) {
+        throw new ValidationError(
+          'Informe o alvo K8s no formato namespace/deployment/nome (ex.: rotardv-prod/deployment/api).',
+        );
+      }
+      const parts = target.split('/').map((s) => s.trim());
+      if (parts.length !== 3) {
+        throw new ValidationError(
+          'Alvo K8s inválido. Use o formato namespace/kind/nome (ex.: app/deployment/web).',
+        );
+      }
+      const [ns, kindRaw, name] = parts as [string, string, string];
+      assertValidK8sName(ns, 'namespace');
+      assertValidK8sName(name, 'workload');
+      if (ns === 'kube-system') {
+        throw new ValidationError('O namespace kube-system é bloqueado para auto-remediação.');
+      }
+      const kind = kindRaw.toLowerCase();
+      if (kind !== 'deployment' && kind !== 'statefulset' && kind !== 'daemonset') {
+        throw new ValidationError('Kind K8s deve ser deployment, statefulset ou daemonset.');
+      }
+      return {
+        enabled: true,
+        action: raw.action,
+        target: `${ns}/${kind}/${name}`,
+        cooldownMinutes,
+        maxExecutionsPerDay,
+      };
+    }
+
+    if (raw.action === 'docker_restart') {
+      if (!target) {
+        throw new ValidationError('Informe o nome ou ID do container Docker para auto-remediação.');
+      }
+      assertValidDockerId(target, 'container');
+      return {
+        enabled: true,
+        action: raw.action,
+        target,
+        cooldownMinutes,
+        maxExecutionsPerDay,
+      };
+    }
+
+    throw new ValidationError(`Ação de auto-remediação não suportada: ${String(raw.action)}`);
   }
 
   async getOverview(): Promise<AlertsOverviewResponse> {
@@ -418,6 +551,7 @@ export class AlertsService {
     if (rules.length >= 50) {
       throw new ValidationError('Limite máximo de 50 regras de alerta atingido.');
     }
+    const remediation = this.normalizeAndValidateRemediation(body.remediation);
     const created: StoredAlertRule = {
       id: crypto.randomUUID(),
       name: body.name,
@@ -429,6 +563,7 @@ export class AlertsService {
       cooldownMinutes: body.cooldownMinutes,
       targetFilter: body.targetFilter?.trim() || null,
       notifyOnRecovery: body.notifyOnRecovery,
+      remediation,
     };
     rules.push(created);
     await this.saveRules(rules);
@@ -440,6 +575,10 @@ export class AlertsService {
     const idx = rules.findIndex((r) => r.id === id);
     if (idx === -1) throw new NotFoundError('Regra de alerta não encontrada.');
     const current = rules[idx]!;
+    const remediation =
+      body.remediation !== undefined
+        ? this.normalizeAndValidateRemediation(body.remediation)
+        : current.remediation;
     const updated: StoredAlertRule = {
       ...current,
       name: body.name ?? current.name,
@@ -453,6 +592,7 @@ export class AlertsService {
           ? body.targetFilter?.trim() || null
           : current.targetFilter,
       notifyOnRecovery: body.notifyOnRecovery ?? current.notifyOnRecovery,
+      remediation,
     };
     rules[idx] = updated;
     await this.saveRules(rules);
@@ -730,18 +870,127 @@ export class AlertsService {
     }
   }
 
+  private async tryAutoRemediation(
+    rule: StoredAlertRule,
+    state: RuleRuntimeState,
+    nowMs: number,
+  ): Promise<AlertRemediationResult | null> {
+    const rem = rule.remediation;
+    if (!rem?.enabled || rem.action === 'none') return null;
+
+    const todayKey = new Date(nowMs).toISOString().slice(0, 10);
+    if (state.remediationDayKey !== todayKey) {
+      state.remediationDayKey = todayKey;
+      state.remediationsToday = 0;
+    }
+
+    const remCooldownMs = Math.max(15, rem.cooldownMinutes) * 60 * 1000;
+    if (state.lastRemediationMs > 0 && nowMs - state.lastRemediationMs < remCooldownMs) {
+      return null;
+    }
+    if (state.remediationsToday >= rem.maxExecutionsPerDay) {
+      return null;
+    }
+
+    state.lastRemediationMs = nowMs;
+    state.remediationsToday += 1;
+
+    const executedAt = new Date(nowMs).toISOString();
+    let ok = false;
+    let summary = '';
+
+    try {
+      switch (rem.action) {
+        case 'disk_crictl_prune': {
+          if (!this.deps.disk) throw new Error('Serviço de disco indisponível.');
+          const res = await this.deps.disk.cleanup('images');
+          ok = res.ok;
+          summary = res.messages.join(' ') || `crictl prune concluído (${res.imagesRemoved} imagem(ns)).`;
+          break;
+        }
+        case 'disk_journal_vacuum': {
+          if (!this.deps.disk) throw new Error('Serviço de disco indisponível.');
+          const res = await this.deps.disk.cleanup('journal');
+          ok = res.ok;
+          summary = res.messages.join(' ') || 'Limpeza de journald concluída.';
+          break;
+        }
+        case 'systemd_restart': {
+          const unit = rem.target;
+          if (!unit) throw new Error('Unit systemd não especificada.');
+          await this.deps.systemd.performAction(unit, 'restart');
+          ok = true;
+          summary = `Serviço systemd "${unit}" reiniciado automaticamente.`;
+          break;
+        }
+        case 'k8s_rollout_restart': {
+          const parts = (rem.target ?? '').split('/');
+          if (parts.length !== 3) throw new Error('Alvo K8s inválido.');
+          const [ns, kind, name] = parts as [string, K8sWorkloadKind, string];
+          await this.deps.k8sWorkloads.restartWorkload(kind, ns, name);
+          ok = true;
+          summary = `Rollout restart disparado em ${ns}/${kind}/${name}.`;
+          break;
+        }
+        case 'docker_restart': {
+          if (!this.deps.docker) throw new Error('Serviço Docker indisponível.');
+          const container = rem.target;
+          if (!container) throw new Error('Container Docker não especificado.');
+          await this.deps.docker.containerAction(container, 'restart');
+          ok = true;
+          summary = `Container Docker "${container}" reiniciado automaticamente.`;
+          break;
+        }
+      }
+    } catch (err) {
+      ok = false;
+      summary = err instanceof Error ? err.message : 'Falha desconhecida ao executar auto-remediação.';
+    }
+
+    const result: AlertRemediationResult = {
+      action: rem.action,
+      target: rem.target,
+      ok,
+      summary: summary.slice(0, 300),
+      executedAt,
+    };
+    state.lastRemediation = result;
+
+    if (this.deps.audit) {
+      await this.deps.audit
+        .record({
+          actorEmail: 'system:auto-remediation',
+          action: `alerts.remediation.${rem.action}`,
+          resource: 'alerts',
+          target: rem.target ?? rule.name,
+          elevated: true,
+          status: ok ? 'success' : 'error',
+          ip: '127.0.0.1',
+          metadata: { ruleId: rule.id, ruleName: rule.name, summary: result.summary },
+        })
+        .catch(() => undefined);
+    }
+
+    return result;
+  }
+
   private async processEvaluation(
     rule: StoredAlertRule,
     res: { breached: boolean; value: number | null; message: string },
     channels: StoredAlertChannel[],
     nowMs: number,
   ): Promise<void> {
+    const todayKey = new Date(nowMs).toISOString().slice(0, 10);
     const state = this.runtimeState.get(rule.id) ?? {
       breachSinceMs: null,
       active: false,
       lastTriggeredAt: null,
       lastResolvedAt: null,
       lastNotifiedMs: 0,
+      lastRemediationMs: 0,
+      remediationDayKey: todayKey,
+      remediationsToday: 0,
+      lastRemediation: null,
     };
 
     const nowIso = new Date(nowMs).toISOString();
@@ -764,12 +1013,17 @@ export class AlertsService {
         if (rule.metric === 'ssh_login') {
           state.breachSinceMs = null;
         }
+        const remediationResult = await this.tryAutoRemediation(rule, state, nowMs);
+        const enrichedMessage = remediationResult
+          ? `${res.message} [Auto-remediação ${remediationResult.ok ? 'OK' : 'FALHOU'}: ${remediationResult.summary}]`
+          : res.message;
+
         const notified = await this.broadcast(channels, {
           ruleName: rule.name,
           metric: rule.metric,
           severity: rule.severity,
           state: 'firing',
-          message: res.message,
+          message: enrichedMessage,
           value: res.value,
           ts: nowIso,
         });
@@ -780,9 +1034,10 @@ export class AlertsService {
           metric: rule.metric,
           severity: rule.severity,
           state: 'firing',
-          message: res.message,
+          message: enrichedMessage,
           value: res.value,
           notifiedChannels: notified,
+          remediationResult,
           ts: nowIso,
         });
       }
@@ -995,6 +1250,7 @@ export class AlertsService {
           message: event.message,
           value: event.value,
           notifiedChannels: event.notifiedChannels,
+          remediationResult: event.remediationResult ?? null,
           ts: new Date(event.ts),
         });
       } catch {
@@ -1017,6 +1273,7 @@ export class AlertsService {
           message: d.message,
           value: d.value ?? null,
           notifiedChannels: d.notifiedChannels ?? [],
+          remediationResult: d.remediationResult ?? null,
           ts: d.ts.toISOString(),
         }));
       } catch {
@@ -1024,5 +1281,53 @@ export class AlertsService {
       }
     }
     return this.memoryEvents.slice(0, limit);
+  }
+
+  async exportForTransfer(includeSecrets: boolean): Promise<{
+    rules: StoredAlertRule[];
+    channels: StoredAlertChannel[];
+  }> {
+    const [rules, channels] = await Promise.all([this.loadRules(), this.loadChannels()]);
+    return {
+      rules,
+      channels: includeSecrets ? channels : [],
+    };
+  }
+
+  async importFromTransfer(payload: {
+    rules?: StoredAlertRule[];
+    channels?: StoredAlertChannel[];
+  }): Promise<{ rulesRestored: number; channelsRestored: number }> {
+    let rulesRestored = 0;
+    let channelsRestored = 0;
+    if (Array.isArray(payload.rules) && payload.rules.length > 0) {
+      const sanitizedRules = payload.rules.slice(0, 50).map((r) => ({
+        ...r,
+        id: r.id || crypto.randomUUID(),
+        remediation: this.normalizeAndValidateRemediation(r.remediation),
+      }));
+      await this.saveRules(sanitizedRules);
+      this.runtimeState.clear();
+      rulesRestored = sanitizedRules.length;
+    }
+    if (Array.isArray(payload.channels) && payload.channels.length > 0) {
+      const sanitizedChannels: StoredAlertChannel[] = [];
+      for (const ch of payload.channels.slice(0, 20)) {
+        try {
+          this.validateChannelPayload(ch.type, ch);
+          sanitizedChannels.push({
+            ...ch,
+            id: ch.id || crypto.randomUUID(),
+          });
+        } catch {
+          // ignora canal inválido
+        }
+      }
+      if (sanitizedChannels.length > 0) {
+        await this.saveChannels(sanitizedChannels);
+        channelsRestored = sanitizedChannels.length;
+      }
+    }
+    return { rulesRestored, channelsRestored };
   }
 }

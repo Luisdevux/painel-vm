@@ -176,6 +176,58 @@ export class DockerEngineClient {
   }
 
   /**
+   * Lê snapshot limitado de logs de container (follow=0) para consulta e busca unificada.
+   */
+  async getContainerLogsSnapshot(
+    containerId: string,
+    tail = 200,
+    sinceEpochSec?: number,
+    timeoutMs = 8_000,
+  ): Promise<Buffer> {
+    const safeTail = Math.max(10, Math.min(500, tail));
+    const sinceQuery =
+      sinceEpochSec && Number.isFinite(sinceEpochSec) ? `&since=${Math.floor(sinceEpochSec)}` : '';
+    const maxBytes = 1024 * 1024;
+
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const req = http.request(
+        {
+          socketPath: this.socketPath,
+          path: `/containers/${encodeURIComponent(containerId)}/logs?follow=0&stdout=1&stderr=1&timestamps=1&tail=${safeTail}${sinceQuery}`,
+          method: 'GET',
+          headers: { Host: 'docker' },
+          timeout: timeoutMs,
+        },
+        (res: IncomingMessage) => {
+          const status = res.statusCode ?? 500;
+          res.on('data', (c: Buffer) => {
+            if (total < maxBytes) {
+              chunks.push(c.subarray(0, maxBytes - total));
+              total += c.byteLength;
+            }
+          });
+          res.on('error', (err) => reject(err));
+          res.on('end', () => {
+            const buf = Buffer.concat(chunks);
+            if (status >= 200 && status < 300) {
+              resolve(buf);
+              return;
+            }
+            reject(new AppError(status, 'COMMAND_FAILED', buf.toString('utf8').slice(0, 200)));
+          });
+        },
+      );
+      req.on('timeout', () => {
+        req.destroy(new AppError(504, 'COMMAND_FAILED', 'Timeout ao ler logs do container Docker.'));
+      });
+      req.on('error', (err) => reject(err));
+      req.end();
+    });
+  }
+
+  /**
    * Abre stream contínuo de logs de container (GET /containers/{id}/logs?follow=1&stdout=1&stderr=1).
    */
   openLogsStream(

@@ -8,13 +8,28 @@ import {
   Send,
   ShieldAlert,
   Trash2,
+  Wrench,
 } from 'lucide-react';
-import type { AlertChannelType, AlertMetricType, AlertSeverity } from '@vmcontrol/shared';
+import type {
+  AlertChannelType,
+  AlertMetricType,
+  AlertRemediationAction,
+  AlertRule,
+  AlertSeverity,
+} from '@vmcontrol/shared';
 import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTablePagination } from '@/components/ui/data-table-pagination';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -48,6 +63,28 @@ const EVENT_ONLY_METRICS = new Set<AlertMetricType>([
   'systemd_unit_failed',
 ]);
 
+const REMEDIATION_LABELS: Record<AlertRemediationAction, string> = {
+  none: 'Nenhuma (somente notificar)',
+  disk_crictl_prune: 'Limpar imagens containerd não usadas (crictl prune)',
+  disk_journal_vacuum: 'Compactar logs systemd journald',
+  systemd_restart: 'Reiniciar serviço systemd',
+  k8s_rollout_restart: 'Rollout Restart em Workload K8s',
+  docker_restart: 'Reiniciar container Docker',
+};
+
+const REMEDIATION_NEEDS_TARGET = new Set<AlertRemediationAction>([
+  'systemd_restart',
+  'k8s_rollout_restart',
+  'docker_restart',
+]);
+
+function getRemediationPlaceholder(action: AlertRemediationAction): string {
+  if (action === 'systemd_restart') return 'Ex: nginx.service';
+  if (action === 'k8s_rollout_restart') return 'namespace/deployment/nome (ex: app/deployment/api)';
+  if (action === 'docker_restart') return 'Nome ou ID do container (ex: meu-app)';
+  return '';
+}
+
 export function AlertsPanel() {
   const confirm = useConfirm();
   const { data, isLoading, isError, error, refetch, isFetching } = useAlertsOverview();
@@ -80,6 +117,54 @@ export function AlertsPanel() {
   const [ruleDuration, setRuleDuration] = useState('60');
   const [ruleCooldown, setRuleCooldown] = useState('15');
   const [ruleFilter, setRuleFilter] = useState('');
+  const [remAction, setRemAction] = useState<AlertRemediationAction>('none');
+  const [remTarget, setRemTarget] = useState('');
+  const [remCooldown, setRemCooldown] = useState('30');
+  const [remMaxPerDay, setRemMaxPerDay] = useState('3');
+
+  // Modal de edição de auto-remediação em regra existente
+  const [editingRule, setEditingRule] = useState<AlertRule | null>(null);
+  const [editRemEnabled, setEditRemEnabled] = useState(false);
+  const [editRemAction, setEditRemAction] = useState<AlertRemediationAction>('none');
+  const [editRemTarget, setEditRemTarget] = useState('');
+  const [editRemCooldown, setEditRemCooldown] = useState('30');
+  const [editRemMaxPerDay, setEditRemMaxPerDay] = useState('3');
+
+  const openRemediationEditor = (rule: AlertRule) => {
+    const r = rule.remediation;
+    setEditingRule(rule);
+    setEditRemEnabled(Boolean(r?.enabled && r.action !== 'none'));
+    setEditRemAction(r?.action ?? 'none');
+    setEditRemTarget(r?.target ?? '');
+    setEditRemCooldown(String(r?.cooldownMinutes ?? 30));
+    setEditRemMaxPerDay(String(r?.maxExecutionsPerDay ?? 3));
+  };
+
+  const handleSaveRemediation = (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingRule) return;
+    const enabled = editRemEnabled && editRemAction !== 'none';
+    updateRule.mutate(
+      {
+        id: editingRule.id,
+        body: {
+          remediation: {
+            enabled,
+            action: enabled ? editRemAction : 'none',
+            target:
+              enabled && REMEDIATION_NEEDS_TARGET.has(editRemAction)
+                ? editRemTarget.trim() || null
+                : null,
+            cooldownMinutes: Math.max(15, Number(editRemCooldown) || 30),
+            maxExecutionsPerDay: Math.min(10, Math.max(1, Number(editRemMaxPerDay) || 3)),
+          },
+        },
+      },
+      {
+        onSuccess: () => setEditingRule(null),
+      },
+    );
+  };
 
   const handleCreateChannel = (e: FormEvent) => {
     e.preventDefault();
@@ -113,6 +198,7 @@ export function AlertsPanel() {
   const handleCreateRule = (e: FormEvent) => {
     e.preventDefault();
     if (!ruleName.trim()) return;
+    const remEnabled = remAction !== 'none';
     createRule.mutate(
       {
         name: ruleName.trim(),
@@ -124,11 +210,28 @@ export function AlertsPanel() {
         cooldownMinutes: Math.max(1, Number(ruleCooldown) || 15),
         targetFilter: ruleFilter.trim() || null,
         notifyOnRecovery: ruleMetric !== 'ssh_login',
+        remediation: remEnabled
+          ? {
+              enabled: true,
+              action: remAction,
+              target: REMEDIATION_NEEDS_TARGET.has(remAction) ? remTarget.trim() || null : null,
+              cooldownMinutes: Math.max(15, Number(remCooldown) || 30),
+              maxExecutionsPerDay: Math.min(10, Math.max(1, Number(remMaxPerDay) || 3)),
+            }
+          : {
+              enabled: false,
+              action: 'none',
+              target: null,
+              cooldownMinutes: 30,
+              maxExecutionsPerDay: 3,
+            },
       },
       {
         onSuccess: () => {
           setRuleName('');
           setRuleFilter('');
+          setRemAction('none');
+          setRemTarget('');
         },
       },
     );
@@ -446,6 +549,71 @@ export function AlertsPanel() {
               />
             </div>
 
+            <div className="space-y-1 sm:col-span-2 lg:col-span-2">
+              <label htmlFor="alert-rule-rem-action" className="text-[11px] font-medium text-muted-foreground">
+                Auto-Remediação opcional (ação segura)
+              </label>
+              <select
+                id="alert-rule-rem-action"
+                value={remAction}
+                onChange={(e) => setRemAction(e.target.value as AlertRemediationAction)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+              >
+                {(Object.keys(REMEDIATION_LABELS) as AlertRemediationAction[]).map((a) => (
+                  <option key={a} value={a}>
+                    {REMEDIATION_LABELS[a]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {REMEDIATION_NEEDS_TARGET.has(remAction) && (
+              <div className="space-y-1 sm:col-span-2 lg:col-span-2">
+                <label htmlFor="alert-rule-rem-target" className="text-[11px] font-medium text-muted-foreground">
+                  Alvo da Auto-Remediação
+                </label>
+                <Input
+                  id="alert-rule-rem-target"
+                  value={remTarget}
+                  onChange={(e) => setRemTarget(e.target.value)}
+                  placeholder={getRemediationPlaceholder(remAction)}
+                  className="font-mono text-xs"
+                />
+              </div>
+            )}
+
+            {remAction !== 'none' && (
+              <>
+                <div className="space-y-1">
+                  <label htmlFor="alert-rule-rem-cd" className="text-[11px] font-medium text-muted-foreground">
+                    Cooldown ação (min ≥ 15)
+                  </label>
+                  <Input
+                    id="alert-rule-rem-cd"
+                    type="number"
+                    min={15}
+                    value={remCooldown}
+                    onChange={(e) => setRemCooldown(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="alert-rule-rem-max" className="text-[11px] font-medium text-muted-foreground">
+                    Limite/dia (1–10)
+                  </label>
+                  <Input
+                    id="alert-rule-rem-max"
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={remMaxPerDay}
+                    onChange={(e) => setRemMaxPerDay(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </>
+            )}
+
             <div className="flex items-end">
               <Button type="submit" size="sm" className="h-9 w-full" disabled={createRule.isPending || !ruleName.trim()}>
                 <Plus className="h-3.5 w-3.5" /> Nova Regra
@@ -483,15 +651,34 @@ export function AlertsPanel() {
                     >
                       {rule.severity}
                     </Badge>
+                    {rule.remediation?.enabled && rule.remediation.action !== 'none' && (
+                      <Badge variant="outline" className="gap-1 border-sky-500/40 text-[10px] text-sky-500">
+                        <Wrench className="h-2.5 w-2.5" />
+                        Auto-ação ({rule.remediationsToday ?? 0}/{rule.remediation.maxExecutionsPerDay})
+                      </Badge>
+                    )}
                   </div>
                   <div className="font-mono text-[11px] text-muted-foreground">
                     {METRIC_LABELS[rule.metric]}
                     {rule.threshold !== null ? ` · limiar ${rule.threshold}` : ''} · duração {rule.durationSeconds}s ·
                     cooldown {rule.cooldownMinutes}m
                     {rule.targetFilter ? ` · filtro: ${rule.targetFilter}` : ''}
+                    {rule.remediation?.enabled && rule.remediation.action !== 'none'
+                      ? ` · ação: ${rule.remediation.action}${rule.remediation.target ? ` (${rule.remediation.target})` : ''}`
+                      : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => openRemediationEditor(rule)}
+                    title="Configurar auto-remediação para esta regra"
+                  >
+                    <Wrench className="h-3 w-3" />
+                    <span className="hidden sm:inline">Auto-ação</span>
+                  </Button>
                   <Switch
                     checked={rule.enabled}
                     disabled={updateRule.isPending}
@@ -570,6 +757,20 @@ export function AlertsPanel() {
                       <span className="font-mono text-[11px] text-muted-foreground">{formatDateTime(ev.ts)}</span>
                     </div>
                     <p className="mt-1 text-muted-foreground">{ev.message}</p>
+                    {ev.remediationResult && (
+                      <div
+                        className={`mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10px] ${
+                          ev.remediationResult.ok
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                            : 'border-rose-500/30 bg-rose-500/10 text-rose-500'
+                        }`}
+                      >
+                        <Wrench className="h-2.5 w-2.5" />
+                        <span>
+                          Auto-remediação ({ev.remediationResult.action}): {ev.remediationResult.summary}
+                        </span>
+                      </div>
+                    )}
                     {ev.notifiedChannels.length > 0 && (
                       <div className="mt-1 font-mono text-[10px] text-sky-400">
                         Notificado em: {ev.notifiedChannels.join(', ')}
@@ -589,6 +790,103 @@ export function AlertsPanel() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={Boolean(editingRule)} onOpenChange={(open) => !open && setEditingRule(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Wrench className="h-4 w-4 text-sky-500" />
+              Auto-Remediação — {editingRule?.name}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Execute uma ação segura automaticamente quando esta regra disparar. Toda execução é auditada, limitada por cooldown (≥ 15 min) e cota diária anti-loop.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveRemediation} className="space-y-3 text-xs">
+            <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
+              <span className="font-medium">Ativar auto-remediação nesta regra</span>
+              <Switch checked={editRemEnabled} onCheckedChange={setEditRemEnabled} />
+            </div>
+
+            {editRemEnabled && (
+              <>
+                <div className="space-y-1">
+                  <label htmlFor="edit-rem-action" className="font-medium">
+                    Ação permitida
+                  </label>
+                  <select
+                    id="edit-rem-action"
+                    value={editRemAction}
+                    onChange={(e) => setEditRemAction(e.target.value as AlertRemediationAction)}
+                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    {(Object.keys(REMEDIATION_LABELS) as AlertRemediationAction[]).map((a) => (
+                      <option key={a} value={a}>
+                        {REMEDIATION_LABELS[a]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {REMEDIATION_NEEDS_TARGET.has(editRemAction) && (
+                  <div className="space-y-1">
+                    <label htmlFor="edit-rem-target" className="font-medium">
+                      Alvo
+                    </label>
+                    <Input
+                      id="edit-rem-target"
+                      value={editRemTarget}
+                      onChange={(e) => setEditRemTarget(e.target.value)}
+                      placeholder={getRemediationPlaceholder(editRemAction)}
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="edit-rem-cd" className="font-medium">
+                      Cooldown mínimo (min)
+                    </label>
+                    <Input
+                      id="edit-rem-cd"
+                      type="number"
+                      min={15}
+                      max={1440}
+                      value={editRemCooldown}
+                      onChange={(e) => setEditRemCooldown(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="edit-rem-max" className="font-medium">
+                      Máx. execuções / dia
+                    </label>
+                    <Input
+                      id="edit-rem-max"
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={editRemMaxPerDay}
+                      onChange={(e) => setEditRemMaxPerDay(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => setEditingRule(null)}>
+                Cancelar
+              </Button>
+              <Button type="submit" size="sm" disabled={updateRule.isPending}>
+                {updateRule.isPending ? 'Salvando...' : 'Salvar Auto-Remediação (PIN)'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

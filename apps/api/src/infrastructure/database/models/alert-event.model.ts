@@ -1,5 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
-import type { AlertMetricType, AlertSeverity } from '@vmcontrol/shared';
+import type { AlertMetricType, AlertRemediationResult, AlertSeverity } from '@vmcontrol/shared';
 
 export interface AlertEventDoc {
   ruleId: string;
@@ -10,6 +10,7 @@ export interface AlertEventDoc {
   message: string;
   value: number | null;
   notifiedChannels: string[];
+  remediationResult?: AlertRemediationResult | null;
   ts: Date;
 }
 
@@ -23,6 +24,7 @@ const AlertEventSchema = new Schema<AlertEventDoc>(
     message: { type: String, required: true },
     value: { type: Number, default: null },
     notifiedChannels: { type: [String], default: [] },
+    remediationResult: { type: Schema.Types.Mixed, default: null },
     ts: { type: Date, required: true, default: () => new Date() },
   },
   {

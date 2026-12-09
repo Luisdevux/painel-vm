@@ -5,9 +5,20 @@ import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AuthGate } from '@/features/auth/components/AuthGate';
 import { OverviewPage } from '@/features/overview/pages/OverviewPage';
+import { SudoProvider } from './providers/SudoProvider';
 
 const MonitoringPage = lazy(() =>
   import('@/features/monitoring/pages/MonitoringPage').then((m) => ({ default: m.MonitoringPage })),
+);
+const PublicStatusPage = lazy(() =>
+  import('@/features/monitoring/pages/PublicStatusPage').then((m) => ({
+    default: m.PublicStatusPage,
+  })),
+);
+const LogExplorerPage = lazy(() =>
+  import('@/features/monitoring/pages/LogExplorerPage').then((m) => ({
+    default: m.LogExplorerPage,
+  })),
 );
 const DomainsCloudflarePage = lazy(() =>
   import('@/features/monitoring/pages/DomainsCloudflarePage').then((m) => ({
@@ -121,6 +132,7 @@ function RoutedContent() {
         <Routes>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/monitoring" element={<MonitoringPage />} />
+          <Route path="/logs" element={<LogExplorerPage />} />
           <Route path="/domains" element={<DomainsCloudflarePage />} />
           <Route path="/host/terminal" element={<TerminalPage />} />
           <Route path="/host/processes" element={<ProcessesPage />} />
@@ -157,11 +169,35 @@ function RoutedContent() {
 export function AppRouter() {
   return (
     <BrowserRouter>
-      <AuthGate>
-        <AppShell>
-          <RoutedContent />
-        </AppShell>
-      </AuthGate>
+      <Routes>
+        <Route
+          path="/status"
+          element={
+            <Suspense
+              fallback={
+                <div className="mx-auto max-w-4xl space-y-4 p-6">
+                  <Skeleton className="h-12 w-64" />
+                  <Skeleton className="h-48 w-full" />
+                </div>
+              }
+            >
+              <PublicStatusPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/*"
+          element={
+            <AuthGate>
+              <SudoProvider>
+                <AppShell>
+                  <RoutedContent />
+                </AppShell>
+              </SudoProvider>
+            </AuthGate>
+          }
+        />
+      </Routes>
     </BrowserRouter>
   );
 }

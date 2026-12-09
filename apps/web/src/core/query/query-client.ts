@@ -39,7 +39,9 @@ export const queryKeys = {
     healthChecks: ['monitoring', 'health-checks'] as const,
     healthCheckHistory: (id: string, range: string) =>
       ['monitoring', 'health-checks', id, range] as const,
+    statusPageConfig: ['monitoring', 'status-page', 'config'] as const,
     alerts: ['monitoring', 'alerts'] as const,
+    logSources: ['monitoring', 'logs', 'sources'] as const,
   },
   backups: {
     overview: ['backups', 'overview'] as const,
@@ -71,6 +73,7 @@ export const queryKeys = {
     dmesg: (onlyErrors: boolean) => ['host', 'dmesg', onlyErrors] as const,
     gitRepos: ['host', 'git', 'repos'] as const,
     gitRepoDetails: (name: string) => ['host', 'git', 'repo', name] as const,
+    gitWebhooks: ['host', 'git', 'webhooks'] as const,
     selfUpdate: ['host', 'self-update'] as const,
   },
   k8s: {

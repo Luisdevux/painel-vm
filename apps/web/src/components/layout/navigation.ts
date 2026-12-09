@@ -21,6 +21,7 @@ import {
   Network,
   Package,
   Rocket,
+  ScrollText,
   Server,
   SlidersHorizontal,
   Store,
@@ -70,7 +71,14 @@ export const NAV_SECTIONS: NavSection[] = [
           'webhook',
           'sla',
           'health',
+          'status',
         ],
+      },
+      {
+        label: 'Central de Logs',
+        path: '/logs',
+        icon: ScrollText,
+        keywords: ['logs', 'journal', 'pods', 'docker', 'regex', 'erro', 'tail', 'unificado'],
       },
       {
         label: 'Domínios & Cloudflare',
