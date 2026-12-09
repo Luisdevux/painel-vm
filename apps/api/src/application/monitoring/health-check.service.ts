@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import type {
   CreateHealthCheckBody,
   HealthCheckDiscoveredCandidate,
@@ -12,6 +13,9 @@ import type {
   PublicStatusPageResponse,
   PublicStatusService,
   StatusPageConfig,
+  StatusPageContext,
+  StatusPagePublishBody,
+  StatusPagePublishResult,
   UpdateHealthCheckBody,
   UpdateStatusPageConfigBody,
 } from '@vmcontrol/shared';
@@ -24,6 +28,7 @@ import type { MongoManager } from '../../infrastructure/database/mongo.js';
 import type { EncryptedSettingsService } from '../../infrastructure/security/encrypted-settings.service.js';
 import type { K8sConfigNetworkService } from '../k8s/k8s-config-network.service.js';
 import type { CloudflareApiService } from './cloudflare-api.service.js';
+import type { CloudflareMonitorService } from './cloudflare.service.js';
 
 interface TargetRecord {
   id: string;
@@ -35,19 +40,70 @@ interface TargetRecord {
 
 export interface HealthCheckDiscoveryDeps {
   publicOrigin?: string;
+  listenHost?: string;
+  listenPort?: number;
   cloudflareApi?: CloudflareApiService;
+  cloudflareMonitor?: CloudflareMonitorService;
   k8sConfigNet?: K8sConfigNetworkService;
   vault?: EncryptedSettingsService;
 }
 
 const STATUS_PAGE_VAULT_KEY = 'monitoring.statusPage.v1';
+const SAFE_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
 const DEFAULT_STATUS_PAGE_CONFIG: StatusPageConfig = {
   enabled: false,
+  publicHost: null,
   title: 'Status dos Serviços',
   subtitle: 'Monitoramento contínuo de disponibilidade e latência.',
   customMessage: null,
   showIncidentHistory: true,
+  showServiceHosts: false,
 };
+
+export function extractOriginHost(rawOrigin?: string): string | null {
+  if (!rawOrigin?.trim()) return null;
+  try {
+    return new URL(rawOrigin.trim()).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeStatusPublicHost(
+  raw: string | null | undefined,
+  adminHost: string | null,
+): string | null {
+  if (!raw || !raw.trim()) return null;
+  let cleaned = raw.trim().toLowerCase();
+  cleaned = cleaned.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+  if (!cleaned) return null;
+  if (cleaned.includes(':') || cleaned.includes('*') || cleaned.includes('/')) {
+    throw new ValidationError(
+      'Informe apenas o domínio/subdomínio sem porta, caminho ou wildcard (ex.: status.seudominio.com).',
+    );
+  }
+  if (
+    cleaned === 'localhost' ||
+    cleaned.endsWith('.local') ||
+    cleaned.endsWith('.localhost') ||
+    net.isIP(cleaned) !== 0
+  ) {
+    throw new ValidationError(
+      'O domínio da Status Page deve ser um hostname público válido (não localhost nem IP).',
+    );
+  }
+  if (cleaned.length > 253 || !SAFE_HOSTNAME_RE.test(cleaned)) {
+    throw new ValidationError('Formato de domínio inválido (ex.: status.seudominio.com).');
+  }
+  if (adminHost && cleaned === adminHost.toLowerCase()) {
+    throw new ValidationError(
+      'O domínio público da Status Page deve ser um subdomínio exclusivo (ex.: status.seudominio.com), diferente do domínio administrativo do painel.',
+    );
+  }
+  return cleaned;
+}
 
 function buildInitialDefaultTargets(publicOrigin?: string): Array<Omit<TargetRecord, 'id'>> {
   if (!publicOrigin?.trim()) return [];
@@ -101,6 +157,7 @@ export class HealthCheckService {
     this.seededChecked = false;
     this.cachedList = null;
     this.cachedPublicStatus = null;
+    void this.hydrateStatusPageConfig();
   }
 
   constructor(
@@ -117,6 +174,7 @@ export class HealthCheckService {
 
   async start(): Promise<void> {
     if (this.timer) return;
+    await this.hydrateStatusPageConfig();
     await this.ensureDefaultTargetsInMongo();
     void this.runAllChecks().catch(() => undefined);
     this.timer = setInterval(() => {
@@ -332,14 +390,24 @@ export class HealthCheckService {
   }
 
   async getStatusPageConfig(): Promise<StatusPageConfig> {
+    const adminHost = extractOriginHost(this.discovery.publicOrigin);
     if (this.discovery.vault) {
       const stored = await this.discovery.vault.getSecret<Partial<StatusPageConfig> | null>(
         STATUS_PAGE_VAULT_KEY,
         null,
       );
       if (stored && typeof stored === 'object') {
-        return {
+        let safeHost: string | null = null;
+        if (typeof stored.publicHost === 'string' && stored.publicHost.trim()) {
+          try {
+            safeHost = normalizeStatusPublicHost(stored.publicHost, adminHost);
+          } catch {
+            safeHost = null;
+          }
+        }
+        const cfg: StatusPageConfig = {
           enabled: Boolean(stored.enabled),
+          publicHost: safeHost,
           title:
             typeof stored.title === 'string' && stored.title.trim()
               ? stored.title.trim().slice(0, 80)
@@ -356,16 +424,37 @@ export class HealthCheckService {
             stored.showIncidentHistory !== undefined
               ? Boolean(stored.showIncidentHistory)
               : DEFAULT_STATUS_PAGE_CONFIG.showIncidentHistory,
+          showServiceHosts:
+            stored.showServiceHosts !== undefined
+              ? Boolean(stored.showServiceHosts)
+              : DEFAULT_STATUS_PAGE_CONFIG.showServiceHosts,
         };
+        this.memoryStatusPageConfig = cfg;
+        return cfg;
       }
     }
     return { ...this.memoryStatusPageConfig };
   }
 
+  async hydrateStatusPageConfig(): Promise<void> {
+    await this.getStatusPageConfig().catch(() => undefined);
+  }
+
+  getCachedPublicHost(): string | null {
+    return this.memoryStatusPageConfig.publicHost;
+  }
+
   async updateStatusPageConfig(body: UpdateStatusPageConfigBody): Promise<StatusPageConfig> {
     const current = await this.getStatusPageConfig();
+    const adminHost = extractOriginHost(this.discovery.publicOrigin);
+    const nextPublicHost =
+      body.publicHost !== undefined
+        ? normalizeStatusPublicHost(body.publicHost, adminHost)
+        : current.publicHost;
+
     const next: StatusPageConfig = {
       enabled: body.enabled ?? current.enabled,
+      publicHost: nextPublicHost,
       title: body.title !== undefined ? body.title.trim() : current.title,
       subtitle: body.subtitle !== undefined ? body.subtitle.trim() : current.subtitle,
       customMessage:
@@ -375,6 +464,7 @@ export class HealthCheckService {
             : null
           : current.customMessage,
       showIncidentHistory: body.showIncidentHistory ?? current.showIncidentHistory,
+      showServiceHosts: body.showServiceHosts ?? current.showServiceHosts,
     };
     this.memoryStatusPageConfig = next;
     if (this.discovery.vault) {
@@ -382,6 +472,145 @@ export class HealthCheckService {
     }
     this.cachedPublicStatus = null;
     return next;
+  }
+
+  private async resolveTunnelServiceTarget(): Promise<string> {
+    const port = this.discovery.listenPort ?? 3005;
+    const rawHost = (this.discovery.listenHost ?? '127.0.0.1').trim();
+    const isDirectIp =
+      net.isIP(rawHost) === 4 && rawHost !== '0.0.0.0' && rawHost !== '127.0.0.1';
+
+    let mode: 'k3s' | 'systemd' | 'unavailable' = 'unavailable';
+    if (this.discovery.cloudflareMonitor) {
+      try {
+        const st = await this.discovery.cloudflareMonitor.getStatus();
+        mode = st.mode;
+      } catch {
+        mode = 'unavailable';
+      }
+    }
+
+    if (mode === 'k3s') {
+      if (this.discovery.k8sConfigNet) {
+        try {
+          const services = await this.discovery.k8sConfigNet.listServices();
+          const panelSvc = services.find(
+            (s) =>
+              s.name.toLowerCase().includes('vmcontrol') &&
+              (s.namespace === 'tools' || s.namespace === 'default'),
+          );
+          if (panelSvc) {
+            const firstPort = panelSvc.ports[0]?.port ?? 80;
+            return `http://${panelSvc.name}.${panelSvc.namespace}.svc.cluster.local:${firstPort}`;
+          }
+        } catch {
+          // fallback para IP direto da VM
+        }
+      }
+      if (isDirectIp) {
+        return `http://${rawHost}:${port}`;
+      }
+    }
+
+    const effectiveHost = rawHost === '0.0.0.0' ? '127.0.0.1' : rawHost;
+    return `http://${effectiveHost}:${port}`;
+  }
+
+  async getStatusPageContext(): Promise<StatusPageContext> {
+    const [config, cfPublic, tunnelServicePreview] = await Promise.all([
+      this.getStatusPageConfig(),
+      this.discovery.cloudflareApi
+        ? this.discovery.cloudflareApi.getPublicConfig().catch(() => null)
+        : Promise.resolve(null),
+      this.resolveTunnelServiceTarget(),
+    ]);
+
+    const adminHost = extractOriginHost(this.discovery.publicOrigin);
+    const cfZone = cfPublic?.configured && cfPublic.zoneName.trim() ? cfPublic.zoneName.trim().toLowerCase() : null;
+
+    let suggestedBaseDomain: string | null = cfZone;
+    if (!suggestedBaseDomain && adminHost && !adminHost.endsWith('.local') && adminHost !== 'localhost' && net.isIP(adminHost) === 0) {
+      suggestedBaseDomain = adminHost.replace(/^(www|painel|panel|admin)\./i, '');
+    }
+
+    let suggestedStatusHost: string | null = null;
+    if (suggestedBaseDomain) {
+      const candidate = suggestedBaseDomain.startsWith('status.')
+        ? suggestedBaseDomain
+        : `status.${suggestedBaseDomain}`;
+      if (!adminHost || candidate !== adminHost) {
+        suggestedStatusHost = candidate;
+      }
+    }
+
+    return {
+      config,
+      cloudflareConfigured: Boolean(cfPublic?.configured),
+      suggestedBaseDomain,
+      suggestedStatusHost,
+      adminHost,
+      localListenPort: this.discovery.listenPort ?? 3005,
+      tunnelServicePreview,
+    };
+  }
+
+  async publishStatusPageCloudflare(
+    body: StatusPagePublishBody,
+  ): Promise<StatusPagePublishResult> {
+    if (!this.discovery.cloudflareApi) {
+      throw new ValidationError('Integração Cloudflare API não disponível neste servidor.');
+    }
+    const adminHost = extractOriginHost(this.discovery.publicOrigin);
+    const hostname = normalizeStatusPublicHost(body.hostname, adminHost);
+    if (!hostname) {
+      throw new ValidationError('Informe um subdomínio válido para publicar a Status Page.');
+    }
+
+    const tunnelService = await this.resolveTunnelServiceTarget();
+    const published = await this.discovery.cloudflareApi.publishAppRoute({
+      hostname,
+      service: tunnelService,
+      createDnsCname: body.createDnsCname,
+    });
+
+    const config = await this.updateStatusPageConfig({
+      enabled: true,
+      publicHost: hostname,
+    });
+
+    return {
+      ok: true,
+      hostname,
+      publicUrl: `https://${hostname}`,
+      tunnelService,
+      dnsCreated: published.dnsCreated,
+      dnsMessage: published.dnsMessage,
+      config,
+    };
+  }
+
+  async unpublishStatusPageCloudflare(): Promise<{
+    ok: boolean;
+    message: string;
+    config: StatusPageConfig;
+  }> {
+    const current = await this.getStatusPageConfig();
+    let message = 'Subdomínio dedicado removido da configuração.';
+
+    if (current.publicHost && this.discovery.cloudflareApi) {
+      try {
+        const res = await this.discovery.cloudflareApi.unpublishAppRoute(current.publicHost, true);
+        message = res.message;
+      } catch (err) {
+        message =
+          err instanceof Error
+            ? `Subdomínio desvinculado no painel (aviso Cloudflare: ${err.message})`
+            : message;
+      }
+    }
+
+    const config = await this.updateStatusPageConfig({ publicHost: null });
+    return { ok: true, message, config };
   }
 
   async getPublicStatusPage(forceRefresh = false): Promise<PublicStatusPageResponse> {
@@ -450,11 +679,13 @@ export class HealthCheckService {
     }
 
     const services: PublicStatusService[] = visibleTargets.map((target) => {
-      let displayHost = target.name;
-      try {
-        displayHost = new URL(target.url).host;
-      } catch {
-        displayHost = target.name;
+      let displayHost: string | null = null;
+      if (config.showServiceHosts) {
+        try {
+          displayHost = new URL(target.url).host;
+        } catch {
+          displayHost = null;
+        }
       }
 
       let status: PublicStatusService['status'] = 'unknown';

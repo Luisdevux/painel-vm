@@ -1256,4 +1256,141 @@ describe('API Integration (Fase 1)', () => {
     expect(prevOk.json().counts.webhooks).toBe(1);
     expect(prevOk.json().counts.statusPage).toBe(true);
   });
+
+  it('isola hermeticamente o subdomínio público dedicado da Status Page (zero exposição do painel)', async () => {
+    await ctx.app.inject({ method: 'POST', url: '/api/auth/pin/setup', payload: { pin: '654321' } });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    // 1. Trava anti-lockout impede usar o domínio principal do painel como publicHost
+    const sameHostErr = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/monitoring/status-page/config',
+      headers: { cookie: cookiePair },
+      payload: { enabled: true, publicHost: 'luisfelipe.dpdns.org' },
+    });
+    expect(sameHostErr.statusCode).toBe(400);
+
+    // 2. Contexto sugere automaticamente status.luisfelipe.dpdns.org
+    const ctxRes = await ctx.app.inject({ method: 'GET', url: '/api/monitoring/status-page/context' });
+    expect(ctxRes.statusCode).toBe(200);
+    expect(ctxRes.json()).toMatchObject({
+      suggestedBaseDomain: 'luisfelipe.dpdns.org',
+      suggestedStatusHost: 'status.luisfelipe.dpdns.org',
+      adminHost: 'luisfelipe.dpdns.org',
+    });
+
+    // 3. Configura subdomínio dedicado e oculta hosts dos serviços por padrão
+    const saveOk = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/monitoring/status-page/config',
+      headers: { cookie: cookiePair },
+      payload: {
+        enabled: true,
+        publicHost: 'status.luisfelipe.dpdns.org',
+        title: 'Status Oficial',
+        subtitle: 'Disponibilidade ao vivo',
+        showServiceHosts: false,
+      },
+    });
+    expect(saveOk.statusCode).toBe(200);
+
+    // 4. Raiz / no subdomínio dedicado serve HTML autocontido sem NENHUMA string/asset do painel admin
+    const rootRes = await ctx.app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { host: 'status.luisfelipe.dpdns.org' },
+    });
+    expect(rootRes.statusCode).toBe(200);
+    expect(rootRes.headers['content-type']).toContain('text/html');
+    expect(rootRes.headers['x-robots-tag']).toBe('noindex, nofollow');
+    expect(rootRes.headers['x-frame-options']).toBe('DENY');
+    expect(String(rootRes.headers['content-security-policy'])).toContain("default-src 'none'");
+    expect(String(rootRes.headers['content-security-policy'])).toContain('nonce-');
+    expect(rootRes.body).toContain('Status Oficial');
+    expect(rootRes.body).not.toContain('VM Control');
+    expect(rootRes.body).not.toContain('/assets/');
+    expect(rootRes.headers['set-cookie']).toBeUndefined();
+
+    // /status redireciona para / e /favicon.svg + /api/public/status funcionam
+    const redir = await ctx.app.inject({
+      method: 'GET',
+      url: '/status',
+      headers: { host: 'status.luisfelipe.dpdns.org' },
+    });
+    expect(redir.statusCode).toBe(302);
+    expect(redir.headers.location).toBe('/');
+
+    const fav = await ctx.app.inject({
+      method: 'GET',
+      url: '/favicon.svg',
+      headers: { host: 'status.luisfelipe.dpdns.org' },
+    });
+    expect(fav.statusCode).toBe(200);
+    expect(fav.headers['content-type']).toContain('image/svg+xml');
+
+    const pubApi = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/public/status',
+      headers: { host: 'status.luisfelipe.dpdns.org' },
+    });
+    expect(pubApi.statusCode).toBe(200);
+    expect(pubApi.json()).toMatchObject({ enabled: true, title: 'Status Oficial' });
+
+    // 5. TODAS as rotas administrativas, APIs internas e assets estáticos retornam 404 opaco no host público
+    for (const blockedPath of [
+      '/api/auth/session',
+      '/api/system/status',
+      '/api/health',
+      '/api/k8s/overview',
+      '/settings',
+      '/host/terminal',
+      '/assets/index.js',
+      '/sw.js',
+    ]) {
+      const r = await ctx.app.inject({
+        method: 'GET',
+        url: blockedPath,
+        headers: { host: 'status.luisfelipe.dpdns.org' },
+      });
+      expect(r.statusCode, `Esperava 404 em ${blockedPath}`).toBe(404);
+      expect(r.body).toBe('Not Found');
+    }
+
+    // 6. Métodos mutantes (POST/PUT/DELETE) retornam 405
+    const postBlocked = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      headers: { host: 'status.luisfelipe.dpdns.org' },
+      payload: { pin: '999999' },
+    });
+    expect(postBlocked.statusCode).toBe(405);
+
+    // 7. Quando desativada, até / retorna 404 (nunca cai no painel admin!)
+    await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/monitoring/status-page/config',
+      headers: { cookie: cookiePair },
+      payload: { enabled: false },
+    });
+    const disabledRoot = await ctx.app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { host: 'status.luisfelipe.dpdns.org' },
+    });
+    expect(disabledRoot.statusCode).toBe(404);
+
+    // 8. Domínio administrativo principal continua operando normalmente
+    const adminRes = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/system/status',
+      headers: { host: 'luisfelipe.dpdns.org' },
+    });
+    expect(adminRes.statusCode).toBe(200);
+  });
 });

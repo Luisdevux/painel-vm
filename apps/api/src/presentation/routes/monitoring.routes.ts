@@ -30,6 +30,9 @@ import {
   SaveCloudflareApiConfigBodySchema,
   SaveCloudflareTunnelRoutesBodySchema,
   StatusPageConfigSchema,
+  StatusPageContextSchema,
+  StatusPagePublishBodySchema,
+  StatusPagePublishResultSchema,
   UpdateCloudflareZoneSettingsBodySchema,
   UpdateHealthCheckBodySchema,
   UpdateStatusPageConfigBodySchema,
@@ -538,6 +541,14 @@ export async function registerMonitoringRoutes(
     async () => deps.healthChecks.getStatusPageConfig(),
   );
 
+  typed.get(
+    '/api/monitoring/status-page/context',
+    {
+      schema: { response: { 200: StatusPageContextSchema } },
+    },
+    async () => deps.healthChecks.getStatusPageContext(),
+  );
+
   typed.put(
     '/api/monitoring/status-page/config',
     {
@@ -553,13 +564,63 @@ export async function registerMonitoringRoutes(
         actorEmail: request.actor!.email,
         action: 'monitoring.status_page.update',
         resource: 'status-page',
-        target: saved.enabled ? 'enabled' : 'disabled',
+        target: saved.publicHost ?? (saved.enabled ? 'enabled' : 'disabled'),
         elevated: true,
         status: 'success',
         ip: request.ip,
-        metadata: { enabled: saved.enabled, title: saved.title },
+        metadata: {
+          enabled: saved.enabled,
+          publicHost: saved.publicHost,
+          title: saved.title,
+          showServiceHosts: saved.showServiceHosts,
+        },
       });
       return saved;
+    },
+  );
+
+  typed.post(
+    '/api/monitoring/status-page/publish',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: StatusPagePublishBodySchema,
+        response: { 200: StatusPagePublishResultSchema },
+      },
+    },
+    async (request) => {
+      const res = await deps.healthChecks.publishStatusPageCloudflare(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.status_page.publish',
+        resource: 'status-page',
+        target: res.hostname,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { tunnelService: res.tunnelService, dnsCreated: res.dnsCreated },
+      });
+      return res;
+    },
+  );
+
+  typed.post(
+    '/api/monitoring/status-page/unpublish',
+    {
+      preHandler: [requireSudoMiddleware],
+    },
+    async (request) => {
+      const res = await deps.healthChecks.unpublishStatusPageCloudflare();
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.status_page.unpublish',
+        resource: 'status-page',
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { message: res.message },
+      });
+      return res;
     },
   );
 

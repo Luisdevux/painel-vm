@@ -7,6 +7,7 @@ import type {
   DiskCleanupTarget,
   HealthCheckHistoryRange,
   MetricsRange,
+  StatusPagePublishBody,
   UpdateAlertChannelBody,
   UpdateAlertRuleBody,
   UpdateHealthCheckBody,
@@ -241,17 +242,63 @@ export function useStatusPageConfig() {
   });
 }
 
+export function useStatusPageContext() {
+  return useQuery({
+    queryKey: queryKeys.monitoring.statusPageContext,
+    queryFn: monitoringApi.getStatusPageContext,
+  });
+}
+
 export function useUpdateStatusPageConfigMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: UpdateStatusPageConfigBody) => monitoringApi.updateStatusPageConfig(body),
     onSuccess: (saved) => {
       qc.setQueryData(queryKeys.monitoring.statusPageConfig, saved);
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.statusPageContext });
       toast.success('Configuração da Status Page salva.');
     },
     onError: (err) => {
       toast.error(
         err instanceof ApiClientError ? err.message : 'Erro ao salvar configuração da Status Page.',
+      );
+    },
+  });
+}
+
+export function usePublishStatusPageMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: StatusPagePublishBody) => monitoringApi.publishStatusPageCloudflare(body),
+    onSuccess: (res) => {
+      qc.setQueryData(queryKeys.monitoring.statusPageConfig, res.config);
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.statusPageContext });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+      toast.success(`Status Page publicada em ${res.publicUrl}! ${res.dnsMessage}`);
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiClientError ? err.message : 'Erro ao publicar Status Page no Cloudflare.',
+      );
+    },
+  });
+}
+
+export function useUnpublishStatusPageMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => monitoringApi.unpublishStatusPageCloudflare(),
+    onSuccess: (res) => {
+      qc.setQueryData(queryKeys.monitoring.statusPageConfig, res.config);
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.statusPageContext });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+      toast.success(res.message);
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiClientError ? err.message : 'Erro ao despublicar Status Page.',
       );
     },
   });

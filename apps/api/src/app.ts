@@ -40,7 +40,10 @@ import { AlertsService } from './application/monitoring/alerts.service.js';
 import { CloudflareApiService } from './application/monitoring/cloudflare-api.service.js';
 import { CloudflareMonitorService } from './application/monitoring/cloudflare.service.js';
 import { DiskService } from './application/monitoring/disk.service.js';
-import { HealthCheckService } from './application/monitoring/health-check.service.js';
+import {
+  extractOriginHost,
+  HealthCheckService,
+} from './application/monitoring/health-check.service.js';
 import { LogExplorerService } from './application/monitoring/log-explorer.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
 import { BucketsService } from './application/storage/buckets.service.js';
@@ -62,6 +65,10 @@ import { LocalSecurityStore } from './infrastructure/security/local-security-sto
 import { createAuthMiddleware } from './presentation/middlewares/auth.middleware.js';
 import { errorHandler } from './presentation/middlewares/error-handler.js';
 import { buildAllowedOrigins, createOriginGuard } from './presentation/middlewares/origin-guard.js';
+import {
+  renderStandaloneStatusPageHtml,
+  renderStatusFaviconSvg,
+} from './presentation/public-status-html.js';
 import { registerAlertsRoutes } from './presentation/routes/alerts.routes.js';
 import { registerAppsRoutes } from './presentation/routes/apps.routes.js';
 import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
@@ -125,6 +132,115 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);
 
+  // Rate limit global roda primeiro (protege tanto o painel quanto o subdomínio público de status)
+  await app.register(rateLimit, {
+    max: 300,
+    timeWindow: '1 minute',
+  });
+
+  // Referência preenchida logo após instanciar HealthCheckService para o guard hermético de host
+  let statusHostService: HealthCheckService | null = null;
+  const adminOriginHost = extractOriginHost(env.PUBLIC_ORIGIN);
+  const isolatedStatusRequests = new WeakSet<object>();
+
+  /**
+   * Isolamento hermético por Host para o subdomínio público dedicado da Status Page
+   * (ex.: status.seudominio.com).
+   *
+   * Roda ANTES de helmet, cors, cookies, websocket, static assets e qualquer rota admin:
+   * - Nunca entrega JS/CSS/rotas/strings do painel administrativo
+   * - Aceita exclusivamente GET/HEAD em /, /status, /api/public/status e /favicon.svg
+   * - Qualquer outro caminho ou método recebe 404/405 opaco imediatamente
+   */
+  app.addHook('onRequest', async (request, reply) => {
+    const publicHost = statusHostService?.getCachedPublicHost();
+    if (!publicHost) return;
+
+    const rawHost = request.headers.host;
+    const incomingHost =
+      typeof rawHost === 'string' ? rawHost.split(':')[0]!.trim().toLowerCase() : '';
+    if (!incomingHost || incomingHost !== publicHost) return;
+    // Trava anti-lockout: jamais isola o domínio administrativo principal
+    if (adminOriginHost && incomingHost === adminOriginHost) return;
+
+    isolatedStatusRequests.add(request);
+
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('X-Robots-Tag', 'noindex, nofollow');
+    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (isHttpsOrigin) {
+      reply.header('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+    }
+
+    // Bloqueia WebSockets e qualquer método mutante no subdomínio público
+    if (request.headers.upgrade?.toLowerCase() === 'websocket') {
+      reply.header('Cache-Control', 'no-store');
+      return reply.status(404).type('text/plain; charset=utf-8').send('Not Found');
+    }
+
+    const method = request.method.toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      reply.header('Allow', 'GET, HEAD');
+      reply.header('Cache-Control', 'no-store');
+      return reply.status(405).type('text/plain; charset=utf-8').send('Method Not Allowed');
+    }
+
+    const pathname = request.url.split('?')[0] ?? '/';
+
+    if (pathname === '/api/public/status') {
+      const data = await statusHostService!.getPublicStatusPage();
+      reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+      reply.header('Cache-Control', 'public, max-age=15');
+      if (!data.enabled) {
+        return reply.status(404).type('text/plain; charset=utf-8').send('Not Found');
+      }
+      return reply.status(200).type('application/json; charset=utf-8').send(data);
+    }
+
+    if (pathname === '/favicon.svg') {
+      const data = await statusHostService!.getPublicStatusPage();
+      if (!data.enabled) {
+        reply.header('Cache-Control', 'no-store');
+        return reply.status(404).type('text/plain; charset=utf-8').send('Not Found');
+      }
+      reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+      reply.header('Cache-Control', 'public, max-age=60');
+      return reply
+        .status(200)
+        .type('image/svg+xml; charset=utf-8')
+        .send(renderStatusFaviconSvg(data.overallStatus));
+    }
+
+    if (pathname === '/status') {
+      const data = await statusHostService!.getPublicStatusPage();
+      if (!data.enabled) {
+        reply.header('Cache-Control', 'no-store');
+        return reply.status(404).type('text/plain; charset=utf-8').send('Not Found');
+      }
+      reply.header('Cache-Control', 'no-store');
+      return reply.redirect('/', 302);
+    }
+
+    if (pathname === '/') {
+      const data = await statusHostService!.getPublicStatusPage();
+      if (!data.enabled) {
+        reply.header('Cache-Control', 'no-store');
+        return reply.status(404).type('text/plain; charset=utf-8').send('Not Found');
+      }
+      const { html, csp } = renderStandaloneStatusPageHtml(data);
+      reply.header('Content-Security-Policy', csp);
+      reply.header('Cache-Control', 'public, max-age=15');
+      return reply.status(200).type('text/html; charset=utf-8').send(html);
+    }
+
+    // Qualquer outra rota (/api/*, /assets/*, /settings, /host/*, etc.) é bloqueada com 404 opaco
+    reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    reply.header('Cache-Control', 'no-store');
+    return reply.status(404).type('text/plain; charset=utf-8').send('Not Found');
+  });
+
   // Segurança HTTP base (OWASP A05) — adapta upgrade-insecure-requests/HSTS para LAN HTTP quando necessário
   await app.register(helmet, {
     frameguard: { action: 'deny' },
@@ -155,6 +271,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
 
   // OWASP A02/A05: Impede cache de respostas sensíveis da API e garante shell/SW sempre atualizados
   app.addHook('onSend', async (request, reply) => {
+    if (isolatedStatusRequests.has(request)) return;
     const pathname = request.url.split('?')[0] ?? '';
     if (pathname === '/api/public/status') {
       reply.header('Cache-Control', 'public, max-age=15');
@@ -189,10 +306,6 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       files: 1,
       fileSize: 512 * 1024 * 1024, // 512 MiB streaming upload limit
     },
-  });
-  await app.register(rateLimit, {
-    max: 300,
-    timeWindow: '1 minute',
   });
   await app.register(websocket);
 
@@ -279,10 +392,15 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const k8sYaml = new K8sYamlService(k8sProvider);
   const healthCheckService = new HealthCheckService(mongo, 60_000, {
     publicOrigin: env.PUBLIC_ORIGIN,
+    listenHost: env.HOST,
+    listenPort: env.PORT,
     cloudflareApi: cloudflareApiService,
+    cloudflareMonitor,
     k8sConfigNet,
     vault: encryptedSettings,
   });
+  await healthCheckService.hydrateStatusPageConfig();
+  statusHostService = healthCheckService;
   const panelDatabase = new PanelDatabaseService(
     mongo,
     cryptoVault,

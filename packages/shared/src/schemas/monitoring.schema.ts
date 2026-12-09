@@ -119,6 +119,7 @@ export const UpdateHealthCheckBodySchema = z.object({
 
 export const StatusPageConfigSchema = z.object({
   enabled: z.boolean().default(false),
+  publicHost: z.string().trim().max(253).nullable().default(null),
   title: z.string().trim().min(1).max(80).default('Status dos Serviços'),
   subtitle: z
     .string()
@@ -127,14 +128,42 @@ export const StatusPageConfigSchema = z.object({
     .default('Monitoramento contínuo de disponibilidade e latência.'),
   customMessage: z.string().trim().max(300).nullable().default(null),
   showIncidentHistory: z.boolean().default(true),
+  showServiceHosts: z.boolean().default(false),
 });
 
 export const UpdateStatusPageConfigBodySchema = z.object({
   enabled: z.boolean().optional(),
+  publicHost: z.string().trim().max(253).nullable().optional(),
   title: z.string().trim().min(1, 'Título obrigatório').max(80).optional(),
   subtitle: z.string().trim().max(180).optional(),
   customMessage: z.string().trim().max(300).nullable().optional(),
   showIncidentHistory: z.boolean().optional(),
+  showServiceHosts: z.boolean().optional(),
+});
+
+export const StatusPagePublishBodySchema = z.object({
+  hostname: z.string().trim().min(4, 'Informe um subdomínio válido').max(253),
+  createDnsCname: z.boolean().default(true),
+});
+
+export const StatusPagePublishResultSchema = z.object({
+  ok: z.boolean(),
+  hostname: z.string(),
+  publicUrl: z.string().url(),
+  tunnelService: z.string(),
+  dnsCreated: z.boolean(),
+  dnsMessage: z.string(),
+  config: StatusPageConfigSchema,
+});
+
+export const StatusPageContextSchema = z.object({
+  config: StatusPageConfigSchema,
+  cloudflareConfigured: z.boolean(),
+  suggestedBaseDomain: z.string().nullable(),
+  suggestedStatusHost: z.string().nullable(),
+  adminHost: z.string().nullable(),
+  localListenPort: z.number().int().positive(),
+  tunnelServicePreview: z.string(),
 });
 
 export const PublicStatusBarSchema = z.object({
@@ -146,7 +175,7 @@ export const PublicStatusBarSchema = z.object({
 export const PublicStatusServiceSchema = z.object({
   id: z.string(),
   name: z.string(),
-  displayHost: z.string(),
+  displayHost: z.string().nullable(),
   status: z.enum(['operational', 'degraded', 'down', 'unknown']),
   latencyMs: z.number().nonnegative().nullable(),
   uptime24hPercent: z.number().nullable(),
@@ -401,6 +430,9 @@ export type CreateHealthCheckBody = z.infer<typeof CreateHealthCheckBodySchema>;
 export type UpdateHealthCheckBody = z.infer<typeof UpdateHealthCheckBodySchema>;
 export type StatusPageConfig = z.infer<typeof StatusPageConfigSchema>;
 export type UpdateStatusPageConfigBody = z.infer<typeof UpdateStatusPageConfigBodySchema>;
+export type StatusPagePublishBody = z.infer<typeof StatusPagePublishBodySchema>;
+export type StatusPagePublishResult = z.infer<typeof StatusPagePublishResultSchema>;
+export type StatusPageContext = z.infer<typeof StatusPageContextSchema>;
 export type PublicStatusBar = z.infer<typeof PublicStatusBarSchema>;
 export type PublicStatusService = z.infer<typeof PublicStatusServiceSchema>;
 export type PublicStatusIncident = z.infer<typeof PublicStatusIncidentSchema>;

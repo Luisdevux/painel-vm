@@ -232,9 +232,11 @@ export function PublicStatusPage() {
                               <span className="font-semibold">{svc.name}</span>
                               <ServiceStatusBadge status={svc.status} />
                             </div>
-                            <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                              {svc.displayHost}
-                            </p>
+                            {svc.displayHost && (
+                              <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                                {svc.displayHost}
+                              </p>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">

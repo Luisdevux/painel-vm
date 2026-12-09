@@ -34,6 +34,9 @@ import type {
   PurgeCloudflareCacheBody,
   SaveCloudflareApiConfigBody,
   StatusPageConfig,
+  StatusPageContext,
+  StatusPagePublishBody,
+  StatusPagePublishResult,
   TopConsumersResponse,
   UnifiedLogQueryBody,
   UnifiedLogQueryResponse,
@@ -135,8 +138,16 @@ export const monitoringApi = {
     apiClient.delete<{ ok: boolean }>(`/api/monitoring/health-checks/${id}`),
   runHealthChecks: () => apiClient.post<HealthCheckListResponse>('/api/monitoring/health-checks/run'),
   getStatusPageConfig: () => apiClient.get<StatusPageConfig>('/api/monitoring/status-page/config'),
+  getStatusPageContext: () =>
+    apiClient.get<StatusPageContext>('/api/monitoring/status-page/context'),
   updateStatusPageConfig: (body: UpdateStatusPageConfigBody) =>
     apiClient.put<StatusPageConfig>('/api/monitoring/status-page/config', body),
+  publishStatusPageCloudflare: (body: StatusPagePublishBody) =>
+    apiClient.post<StatusPagePublishResult>('/api/monitoring/status-page/publish', body),
+  unpublishStatusPageCloudflare: () =>
+    apiClient.post<{ ok: boolean; message: string; config: StatusPageConfig }>(
+      '/api/monitoring/status-page/unpublish',
+    ),
   getPublicStatus: () => apiClient.get<PublicStatusPageResponse>('/api/public/status'),
   getAlerts: () => apiClient.get<AlertsOverviewResponse>('/api/monitoring/alerts'),
   evaluateAlerts: () => apiClient.post<AlertsOverviewResponse>('/api/monitoring/alerts/evaluate'),

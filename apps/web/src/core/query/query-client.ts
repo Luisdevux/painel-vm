@@ -40,6 +40,7 @@ export const queryKeys = {
     healthCheckHistory: (id: string, range: string) =>
       ['monitoring', 'health-checks', id, range] as const,
     statusPageConfig: ['monitoring', 'status-page', 'config'] as const,
+    statusPageContext: ['monitoring', 'status-page', 'context'] as const,
     alerts: ['monitoring', 'alerts'] as const,
     logSources: ['monitoring', 'logs', 'sources'] as const,
   },
