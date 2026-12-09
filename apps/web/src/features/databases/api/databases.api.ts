@@ -1,10 +1,34 @@
-import type { DatabaseInspect, DatabaseInstance } from '@vmcontrol/shared';
+import type {
+  DatabaseInspect,
+  DatabaseInstance,
+  DatabaseQueryBody,
+  DatabaseQueryResult,
+  DatabaseSchemaResponse,
+} from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
 
 export const databasesApi = {
   listInstances: () => apiClient.get<DatabaseInstance[]>('/api/databases/instances'),
   inspectInstance: (id: string) =>
     apiClient.get<DatabaseInspect>(`/api/databases/instances/${encodeURIComponent(id)}/inspect`),
+  browseSchema: (
+    id: string,
+    opts?: { db?: string; pattern?: string; cursor?: string },
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.db) params.set('db', opts.db);
+    if (opts?.pattern) params.set('pattern', opts.pattern);
+    if (opts?.cursor) params.set('cursor', opts.cursor);
+    const qs = params.toString();
+    return apiClient.get<DatabaseSchemaResponse>(
+      `/api/databases/instances/${encodeURIComponent(id)}/schema${qs ? `?${qs}` : ''}`,
+    );
+  },
+  runReadOnlyQuery: (id: string, body: DatabaseQueryBody) =>
+    apiClient.post<DatabaseQueryResult>(
+      `/api/databases/instances/${encodeURIComponent(id)}/query`,
+      body,
+    ),
   dumpUrl: (id: string, db?: string) => {
     const q = db ? `?db=${encodeURIComponent(db)}` : '';
     return `/api/databases/instances/${encodeURIComponent(id)}/dump${q}`;

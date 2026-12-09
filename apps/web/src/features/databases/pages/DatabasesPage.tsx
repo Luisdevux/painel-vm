@@ -31,7 +31,9 @@ import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatUptime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { databasesApi } from '../api/databases.api';
+import { DatabaseExplorerPanel } from '../components/DatabaseExplorerPanel';
 
 export function DatabasesPage() {
   const qc = useQueryClient();
@@ -228,7 +230,13 @@ export function DatabasesPage() {
                   isRetrying={inspectQuery.isFetching}
                 />
               ) : inspectQuery.data ? (
-                <div className="space-y-4">
+                <Tabs defaultValue="summary" className="space-y-4">
+                  <TabsList className="flex-wrap">
+                    <TabsTrigger value="summary">Resumo & Dump</TabsTrigger>
+                    <TabsTrigger value="explorer">Explorar Dados (Read-Only)</TabsTrigger>
+                  </TabsList>
+
+                  <TabsContent value="summary" className="space-y-4">
                   <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="rounded-lg border bg-muted/30 p-2.5 font-mono text-xs">
                       <div className="text-[10px] text-muted-foreground">Versão</div>
@@ -313,7 +321,12 @@ export function DatabasesPage() {
                       </div>
                     )}
                   </div>
-                </div>
+                  </TabsContent>
+
+                  <TabsContent value="explorer">
+                    <DatabaseExplorerPanel inspect={inspectQuery.data} />
+                  </TabsContent>
+                </Tabs>
               ) : null}
             </CardContent>
           </Card>

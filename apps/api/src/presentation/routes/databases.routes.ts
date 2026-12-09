@@ -5,6 +5,9 @@ import {
   DatabaseBackupToS3BodySchema,
   DatabaseInspectSchema,
   DatabaseInstanceSchema,
+  DatabaseQueryBodySchema,
+  DatabaseQueryResultSchema,
+  DatabaseSchemaResponseSchema,
 } from '@vmcontrol/shared';
 import type { DatabaseService } from '../../application/apps/database.service.js';
 import type { AuditService } from '../../application/audit/audit.service.js';
@@ -33,6 +36,54 @@ export async function registerDatabasesRoutes(
       },
     },
     async (request) => deps.databases.inspectInstance(request.params.id),
+  );
+
+  typed.get(
+    '/api/databases/instances/:id/schema',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ id: z.string().min(3).max(200) }),
+        querystring: z.object({
+          db: z.string().max(128).optional(),
+          pattern: z.string().max(120).optional(),
+          cursor: z.string().max(32).optional(),
+        }),
+        response: { 200: DatabaseSchemaResponseSchema },
+      },
+    },
+    async (request) =>
+      deps.databases.browseSchema(request.params.id, {
+        database: request.query.db,
+        pattern: request.query.pattern,
+        cursor: request.query.cursor,
+      }),
+  );
+
+  typed.post(
+    '/api/databases/instances/:id/query',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ id: z.string().min(3).max(200) }),
+        body: DatabaseQueryBodySchema,
+        response: { 200: DatabaseQueryResultSchema },
+      },
+    },
+    async (request) => {
+      const res = await deps.databases.runReadOnlyQuery(request.params.id, request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'databases.query.readonly',
+        resource: 'database',
+        target: `${request.params.id}/${res.database}`,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: { engine: res.engine, rowCount: res.rowCount, durationMs: res.durationMs },
+      });
+      return res;
+    },
   );
 
   app.get(

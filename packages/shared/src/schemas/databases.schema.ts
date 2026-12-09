@@ -36,8 +36,62 @@ export const DatabaseBackupToS3BodySchema = z.object({
   encrypt: z.boolean().optional(),
 });
 
+export const DatabaseSchemaEntitySchema = z.object({
+  name: z.string(),
+  schema: z.string().nullable().optional(),
+  kind: z.enum(['table', 'collection', 'key']),
+  rowOrDocCount: z.number().int().nonnegative().nullable(),
+  sizeBytes: z.number().nonnegative().nullable(),
+  keyType: z.string().nullable().optional(),
+  ttlSeconds: z.number().int().nullable().optional(),
+});
+
+export const DatabaseSchemaResponseSchema = z.object({
+  engine: DatabaseEngineSchema,
+  database: z.string(),
+  entities: z.array(DatabaseSchemaEntitySchema),
+  nextCursor: z.string().nullable().optional(),
+});
+
+export const DatabaseQueryBodySchema = z.object({
+  database: z.string().trim().max(128).optional(),
+  // Postgres SQL (somente leitura: SELECT / WITH / EXPLAIN / SHOW)
+  sql: z.string().trim().max(8_000).optional(),
+  // MongoDB find estruturado
+  collection: z.string().trim().max(128).optional(),
+  filterJson: z.string().trim().max(4_000).optional(),
+  sortJson: z.string().trim().max(1_000).optional(),
+  // Redis inspeção de chave
+  redisKey: z.string().max(512).optional(),
+  limit: z.number().int().min(1).max(200).default(50),
+  skip: z.number().int().min(0).max(10_000).default(0),
+});
+
+export const DatabaseQueryResultSchema = z.object({
+  engine: DatabaseEngineSchema,
+  database: z.string(),
+  columns: z.array(z.string()),
+  rows: z.array(z.record(z.string(), z.unknown())),
+  rowCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  durationMs: z.number().int().nonnegative(),
+  redisMeta: z
+    .object({
+      key: z.string(),
+      type: z.string(),
+      ttlSeconds: z.number().int(),
+      value: z.unknown(),
+    })
+    .nullable()
+    .optional(),
+});
+
 export type DatabaseEngine = z.infer<typeof DatabaseEngineSchema>;
 export type DatabaseInstance = z.infer<typeof DatabaseInstanceSchema>;
 export type DatabaseCatalogItem = z.infer<typeof DatabaseCatalogItemSchema>;
 export type DatabaseInspect = z.infer<typeof DatabaseInspectSchema>;
 export type DatabaseBackupToS3Body = z.infer<typeof DatabaseBackupToS3BodySchema>;
+export type DatabaseSchemaEntity = z.infer<typeof DatabaseSchemaEntitySchema>;
+export type DatabaseSchemaResponse = z.infer<typeof DatabaseSchemaResponseSchema>;
+export type DatabaseQueryBody = z.infer<typeof DatabaseQueryBodySchema>;
+export type DatabaseQueryResult = z.infer<typeof DatabaseQueryResultSchema>;
