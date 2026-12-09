@@ -24,6 +24,7 @@ import { DockerComposeService } from './application/docker/docker-compose.servic
 import { DockerService } from './application/docker/docker.service.js';
 import { FileManagerService } from './application/files/file-manager.service.js';
 import { CronService } from './application/host/cron.service.js';
+import { DeployWebhooksService } from './application/host/deploy-webhooks.service.js';
 import { GitReposService } from './application/host/git-repos.service.js';
 import { HostSystemService } from './application/host/host-system.service.js';
 import { NetworkSecurityService } from './application/host/network-security.service.js';
@@ -40,8 +41,10 @@ import { CloudflareApiService } from './application/monitoring/cloudflare-api.se
 import { CloudflareMonitorService } from './application/monitoring/cloudflare.service.js';
 import { DiskService } from './application/monitoring/disk.service.js';
 import { HealthCheckService } from './application/monitoring/health-check.service.js';
+import { LogExplorerService } from './application/monitoring/log-explorer.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
 import { BucketsService } from './application/storage/buckets.service.js';
+import { PanelConfigTransferService } from './application/system/panel-config-transfer.service.js';
 import { PanelDatabaseService } from './application/system/panel-database.service.js';
 import { PanelPreferencesService } from './application/system/panel-preferences.service.js';
 import { SystemStatusService } from './application/system/system-status.service.js';
@@ -69,12 +72,16 @@ import { registerDatabasesRoutes } from './presentation/routes/databases.routes.
 import { registerDeployRoutes } from './presentation/routes/deploy.routes.js';
 import { registerDockerRoutes } from './presentation/routes/docker.routes.js';
 import { registerFilesRoutes } from './presentation/routes/files.routes.js';
-import { registerGitRoutes } from './presentation/routes/git.routes.js';
+import { registerGitRoutes, registerPublicWebhookRoutes } from './presentation/routes/git.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
 import { registerHostRoutes } from './presentation/routes/host.routes.js';
 import { registerK8sRoutes } from './presentation/routes/k8s.routes.js';
+import { registerLogsRoutes } from './presentation/routes/logs.routes.js';
 import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
-import { registerMonitoringRoutes } from './presentation/routes/monitoring.routes.js';
+import {
+  registerMonitoringRoutes,
+  registerPublicStatusRoutes,
+} from './presentation/routes/monitoring.routes.js';
 import { registerSnippetsRoutes } from './presentation/routes/snippets.routes.js';
 import { registerSystemRoutes } from './presentation/routes/system.routes.js';
 import { registerDockerExecWs } from './presentation/ws/docker-exec.ws.js';
@@ -149,7 +156,9 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   // OWASP A02/A05: Impede cache de respostas sensíveis da API e garante shell/SW sempre atualizados
   app.addHook('onSend', async (request, reply) => {
     const pathname = request.url.split('?')[0] ?? '';
-    if (pathname.startsWith('/api/')) {
+    if (pathname === '/api/public/status') {
+      reply.header('Cache-Control', 'public, max-age=15');
+    } else if (pathname.startsWith('/api/')) {
       reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       reply.header('Pragma', 'no-cache');
     } else if (
@@ -272,6 +281,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     publicOrigin: env.PUBLIC_ORIGIN,
     cloudflareApi: cloudflareApiService,
     k8sConfigNet,
+    vault: encryptedSettings,
   });
   const panelDatabase = new PanelDatabaseService(
     mongo,
@@ -325,6 +335,23 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   );
   const bucketsService = new BucketsService(encryptedSettings);
   const databaseService = new DatabaseService(k8sProvider, dockerService, backupService);
+  const deployWebhooksService = new DeployWebhooksService({
+    vault: encryptedSettings,
+    gitRepos: gitReposService,
+    systemd: systemdService,
+    k8sWorkloads,
+    dockerCompose: dockerComposeService,
+    audit,
+  });
+  const logExplorerService = new LogExplorerService({
+    systemd: systemdService,
+    k8sWorkloads,
+    docker: dockerService,
+    dockerClient,
+    aplicacoesRoot: env.APLICACOES_ROOT,
+    repoRoot: env.repoRoot,
+    panelServiceName: env.PANEL_SERVICE_NAME,
+  });
   const alertsService = new AlertsService({
     mongo,
     vault: encryptedSettings,
@@ -334,10 +361,23 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     systemd: systemdService,
     k8sWorkloads,
     networkSecurity: networkSecurityService,
+    disk: diskService,
+    docker: dockerService,
+    audit,
+  });
+  const panelConfigTransfer = new PanelConfigTransferService({
+    vault: encryptedSettings,
+    preferences: panelPreferences,
+    healthChecks: healthCheckService,
+    alerts: alertsService,
+    webhooks: deployWebhooksService,
+    snippets,
   });
 
-  // Rotas públicas de liveness e autenticação local (AUTH_MODE=local)
+  // Rotas públicas de liveness, status page (opt-in), webhooks assinados e autenticação local (AUTH_MODE=local)
   await registerHealthRoutes(app);
+  await registerPublicStatusRoutes(app, { healthChecks: healthCheckService });
+  await registerPublicWebhookRoutes(app, { webhooks: deployWebhooksService });
 
   const originGuard = createOriginGuard(env);
   await app.register(async (publicAuthApp) => {
@@ -370,6 +410,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       systemStatus,
       preferences: panelPreferences,
       panelDatabase,
+      configTransfer: panelConfigTransfer,
       audit,
     });
     await registerMetricsRoutes(protectedApp, {
@@ -389,6 +430,9 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerAlertsRoutes(protectedApp, {
       alerts: alertsService,
       audit,
+    });
+    await registerLogsRoutes(protectedApp, {
+      logExplorer: logExplorerService,
     });
     await registerBackupsRoutes(protectedApp, {
       backups: backupService,
@@ -413,6 +457,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
     await registerGitRoutes(protectedApp, {
       gitRepos: gitReposService,
+      webhooks: deployWebhooksService,
       audit,
     });
     await registerHostJournalWs(protectedApp);

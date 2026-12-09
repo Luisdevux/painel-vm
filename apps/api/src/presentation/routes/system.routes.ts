@@ -2,6 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
+  ConfigBundleSummarySchema,
+  ExportConfigBundleBodySchema,
+  ExportConfigBundleResponseSchema,
+  ImportConfigApplyBodySchema,
+  ImportConfigApplyResultSchema,
+  ImportConfigPreviewBodySchema,
   PanelDatabaseImportBodySchema,
   PanelDatabaseMigrateBodySchema,
   PanelDatabaseMigrateResultSchema,
@@ -13,6 +19,7 @@ import {
   UpdatePanelPreferencesBodySchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
+import type { PanelConfigTransferService } from '../../application/system/panel-config-transfer.service.js';
 import type { PanelDatabaseService } from '../../application/system/panel-database.service.js';
 import type { PanelPreferencesService } from '../../application/system/panel-preferences.service.js';
 import type { SystemStatusService } from '../../application/system/system-status.service.js';
@@ -25,6 +32,7 @@ export interface SystemRoutesDeps {
   systemStatus: SystemStatusService;
   preferences: PanelPreferencesService;
   panelDatabase: PanelDatabaseService;
+  configTransfer: PanelConfigTransferService;
   audit: AuditService;
 }
 
@@ -228,6 +236,69 @@ export async function registerSystemRoutes(
         elevated: true,
         status: 'success',
         metadata: { mode: request.body.mode },
+        ip: request.ip,
+      });
+      return res;
+    },
+  );
+
+  // --- EXPORT / IMPORT CRIPTOGRAFADO DA CONFIGURAÇÃO DO PAINEL (OWNER + PIN) ---
+  typed.post(
+    '/api/system/config/export',
+    {
+      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      schema: {
+        body: ExportConfigBundleBodySchema,
+        response: { 200: ExportConfigBundleResponseSchema },
+      },
+    },
+    async (request) => {
+      const res = await deps.configTransfer.exportBundle(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'system.config.export',
+        resource: 'system',
+        target: res.fileName,
+        elevated: true,
+        status: 'success',
+        metadata: { includeSecrets: request.body.includeSecrets },
+        ip: request.ip,
+      });
+      return res;
+    },
+  );
+
+  typed.post(
+    '/api/system/config/import/preview',
+    {
+      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      schema: {
+        body: ImportConfigPreviewBodySchema,
+        response: { 200: ConfigBundleSummarySchema },
+      },
+    },
+    async (request) => deps.configTransfer.previewImport(request.body),
+  );
+
+  typed.post(
+    '/api/system/config/import/apply',
+    {
+      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      schema: {
+        body: ImportConfigApplyBodySchema,
+        response: { 200: ImportConfigApplyResultSchema },
+      },
+    },
+    async (request) => {
+      const res = await deps.configTransfer.applyImport(request.body);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'system.config.import',
+        resource: 'system',
+        target: request.body.sections.join(', '),
+        elevated: true,
+        status: 'success',
+        metadata: res.restored,
         ip: request.ip,
       });
       return res;

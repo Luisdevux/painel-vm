@@ -8,6 +8,7 @@ import {
   Database,
   Eye,
   EyeOff,
+  FileKey2,
   HardDrive,
   Info,
   KeyRound,
@@ -65,6 +66,7 @@ import {
   useUpdatePanelPreferences,
 } from '@/features/overview/hooks/use-overview';
 import { snippetsApi } from '../api/snippets.api';
+import { PanelConfigTransferTab } from '../components/PanelConfigTransferTab';
 import { PanelDatabaseTab } from '../components/PanelDatabaseTab';
 
 const COMMON_TIMEZONES = [
@@ -419,6 +421,9 @@ export function SettingsPage() {
           </TabsTrigger>
           <TabsTrigger value="database" className="gap-1.5">
             <Database className="h-3.5 w-3.5" /> Banco do Painel
+          </TabsTrigger>
+          <TabsTrigger value="config-backup" className="gap-1.5">
+            <FileKey2 className="h-3.5 w-3.5" /> Backup de Config
           </TabsTrigger>
           <TabsTrigger value="snippets" className="gap-1.5">
             <Terminal className="h-3.5 w-3.5" /> Snippets & Integrações
@@ -1460,6 +1465,10 @@ export function SettingsPage() {
         {/* ABA 5: BANCO DE DADOS DO PAINEL (MONGODB) */}
         <TabsContent value="database">
           <PanelDatabaseTab isOwner={Boolean(session?.isOwner)} />
+        </TabsContent>
+        {/* ABA 6: BACKUP & RESTORE CRIPTOGRAFADO DE CONFIGURAÇÕES */}
+        <TabsContent value="config-backup">
+          <PanelConfigTransferTab isOwner={Boolean(session?.isOwner)} />
         </TabsContent>
       </Tabs>
     </div>

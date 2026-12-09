@@ -136,6 +136,87 @@ export const PanelDatabaseImportBodySchema = z.object({
   }),
 });
 
+// --- Export/Import Criptografado da Configuração do Painel (AES-256-GCM) ---
+export const ConfigBundleSectionSchema = z.enum([
+  'preferences',
+  'statusPage',
+  'healthChecks',
+  'alerts',
+  'webhooks',
+  'snippets',
+  'buckets',
+  'backups',
+  'cloudflare',
+]);
+
+export const EncryptedConfigBundleSchema = z.object({
+  format: z.literal('vmcontrol-config-bundle-v1'),
+  version: z.literal(1),
+  createdAt: z.string().datetime(),
+  sourceHost: z.string(),
+  includeSecrets: z.boolean(),
+  kdf: z.object({
+    alg: z.literal('scrypt'),
+    salt: z.string().min(16),
+    N: z.number().int().positive(),
+    r: z.number().int().positive(),
+    p: z.number().int().positive(),
+  }),
+  cipher: z.literal('aes-256-gcm'),
+  iv: z.string().min(12),
+  authTag: z.string().min(16),
+  ciphertext: z.string().min(1),
+});
+
+export const ConfigBundleSummarySchema = z.object({
+  createdAt: z.string().datetime(),
+  sourceHost: z.string(),
+  includeSecrets: z.boolean(),
+  counts: z.object({
+    preferences: z.boolean(),
+    statusPage: z.boolean(),
+    healthChecks: z.number().int().nonnegative(),
+    alertRules: z.number().int().nonnegative(),
+    alertChannels: z.number().int().nonnegative(),
+    webhooks: z.number().int().nonnegative(),
+    snippets: z.number().int().nonnegative(),
+    buckets: z.number().int().nonnegative(),
+    backupPolicies: z.number().int().nonnegative(),
+    hasBackupS3: z.boolean(),
+    hasCloudflareApi: z.boolean(),
+  }),
+});
+
+export const ExportConfigBundleBodySchema = z.object({
+  passphrase: z
+    .string()
+    .min(12, 'Use uma frase-senha com no mínimo 12 caracteres.')
+    .max(200),
+  includeSecrets: z.boolean().default(false),
+});
+
+export const ExportConfigBundleResponseSchema = z.object({
+  fileName: z.string(),
+  bundle: EncryptedConfigBundleSchema,
+  summary: ConfigBundleSummarySchema,
+});
+
+export const ImportConfigPreviewBodySchema = z.object({
+  passphrase: z.string().min(1, 'Informe a frase-senha do arquivo.').max(200),
+  bundle: EncryptedConfigBundleSchema,
+});
+
+export const ImportConfigApplyBodySchema = z.object({
+  passphrase: z.string().min(1).max(200),
+  bundle: EncryptedConfigBundleSchema,
+  sections: z.array(ConfigBundleSectionSchema).min(1, 'Selecione ao menos uma seção para restaurar.'),
+});
+
+export const ImportConfigApplyResultSchema = z.object({
+  ok: z.boolean(),
+  restored: z.record(z.string(), z.string()),
+});
+
 export const ErrorCodeSchema = z.enum([
   'VALIDATION_ERROR',
   'UNAUTHORIZED',
@@ -173,5 +254,13 @@ export type PanelDatabaseTestResult = z.infer<typeof PanelDatabaseTestResultSche
 export type PanelDatabaseMigrateBody = z.infer<typeof PanelDatabaseMigrateBodySchema>;
 export type PanelDatabaseMigrateResult = z.infer<typeof PanelDatabaseMigrateResultSchema>;
 export type PanelDatabaseImportBody = z.infer<typeof PanelDatabaseImportBodySchema>;
+export type ConfigBundleSection = z.infer<typeof ConfigBundleSectionSchema>;
+export type EncryptedConfigBundle = z.infer<typeof EncryptedConfigBundleSchema>;
+export type ConfigBundleSummary = z.infer<typeof ConfigBundleSummarySchema>;
+export type ExportConfigBundleBody = z.infer<typeof ExportConfigBundleBodySchema>;
+export type ExportConfigBundleResponse = z.infer<typeof ExportConfigBundleResponseSchema>;
+export type ImportConfigPreviewBody = z.infer<typeof ImportConfigPreviewBodySchema>;
+export type ImportConfigApplyBody = z.infer<typeof ImportConfigApplyBodySchema>;
+export type ImportConfigApplyResult = z.infer<typeof ImportConfigApplyResultSchema>;
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;

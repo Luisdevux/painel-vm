@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1108,5 +1109,151 @@ describe('API Integration (Fase 1)', () => {
     } finally {
       fs.rmSync(localTmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('expõe Status Page pública opt-in, auto-remediação validada, webhooks HMAC, central de logs e config export/import', async () => {
+    // 1. Public Status Page começa desativada e acessível sem login
+    const pub1 = await ctx.app.inject({ method: 'GET', url: '/api/public/status' });
+    expect(pub1.statusCode).toBe(200);
+    expect(pub1.json()).toMatchObject({ enabled: false, services: [] });
+
+    // Configura PIN e desbloqueia modo sudo
+    await ctx.app.inject({ method: 'POST', url: '/api/auth/pin/setup', payload: { pin: '654321' } });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    // Ativa Status Page
+    const spPut = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/monitoring/status-page/config',
+      headers: { cookie: cookiePair },
+      payload: { enabled: true, title: 'Status Prod', subtitle: 'Tudo ok' },
+    });
+    expect(spPut.statusCode).toBe(200);
+    expect(spPut.json()).toMatchObject({ enabled: true, title: 'Status Prod' });
+
+    const pub2 = await ctx.app.inject({ method: 'GET', url: '/api/public/status' });
+    expect(pub2.statusCode).toBe(200);
+    expect(pub2.json()).toMatchObject({ enabled: true, title: 'Status Prod' });
+
+    // 2. Auto-remediação bloqueia unit crítica (ssh.service) e aceita ação segura (disk_journal_vacuum)
+    const badRule = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/alerts/rules',
+      headers: { cookie: cookiePair },
+      payload: {
+        name: 'Regra Perigosa',
+        metric: 'systemd_unit_failed',
+        remediation: { enabled: true, action: 'systemd_restart', target: 'ssh.service' },
+      },
+    });
+    expect(badRule.statusCode).toBe(400);
+
+    const goodRule = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/alerts/rules',
+      headers: { cookie: cookiePair },
+      payload: {
+        name: 'Disco 90% Auto-Limpeza',
+        metric: 'disk_percent',
+        threshold: 90,
+        remediation: {
+          enabled: true,
+          action: 'disk_journal_vacuum',
+          cooldownMinutes: 30,
+          maxExecutionsPerDay: 2,
+        },
+      },
+    });
+    expect(goodRule.statusCode).toBe(201);
+    expect(goodRule.json().remediation).toMatchObject({
+      enabled: true,
+      action: 'disk_journal_vacuum',
+    });
+
+    // 3. Webhook de Auto-Deploy (self_panel_update) valida assinatura GitHub HMAC-SHA256
+    const createWh = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/git/webhooks',
+      headers: { cookie: cookiePair },
+      payload: {
+        name: 'Auto-Update Painel',
+        repoName: '__self__',
+        provider: 'github',
+        branch: 'main',
+        postActionType: 'self_panel_update',
+      },
+    });
+    expect(createWh.statusCode).toBe(201);
+    const { webhook, secret } = createWh.json() as {
+      webhook: { id: string; webhookPath: string };
+      secret: string;
+    };
+
+    // Assinatura inválida rejeitada (401)
+    const badWhCall = await ctx.app.inject({
+      method: 'POST',
+      url: webhook.webhookPath,
+      headers: {
+        'content-type': 'application/json',
+        'x-github-event': 'ping',
+        'x-hub-signature-256': 'sha256=' + '0'.repeat(64),
+      },
+      payload: JSON.stringify({ zen: 'test' }),
+    });
+    expect(badWhCall.statusCode).toBe(401);
+
+    // Ping GitHub com HMAC válido aceito (200 pong: true)
+    const pingRaw = JSON.stringify({ zen: 'keep it safe' });
+    const pingSig = `sha256=${crypto.createHmac('sha256', secret).update(pingRaw, 'utf8').digest('hex')}`;
+    const goodWhCall = await ctx.app.inject({
+      method: 'POST',
+      url: webhook.webhookPath,
+      headers: {
+        'content-type': 'application/json',
+        'x-github-event': 'ping',
+        'x-hub-signature-256': pingSig,
+      },
+      payload: pingRaw,
+    });
+    expect(goodWhCall.statusCode).toBe(200);
+    expect(goodWhCall.json()).toMatchObject({ accepted: true, pong: true });
+
+    // 4. Central de Logs Unificada
+    const logSources = await ctx.app.inject({ method: 'GET', url: '/api/logs/sources' });
+    expect(logSources.statusCode).toBe(200);
+    expect(Array.isArray(logSources.json().sources)).toBe(true);
+
+    // 5. Export & Import criptografado da configuração (exige PIN + Owner)
+    const expBlocked = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/system/config/export',
+      payload: { passphrase: 'minha-passphrase-segura-123', includeSecrets: false },
+    });
+    expect(expBlocked.statusCode).toBe(403);
+
+    const expOk = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/system/config/export',
+      headers: { cookie: cookiePair },
+      payload: { passphrase: 'minha-passphrase-segura-123', includeSecrets: true },
+    });
+    expect(expOk.statusCode).toBe(200);
+    const { bundle } = expOk.json();
+
+    const prevOk = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/system/config/import/preview',
+      headers: { cookie: cookiePair },
+      payload: { passphrase: 'minha-passphrase-segura-123', bundle },
+    });
+    expect(prevOk.statusCode).toBe(200);
+    expect(prevOk.json().counts.webhooks).toBe(1);
+    expect(prevOk.json().counts.statusPage).toBe(true);
   });
 });

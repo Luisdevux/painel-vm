@@ -1,5 +1,11 @@
 import type {
+  ConfigBundleSummary,
+  ExportConfigBundleBody,
+  ExportConfigBundleResponse,
   HostMetricSnapshot,
+  ImportConfigApplyBody,
+  ImportConfigApplyResult,
+  ImportConfigPreviewBody,
   PanelDatabaseImportBody,
   PanelDatabaseMigrateBody,
   PanelDatabaseMigrateResult,
@@ -32,4 +38,10 @@ export const overviewApi = {
       '/api/system/database/import',
       body,
     ),
+  exportConfigBundle: (body: ExportConfigBundleBody) =>
+    apiClient.post<ExportConfigBundleResponse>('/api/system/config/export', body),
+  previewConfigImport: (body: ImportConfigPreviewBody) =>
+    apiClient.post<ConfigBundleSummary>('/api/system/config/import/preview', body),
+  applyConfigImport: (body: ImportConfigApplyBody) =>
+    apiClient.post<ImportConfigApplyResult>('/api/system/config/import/apply', body),
 };
