@@ -28,6 +28,7 @@ import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
 import { useSystemStatus } from '@/features/overview/hooks/use-overview';
 import { hostApi } from '../api/host.api';
+import { DeployWebhooksSection } from '../components/DeployWebhooksSection';
 
 export function GitDeployPage() {
   const qc = useQueryClient();
@@ -258,18 +259,66 @@ export function GitDeployPage() {
 
         <CardContent className="space-y-4">
           {su?.pendingCommits && su.pendingCommits.length > 0 && (
-            <div className="space-y-1.5 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
-              <div className="text-xs font-semibold text-sky-400">
-                Commits pendentes em origin/{su.branch}:
-              </div>
-              {su.pendingCommits.map((c) => (
-                <div key={c.hash} className="flex items-center justify-between gap-2 font-mono text-xs">
-                  <span className="truncate">
-                    <strong className="text-primary">{c.shortHash}</strong> {c.subject}
-                  </span>
-                  <span className="shrink-0 text-[11px] text-muted-foreground">{c.author}</span>
+            <div className="space-y-3 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-sky-400">
+                  Notas da Atualização (Changelog pendente em origin/{su.branch}):
                 </div>
-              ))}
+                {(su.pendingFilesChanged ?? 0) > 0 && (
+                  <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                    <Badge variant="outline" className="text-[10px]">
+                      {su.pendingFilesChanged} arq.
+                    </Badge>
+                    <span className="text-emerald-500">+{su.pendingInsertions ?? 0}</span>
+                    <span className="text-rose-500">-{su.pendingDeletions ?? 0}</span>
+                  </div>
+                )}
+              </div>
+
+              {su.changelogGroups && su.changelogGroups.length > 0 ? (
+                <div className="space-y-2.5">
+                  {su.changelogGroups.map((grp) => (
+                    <div key={grp.category} className="space-y-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        {grp.category} ({grp.commits.length})
+                      </div>
+                      {grp.commits.map((c) => (
+                        <div
+                          key={c.hash}
+                          className="flex items-center justify-between gap-2 font-mono text-xs"
+                        >
+                          <span className="truncate">
+                            <strong className="text-primary">{c.shortHash}</strong> {c.subject}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                            {c.author}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                su.pendingCommits.map((c) => (
+                  <div key={c.hash} className="flex items-center justify-between gap-2 font-mono text-xs">
+                    <span className="truncate">
+                      <strong className="text-primary">{c.shortHash}</strong> {c.subject}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">{c.author}</span>
+                  </div>
+                ))
+              )}
+
+              {su.pendingDiffStat && (
+                <details className="rounded border bg-background/60 p-2">
+                  <summary className="cursor-pointer font-mono text-[11px] text-muted-foreground">
+                    Ver arquivos alterados (git diff --stat)
+                  </summary>
+                  <pre className="mt-2 max-h-40 overflow-auto font-mono text-[10px] text-foreground">
+                    {su.pendingDiffStat}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
 
@@ -401,7 +450,7 @@ export function GitDeployPage() {
             <span className="flex items-center gap-1 font-medium text-muted-foreground">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Hosts confiáveis (known_hosts):
             </span>
-            {['github.com', 'gitlab.com', 'bitbucket.org'].map((host) => {
+            {['github.com', 'gitlab.com', 'gitlab.fslab.dev', 'bitbucket.org'].map((host) => {
               const present = sshIdentityQuery.data?.knownHosts.includes(host);
               return (
                 <Button
@@ -675,6 +724,8 @@ export function GitDeployPage() {
           </CardContent>
         </Card>
       </div>
+
+      <DeployWebhooksSection repos={reposQuery.data ?? []} />
     </div>
   );
 }

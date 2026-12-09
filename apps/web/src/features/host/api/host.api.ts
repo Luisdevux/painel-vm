@@ -10,8 +10,13 @@ import type {
   CloneGitRepoBody,
   CommandOutputResponse,
   CreateCronJobBody,
+  CreateDeployWebhookBody,
+  CreateDeployWebhookResponse,
   CronListResponse,
   CronRunResult,
+  DeployWebhookRun,
+  DeployWebhooksOverview,
+  DeployWebhookView,
   DmesgResponse,
   Fail2BanBanBody,
   Fail2BanUnbanBody,
@@ -26,6 +31,7 @@ import type {
   ProcessListResponse,
   RebootHostBody,
   ResizeSwapBody,
+  RotateDeployWebhookSecretResponse,
   SaveSystemdUnitBody,
   SecurityIntrusionsResponse,
   SecurityPostureResponse,
@@ -43,6 +49,7 @@ import type {
   UfwStatus,
   UfwToggleBody,
   UpdateCronJobBody,
+  UpdateDeployWebhookBody,
   UpdateHostnameBody,
   UpdateHostsFileBody,
   UpdateTimezoneBody,
@@ -154,4 +161,19 @@ export const hostApi = {
     ),
   cloneGitRepo: (body: CloneGitRepoBody) =>
     apiClient.post<CommandOutputResponse>('/api/host/git/clone', body),
+  getGitWebhooks: () => apiClient.get<DeployWebhooksOverview>('/api/host/git/webhooks'),
+  createGitWebhook: (body: CreateDeployWebhookBody) =>
+    apiClient.post<CreateDeployWebhookResponse>('/api/host/git/webhooks', body),
+  updateGitWebhook: (id: string, body: UpdateDeployWebhookBody) =>
+    apiClient.patch<DeployWebhookView>(`/api/host/git/webhooks/${encodeURIComponent(id)}`, body),
+  rotateGitWebhookSecret: (id: string) =>
+    apiClient.post<RotateDeployWebhookSecretResponse>(
+      `/api/host/git/webhooks/${encodeURIComponent(id)}/rotate-secret`,
+    ),
+  triggerGitWebhook: (id: string) =>
+    apiClient.post<DeployWebhookRun>(
+      `/api/host/git/webhooks/${encodeURIComponent(id)}/trigger`,
+    ),
+  deleteGitWebhook: (id: string) =>
+    apiClient.delete<{ ok: boolean }>(`/api/host/git/webhooks/${encodeURIComponent(id)}`),
 };

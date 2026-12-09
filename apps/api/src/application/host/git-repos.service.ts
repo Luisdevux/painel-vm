@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ChangelogGroup,
   CloneGitRepoBody,
   CommandOutputResponse,
   GitCommit,
@@ -49,6 +50,39 @@ function parseGitLogLines(stdout: string): GitCommit[] {
       };
     })
     .filter((c) => c.hash.length >= 7);
+}
+
+function groupCommitsForChangelog(commits: GitCommit[]): ChangelogGroup[] {
+  if (commits.length === 0) return [];
+  const buckets: Record<string, GitCommit[]> = {
+    Novidades: [],
+    'Correções': [],
+    'Segurança & Infra': [],
+    'Documentação & Outros': [],
+  };
+
+  for (const c of commits) {
+    const subj = c.subject.trim().toLowerCase();
+    if (subj.startsWith('feat')) {
+      buckets['Novidades']!.push(c);
+    } else if (subj.startsWith('fix')) {
+      buckets['Correções']!.push(c);
+    } else if (
+      subj.startsWith('sec') ||
+      subj.startsWith('perf') ||
+      subj.startsWith('refactor') ||
+      subj.startsWith('ci') ||
+      subj.startsWith('build')
+    ) {
+      buckets['Segurança & Infra']!.push(c);
+    } else {
+      buckets['Documentação & Outros']!.push(c);
+    }
+  }
+
+  return Object.entries(buckets)
+    .filter(([, list]) => list.length > 0)
+    .map(([category, list]) => ({ category, commits: list }));
 }
 
 export class GitReposService {
@@ -328,6 +362,27 @@ export class GitReposService {
       : '';
     const pendingCommits = parseGitLogLines(pendingRaw);
 
+    let pendingDiffStat = '';
+    let pendingFilesChanged = 0;
+    let pendingInsertions = 0;
+    let pendingDeletions = 0;
+    if (remoteHash && pendingCommits.length > 0) {
+      pendingDiffStat = (
+        await this.runGit(this.selfRepoReal, ['diff', '--stat', `HEAD..${remoteRef}`]).catch(() => '')
+      ).trim();
+      const shortStat = (
+        await this.runGit(this.selfRepoReal, ['diff', '--shortstat', `HEAD..${remoteRef}`]).catch(() => '')
+      ).trim();
+      const filesMatch = shortStat.match(/(\d+)\s+files?\s+changed/i);
+      const insMatch = shortStat.match(/(\d+)\s+insertions?\(\+\)/i);
+      const delMatch = shortStat.match(/(\d+)\s+deletions?\(-\)/i);
+      pendingFilesChanged = filesMatch ? Number.parseInt(filesMatch[1]!, 10) : 0;
+      pendingInsertions = insMatch ? Number.parseInt(insMatch[1]!, 10) : 0;
+      pendingDeletions = delMatch ? Number.parseInt(delMatch[1]!, 10) : 0;
+    }
+
+    const changelogGroups = groupCommitsForChangelog(pendingCommits);
+
     const recentRaw = await this.runGit(this.selfRepoReal, [
       'log',
       '-n',
@@ -356,6 +411,11 @@ export class GitReposService {
       remoteHash,
       behindCount: pendingCommits.length,
       pendingCommits,
+      changelogGroups,
+      pendingDiffStat,
+      pendingFilesChanged,
+      pendingInsertions,
+      pendingDeletions,
       recentCommits,
       updateRunning,
       lastLog,
