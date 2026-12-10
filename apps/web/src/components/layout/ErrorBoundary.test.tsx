@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ConfirmProvider } from '@/app/providers/ConfirmProvider';
-import { formatBytes, formatUptime } from '@/core/utils/format';
+import { formatBytes, formatUptime, formatUptimeDetailed } from '@/core/utils/format';
 import { isSudoValid } from '@/features/auth/hooks/use-session';
 import { ErrorBoundary } from './ErrorBoundary';
 
@@ -64,5 +64,7 @@ describe('Frontend Core Components & Formatters', () => {
     expect(formatBytes(0)).toBe('0 B');
     expect(formatBytes(1024 * 1024)).toContain('1.0');
     expect(formatUptime(3661)).toContain('1h');
+    expect(formatUptime(5 * 86400 + 3 * 3600)).toBe('5d 3h');
+    expect(formatUptimeDetailed(5 * 86400 + 3 * 3600 + 120)).toContain('Online há 5 dias, 3 horas');
   });
 });

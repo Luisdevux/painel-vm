@@ -27,7 +27,7 @@ import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
-import { formatBytes, formatBytesPerSec, formatUptime } from '@/core/utils/format';
+import { formatBytes, formatBytesPerSec, formatUptime, formatUptimeDetailed } from '@/core/utils/format';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
 import { backupsApi } from '@/features/backups/api/backups.api';
 import { hostApi } from '@/features/host/api/host.api';
@@ -101,7 +101,11 @@ export function OverviewPage() {
     <div className="space-y-6">
       <PageHeader
         title="Visão Geral da VM"
-        description="Telemetria em tempo real, saúde do ecossistema e segurança do host Linux."
+        description={
+          status
+            ? `${status.hostname} · ${formatUptimeDetailed(status.uptimeSeconds)}`
+            : 'Telemetria em tempo real, saúde do ecossistema e segurança do host Linux.'
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {session && !session.pinConfigured && (

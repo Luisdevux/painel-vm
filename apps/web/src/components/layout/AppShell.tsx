@@ -25,7 +25,7 @@ import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
-import { formatCountdown } from '@/core/utils/format';
+import { formatCountdown, formatUptime, formatUptimeDetailed } from '@/core/utils/format';
 import {
   isSudoValid,
   useAuthSession,
@@ -361,6 +361,19 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            {status && (
+              <Link
+                to="/host/system"
+                title={formatUptimeDetailed(status.uptimeSeconds)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border bg-card px-2 py-1 font-mono text-xs tabular-nums text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent/40 hover:text-foreground sm:px-2.5"
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 ring-2 ring-emerald-500/20" />
+                <span>
+                  Up <strong className="text-foreground">{formatUptime(status.uptimeSeconds)}</strong>
+                </span>
+              </Link>
+            )}
+
             {metrics && (
               <Link
                 to="/monitoring"

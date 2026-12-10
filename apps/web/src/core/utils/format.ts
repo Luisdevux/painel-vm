@@ -20,6 +20,27 @@ export function formatUptime(seconds: number): string {
   return `${m}m`;
 }
 
+export function formatUptimeDetailed(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return 'Indisponível';
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const parts: string[] = [];
+  if (d > 0) parts.push(`${d} ${d === 1 ? 'dia' : 'dias'}`);
+  if (h > 0) parts.push(`${h} ${h === 1 ? 'hora' : 'horas'}`);
+  if (m > 0 || parts.length === 0) parts.push(`${m} min`);
+  const bootDate = new Date(Date.now() - seconds * 1000);
+  const bootStr = Number.isNaN(bootDate.getTime())
+    ? ''
+    : ` · desde ${bootDate.toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })}`;
+  return `Online há ${parts.join(', ')}${bootStr}`;
+}
+
 export function formatDateTime(iso: string): string {
   try {
     const d = new Date(iso);
