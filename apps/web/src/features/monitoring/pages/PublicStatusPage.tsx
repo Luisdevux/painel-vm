@@ -6,10 +6,13 @@ import {
   CheckCircle2,
   Clock,
   Info,
+  Moon,
   RefreshCw,
   ServerOff,
+  Sun,
 } from 'lucide-react';
 import type { PublicStatusPageResponse, PublicStatusService } from '@vmcontrol/shared';
+import { useTheme } from '@/app/providers/ThemeProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -57,6 +60,7 @@ function ServiceStatusBadge({ status }: { status: PublicStatusService['status'] 
 }
 
 export function PublicStatusPage() {
+  const { theme, toggleTheme } = useTheme();
   const [countdown, setCountdown] = useState(60);
   const { data, isLoading, isError, refetch, isFetching, dataUpdatedAt } = useQuery({
     queryKey: ['public', 'status'] as const,
@@ -158,15 +162,27 @@ export function PublicStatusPage() {
             <span className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2.5 py-1 font-mono text-[11px] text-muted-foreground">
               <Clock className="h-3 w-3" /> {countdown}s
             </span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isFetching}
-              onClick={() => void refetch()}
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} />
-              Atualizar
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                size="icon"
+                variant="outline"
+                className="h-8 w-8"
+                onClick={toggleTheme}
+                title="Alternar tema claro/escuro"
+                aria-label="Alternar tema"
+              >
+                {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isFetching}
+                onClick={() => void refetch()}
+              >
+                <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} />
+                Atualizar
+              </Button>
+            </div>
           </div>
         </div>
       </header>
