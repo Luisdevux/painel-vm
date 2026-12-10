@@ -10,6 +10,82 @@ export interface ParsedCloudflaredLogs {
   recentLogs: string[];
 }
 
+export interface ParsedCloudflaredMetrics {
+  version: string | null;
+  activeConnections: number | null;
+  edgeLocations: string[];
+}
+
+export function parseCloudflaredMetrics(raw: string): ParsedCloudflaredMetrics {
+  let version: string | null = null;
+  let activeConnections: number | null = null;
+  const locations = new Set<string>();
+
+  for (const rawLine of raw.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    if (line.startsWith('build_info{')) {
+      const m = line.match(/(?:^|[{,])\s*version="([^"]+)"/);
+      if (m?.[1]) version = m[1];
+      continue;
+    }
+
+    if (line.startsWith('cloudflared_tunnel_ha_connections')) {
+      const m = line.match(/^cloudflared_tunnel_ha_connections(?:\{[^}]*\})?\s+(\d+(?:\.\d+)?)/);
+      if (m?.[1]) activeConnections = Math.round(Number.parseFloat(m[1]));
+      continue;
+    }
+
+    if (line.startsWith('cloudflared_tunnel_server_locations{')) {
+      const locMatch = line.match(/(?:^|[{,])\s*edge_location="([a-z0-9_-]+)"/i);
+      const valMatch = line.match(/\}\s+(\d+(?:\.\d+)?)/);
+      if (locMatch?.[1] && valMatch?.[1] && Number.parseFloat(valMatch[1]) >= 1) {
+        locations.add(locMatch[1].toLowerCase());
+      }
+    }
+  }
+
+  return {
+    version,
+    activeConnections,
+    edgeLocations: Array.from(locations).sort(),
+  };
+}
+
+const SAFE_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+async function fetchCloudflaredMetrics(host: string, port = 20241): Promise<ParsedCloudflaredMetrics | null> {
+  if (!SAFE_IPV4_RE.test(host)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(`http://${host}:${port}/metrics`, { signal: controller.signal });
+    if (!res.ok) return null;
+    const text = await res.text();
+    return parseCloudflaredMetrics(text);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function mergeMetricsAndLogs(
+  metrics: ParsedCloudflaredMetrics | null,
+  parsed: ParsedCloudflaredLogs,
+): ParsedCloudflaredLogs {
+  if (!metrics) return parsed;
+  return {
+    version: metrics.version ?? parsed.version,
+    latestVersionHint: parsed.latestVersionHint,
+    edgeLocations: metrics.edgeLocations.length > 0 ? metrics.edgeLocations : parsed.edgeLocations,
+    activeConnections:
+      metrics.activeConnections !== null ? metrics.activeConnections : parsed.activeConnections,
+    recentLogs: parsed.recentLogs,
+  };
+}
+
 export function parseCloudflaredLogs(raw: string): ParsedCloudflaredLogs {
   const lines = raw
     .split('\n')
@@ -62,6 +138,7 @@ interface K8sPodList {
     metadata?: { name?: string };
     status?: {
       phase?: string;
+      podIP?: string;
       containerStatuses?: Array<{ ready?: boolean; image?: string }>;
     };
   }>;
@@ -107,19 +184,18 @@ export class CloudflareMonitorService {
       });
       if (stdout.trim() !== 'active') return null;
 
-      let logs = '';
-      try {
-        const res = await this.runner.run(
-          'journalctl',
-          ['-u', 'cloudflared', '-n', '60', '--no-pager', '-o', 'cat'],
-          { useSudo: true, timeoutMs: 6000 },
-        );
-        logs = res.stdout;
-      } catch {
-        // Logs opcionais
-      }
+      const [metrics, logs] = await Promise.all([
+        fetchCloudflaredMetrics('127.0.0.1'),
+        this.runner
+          .run('journalctl', ['-u', 'cloudflared', '-n', '500', '--no-pager', '-o', 'cat'], {
+            useSudo: true,
+            timeoutMs: 6000,
+          })
+          .then((r) => r.stdout)
+          .catch(() => ''),
+      ]);
 
-      const parsed = parseCloudflaredLogs(logs);
+      const parsed = mergeMetricsAndLogs(metrics, parseCloudflaredLogs(logs));
       return {
         mode: 'systemd',
         healthy: true,
@@ -145,7 +221,10 @@ export class CloudflareMonitorService {
           namespace: 'kube-system',
           labelSelector: 'app=cloudflared',
         });
-        const pod = podList.items[0];
+        const pod =
+          podList.items.find(
+            (p) => p.status?.phase === 'Running' && p.status?.containerStatuses?.some((c) => c.ready),
+          ) ?? podList.items[0];
         if (!pod?.metadata?.name) {
           return {
             mode: 'unavailable',
@@ -161,20 +240,22 @@ export class CloudflareMonitorService {
         }
 
         const podName = pod.metadata.name;
+        const podIp = pod.status?.podIP ?? '';
         const ready = pod.status?.containerStatuses?.some((c) => c.ready) ?? false;
 
-        let rawLogs = '';
-        try {
-          rawLogs = await core.readNamespacedPodLog({
-            namespace: 'kube-system',
-            name: podName,
-            tailLines: 80,
-          });
-        } catch {
-          // Sem logs disponíveis
-        }
+        const [metrics, rawLogs] = await Promise.all([
+          podIp ? fetchCloudflaredMetrics(podIp) : Promise.resolve(null),
+          core
+            .readNamespacedPodLog({
+              namespace: 'kube-system',
+              name: podName,
+              tailLines: 2000,
+              limitBytes: 512 * 1024,
+            })
+            .catch(() => ''),
+        ]);
 
-        const parsed = parseCloudflaredLogs(rawLogs);
+        const parsed = mergeMetricsAndLogs(metrics, parseCloudflaredLogs(rawLogs));
         return {
           mode: 'k3s',
           healthy: ready,
@@ -195,7 +276,11 @@ export class CloudflareMonitorService {
       );
 
       const list = JSON.parse(stdout) as K8sPodList;
-      const pod = list.items?.[0];
+      const items = list.items ?? [];
+      const pod =
+        items.find(
+          (p) => p.status?.phase === 'Running' && p.status?.containerStatuses?.some((c) => c.ready),
+        ) ?? items[0];
       if (!pod?.metadata?.name) {
         return {
           mode: 'unavailable',
@@ -211,21 +296,20 @@ export class CloudflareMonitorService {
       }
 
       const podName = pod.metadata.name;
+      const podIp = pod.status?.podIP ?? '';
       const ready = pod.status?.containerStatuses?.some((c) => c.ready) ?? false;
 
-      let rawLogs = '';
-      try {
-        const logRes = await this.runner.run(
-          'kubectl',
-          ['logs', '-n', 'kube-system', podName, '--tail=80'],
-          { timeoutMs: 8000 },
-        );
-        rawLogs = logRes.stdout;
-      } catch {
-        // Sem logs disponíveis
-      }
+      const [metrics, rawLogs] = await Promise.all([
+        podIp ? fetchCloudflaredMetrics(podIp) : Promise.resolve(null),
+        this.runner
+          .run('kubectl', ['logs', '-n', 'kube-system', podName, '--tail=2000', '--limit-bytes=524288'], {
+            timeoutMs: 8000,
+          })
+          .then((r) => r.stdout)
+          .catch(() => ''),
+      ]);
 
-      const parsed = parseCloudflaredLogs(rawLogs);
+      const parsed = mergeMetricsAndLogs(metrics, parseCloudflaredLogs(rawLogs));
       return {
         mode: 'k3s',
         healthy: ready,
