@@ -23,6 +23,7 @@ import {
   PROTECTED_SYSTEM_NAMESPACES,
 } from '../../domain/policies/k8s-validators.js';
 import { normalizeK8sError, type K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
+import { buildSafeSubprocessEnv } from '../../infrastructure/os/command-runner.js';
 
 const K3S_SQLITE_PATH = '/var/lib/rancher/k3s/server/db/state.db';
 
@@ -457,19 +458,37 @@ export class K8sClusterService {
     }
     const helperPath = path.resolve(repoRoot, 'apps/api/src/infrastructure/k8s/k3s-sqlite-backup.py');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const fileName = `k3s-state-backup-${stamp}.db`;
+    const suffix = crypto.randomBytes(4).toString('hex');
+    const fileName = `k3s-state-backup-${stamp}-${suffix}.db`;
     const filePath = path.join(os.tmpdir(), fileName);
 
     await new Promise<void>((resolve, reject) => {
+      let settled = false;
       const child = spawn('sudo', ['-n', '--', '/usr/bin/python3', helperPath, K3S_SQLITE_PATH, filePath], {
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: buildSafeSubprocessEnv(),
       });
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill('SIGTERM');
+        reject(new Error('Timeout (60s) ao gerar backup do datastore SQLite do K3s.'));
+      }, 60_000);
+      timer.unref();
       let stderr = '';
       child.stderr?.on('data', (c: Buffer) => {
-        stderr += c.toString('utf8');
+        if (stderr.length < 16_000) stderr += c.toString('utf8');
       });
-      child.on('error', (err) => reject(err));
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
       child.on('exit', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (code === 0) resolve();
         else reject(new Error(stderr.trim() || `Backup SQLite K3s falhou (exit ${code})`));
       });

@@ -12,6 +12,7 @@ import type {
 } from '@vmcontrol/shared';
 import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
 import type { K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
+import { buildSafeSubprocessEnv } from '../../infrastructure/os/command-runner.js';
 import type { BackupService } from '../backups/backup.service.js';
 import type { DockerService } from '../docker/docker.service.js';
 
@@ -30,6 +31,10 @@ export function assertReadOnlySql(rawSql: string): string {
   if (!trimmed) {
     throw new ValidationError('Informe uma consulta SQL somente leitura (SELECT/WITH/SHOW/EXPLAIN).');
   }
+  // Bloqueia meta-comandos do psql (\!, \copy, \c, \gexec, \i, \o, etc.) em qualquer linha
+  if (/(?:^|[\r\n])\s*\\/.test(rawSql)) {
+    throw new ValidationError('Meta-comandos psql iniciados por contrabarra (\\) não são permitidos.');
+  }
   // Remove comentários de linha e bloco antes de validar a instrução
   const stripped = trimmed
     .replace(/--[^\r\n]*/g, ' ')
@@ -41,10 +46,12 @@ export function assertReadOnlySql(rawSql: string): string {
       'Apenas consultas somente leitura são permitidas (SELECT, WITH, SHOW, EXPLAIN ou VALUES).',
     );
   }
-  // Impede múltiplas instruções encadeadas por ponto e vírgula fora de strings simples
+  // Impede múltiplas instruções encadeadas por ponto e vírgula e contrabarras fora de strings simples
   const withoutStrings = stripped.replace(/'(?:''|[^'])*'/g, "''");
-  if (withoutStrings.includes(';')) {
-    throw new ValidationError('Envie apenas uma instrução SQL por consulta (sem ponto e vírgula interno).');
+  if (withoutStrings.includes(';') || withoutStrings.includes('\\')) {
+    throw new ValidationError(
+      'Envie apenas uma instrução SQL pura por consulta (sem ponto e vírgula interno nem meta-comandos \\).',
+    );
   }
   if (FORBIDDEN_SQL_WORDS_RE.test(withoutStrings)) {
     throw new ValidationError(
@@ -367,7 +374,10 @@ export class DatabaseService {
     return new Promise<{ stdout: Buffer; stderr: string }>((resolve, reject) => {
       let settled = false;
       const args = ['exec', ...(opts?.stdin ? ['-i'] : []), inst.podOrContainer, ...cmd];
-      const child = spawn('docker', args, { stdio: [opts?.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+      const child = spawn('docker', args, {
+        stdio: [opts?.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        env: buildSafeSubprocessEnv(),
+      });
       const outChunks: Buffer[] = [];
       const errChunks: Buffer[] = [];
       let totalOut = 0;
@@ -456,7 +466,8 @@ export class DatabaseService {
           set -- -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
         fi
         if command -v mongosh >/dev/null 2>&1; then
-          mongosh --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
+          MONGO_BIN=$(command -v mongosh || command -v mongo)
+        "$MONGO_BIN" --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
         else
           mongo --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
         fi
@@ -746,7 +757,8 @@ LIMIT 200;
         if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
           set -- -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
         fi
-        mongosh --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
+        MONGO_BIN=$(command -v mongosh || command -v mongo)
+        "$MONGO_BIN" --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
       `;
       const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], {
         stdin: Buffer.from(spec, 'utf8'),
@@ -847,7 +859,7 @@ LIMIT 200;
         'ROLLBACK;',
       ].join('\n');
 
-      const script = `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; U="\${POSTGRES_USER:-postgres}"; psql -U "$U" -d "${targetDb}" -X -q -v ON_ERROR_STOP=1 --csv`;
+      const script = `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000"; U="\${POSTGRES_USER:-postgres}"; psql -U "$U" -d "${targetDb}" --no-psqlrc -X -q -v ON_ERROR_STOP=1 --csv`;
       const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], {
         stdin: Buffer.from(wrappedSql, 'utf8'),
         timeoutMs: 15_000,
@@ -901,7 +913,8 @@ LIMIT 200;
         if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
           set -- -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
         fi
-        mongosh --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
+        MONGO_BIN=$(command -v mongosh || command -v mongo)
+        "$MONGO_BIN" --quiet "$@" --eval '${jsEval.replace(/'/g, "'\\''")}'
       `;
       const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], {
         stdin: Buffer.from(spec, 'utf8'),

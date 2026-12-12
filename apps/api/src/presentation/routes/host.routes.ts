@@ -521,6 +521,7 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
   typed.post(
     '/api/host/network/diagnostic',
     {
+      preHandler: [requireSudoMiddleware],
       schema: {
         body: NetworkDiagnosticBodySchema,
         response: { 200: CommandOutputResponseSchema },

@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { FastifyInstance } from 'fastify';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import { PathPolicy } from '../../domain/policies/path-policy.js';
+import { buildSafeSubprocessEnv } from '../../infrastructure/os/command-runner.js';
 
 const MAX_TAIL_STREAMS = 8;
 let activeTailStreams = 0;
@@ -204,7 +205,10 @@ export async function registerFilesTailWs(
       ? ['-n', '--', 'tail', '-n', String(lines), '-F', resolvedPath]
       : ['-n', String(lines), '-F', resolvedPath];
 
-    child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(bin, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: buildSafeSubprocessEnv(),
+    });
 
     child.stdout?.on('data', (chunk: Buffer) => {
       const text = decoder.write(chunk);

@@ -23,6 +23,7 @@ import {
   SYSTEM_DOCKER_NETWORKS,
 } from '../../domain/policies/docker-validators.js';
 import type { DockerEngineClient } from '../../infrastructure/docker/docker-client.js';
+import { buildSafeSubprocessEnv } from '../../infrastructure/os/command-runner.js';
 
 interface RawDockerInfo {
   ServerVersion?: string;
@@ -465,6 +466,7 @@ export class DockerService {
       await new Promise<void>((resolve, reject) => {
         const child = spawn('docker', ['login', server, '-u', body.username, '--password-stdin'], {
           stdio: ['pipe', 'pipe', 'pipe'],
+          env: buildSafeSubprocessEnv(),
         });
         let stderr = '';
         child.stderr?.on('data', (c: Buffer) => {

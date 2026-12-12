@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import net from 'node:net';
 import { ValidationError } from '../errors/app-error.js';
 
@@ -113,6 +114,40 @@ export function assertSafeHealthCheckUrl(
     isBlockedIpAddress(bareHost, Boolean(opts?.blockPrivateNetworks))
   ) {
     throw new ValidationError(`Host bloqueado pela política anti-SSRF: ${host}`);
+  }
+
+  return parsed;
+}
+
+/**
+ * Validação anti-SSRF assíncrona com resolução DNS (bloqueia domínios apontando para
+ * IMDS 169.254.169.254, loopback 127.0.0.1/::1 e, opcionalmente, redes privadas RFC1918/ULA).
+ */
+export async function assertSafeResolvedUrl(
+  rawUrl: string,
+  opts?: { blockPrivateNetworks?: boolean },
+): Promise<URL> {
+  const parsed = assertSafeHealthCheckUrl(rawUrl, opts);
+  const host = parsed.hostname.toLowerCase();
+  const unwrapped = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const bareHost = unwrapped.replace(/\.+$/, '');
+
+  if (net.isIP(bareHost)) {
+    return parsed;
+  }
+
+  try {
+    const records = await dns.lookup(bareHost, { all: true });
+    for (const rec of records) {
+      if (isBlockedIpAddress(rec.address, Boolean(opts?.blockPrivateNetworks))) {
+        throw new ValidationError(
+          `Host ${bareHost} resolve para endereço bloqueado pela política anti-SSRF (${rec.address}).`,
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof ValidationError) throw err;
+    // Falha de resolução DNS transitória (ENOTFOUND/EAI_AGAIN) será tratada pelo cliente HTTP chamador
   }
 
   return parsed;

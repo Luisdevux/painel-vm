@@ -31,6 +31,8 @@ export const BucketConnectionPublicSchema = z.object({
 });
 export type BucketConnectionPublic = z.infer<typeof BucketConnectionPublicSchema>;
 
+export const S3_BUCKET_NAME_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+
 export const BucketConnectionInputSchema = z.object({
   id: z.string().min(1).max(64).optional(),
   name: z.string().trim().min(1).max(80),
@@ -40,7 +42,12 @@ export const BucketConnectionInputSchema = z.object({
   useSsl: z.boolean().default(true),
   publicUrl: z.string().trim().max(400).optional().default(''),
   region: z.string().trim().min(1).max(64).default('garage'),
-  bucket: z.string().trim().min(1).max(128),
+  bucket: z
+    .string()
+    .trim()
+    .min(3)
+    .max(63)
+    .regex(S3_BUCKET_NAME_RE, 'Nome de bucket S3 inválido (use letras minúsculas, números, pontos ou hífens).'),
   accessKeyId: z.string().trim().max(256).optional(),
   secretAccessKey: z.string().trim().max(512).optional(),
   forcePathStyle: z.boolean().default(true),
@@ -56,7 +63,13 @@ export const BucketTestConnectionInputSchema = z.object({
   port: z.number().int().min(1).max(65535).nullable().optional(),
   useSsl: z.boolean().default(true),
   region: z.string().trim().min(1).max(64).default('garage'),
-  bucket: z.string().trim().max(128).optional().default(''),
+  bucket: z
+    .string()
+    .trim()
+    .max(63)
+    .refine((v) => v === '' || S3_BUCKET_NAME_RE.test(v), 'Nome de bucket S3 inválido.')
+    .optional()
+    .default(''),
   accessKeyId: z.string().trim().max(256).optional(),
   secretAccessKey: z.string().trim().max(512).optional(),
   forcePathStyle: z.boolean().default(true),

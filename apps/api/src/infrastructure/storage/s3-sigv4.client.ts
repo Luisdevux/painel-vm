@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import https from 'node:https';
 import { AppError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
-import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
+import { assertSafeHealthCheckUrl, assertSafeResolvedUrl } from '../../domain/policies/url-policy.js';
+
+const S3_BUCKET_NAME_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 
 function mapS3HttpError(status: number, detail: string): AppError {
   const msg = `S3 HTTP ${status}: ${detail}`;
@@ -110,10 +112,15 @@ function encodeS3Path(rawPath: string): string {
     .join('/');
 }
 
+function safeCodePoint(num: number): string {
+  if (!Number.isInteger(num) || num < 0 || num > 0x10ffff) return '';
+  return String.fromCodePoint(num);
+}
+
 function decodeXmlEntities(str: string): string {
   return str
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => safeCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => safeCodePoint(Number.parseInt(dec, 10)))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -261,6 +268,9 @@ export async function decryptBackupBufferAsync(payload: Buffer, passphrase: stri
 export class S3SigV4Client {
   constructor(private readonly cfg: S3ClientConfig) {
     assertSafeHealthCheckUrl(this.cfg.endpoint);
+    if (this.cfg.bucket && !S3_BUCKET_NAME_RE.test(this.cfg.bucket)) {
+      throw new ValidationError('Nome de bucket S3 inválido.');
+    }
   }
 
   buildSignedRequest(opts: {
@@ -503,6 +513,7 @@ export class S3SigV4Client {
     timeoutMs?: number;
   }): Promise<{ headers: Headers; buffer: () => Promise<Buffer>; text: () => Promise<string> }> {
     const { url, headers } = this.buildSignedRequest(opts);
+    await assertSafeResolvedUrl(url);
     const timeoutMs = opts.timeoutMs ?? 60_000;
 
     if (this.cfg.allowInsecureTls && url.startsWith('https://')) {

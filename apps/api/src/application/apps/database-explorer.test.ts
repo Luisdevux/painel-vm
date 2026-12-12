@@ -25,6 +25,8 @@ describe('DatabaseService — Read-Only SQL, MongoDB Filter & CSV Parser', () =>
     expect(() =>
       assertReadOnlySql('WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d'),
     ).toThrow(/escrita\/DDL/i);
+    expect(() => assertReadOnlySql('SELECT 1\n\\! id')).toThrow(/contrabarra/i);
+    expect(() => assertReadOnlySql('SELECT 1 \\gexec')).toThrow(/meta-comandos/i);
   });
 
   it('valida filtros JSON MongoDB e bloqueia operadores com execução JS ($where/$function)', () => {

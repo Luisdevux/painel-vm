@@ -94,22 +94,27 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
 
   app.get(
     '/api/k8s/backup/sqlite',
-    { preHandler: [requireSudoMiddleware] },
+    { preHandler: [requireSudoMiddleware, requireOwnerMiddleware] },
     async (request, reply) => {
       const { filePath, fileName } = await deps.cluster.createK3sDbBackupFile(deps.repoRoot);
-      await deps.audit.record({
-        actorEmail: request.actor!.email,
-        action: 'k8s.backup.sqlite',
-        resource: 'k3s-datastore',
-        target: fileName,
-        elevated: true,
-        status: 'success',
-        ip: request.ip,
-      });
-      const stream = fs.createReadStream(filePath);
       const cleanup = () => {
         void fsp.unlink(filePath).catch(() => undefined);
       };
+      try {
+        await deps.audit.record({
+          actorEmail: request.actor!.email,
+          action: 'k8s.backup.sqlite',
+          resource: 'k3s-datastore',
+          target: fileName,
+          elevated: true,
+          status: 'success',
+          ip: request.ip,
+        });
+      } catch (err) {
+        cleanup();
+        throw err;
+      }
+      const stream = fs.createReadStream(filePath);
       stream.once('close', cleanup);
       stream.once('error', cleanup);
       reply.header('Content-Type', 'application/octet-stream');

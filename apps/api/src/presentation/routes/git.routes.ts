@@ -21,6 +21,7 @@ import {
 import type { AuditService } from '../../application/audit/audit.service.js';
 import type { DeployWebhooksService } from '../../application/host/deploy-webhooks.service.js';
 import { sanitizeGitRemoteUrl, type GitReposService } from '../../application/host/git-repos.service.js';
+import { ForbiddenError } from '../../domain/errors/app-error.js';
 import { requireOwnerMiddleware, requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface GitRoutesDeps {
@@ -216,6 +217,9 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
       },
     },
     async (request, reply) => {
+      if (request.body.postActionType === 'self_panel_update' && !request.actor?.isOwner) {
+        throw new ForbiddenError('Apenas o administrador principal (Owner) pode criar webhooks de auto-atualização do painel.');
+      }
       const created = await deps.webhooks.createWebhook(request.body);
       await deps.audit.record({
         actorEmail: request.actor!.email,
@@ -241,6 +245,9 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
       },
     },
     async (request) => {
+      if (request.body.postActionType === 'self_panel_update' && !request.actor?.isOwner) {
+        throw new ForbiddenError('Apenas o administrador principal (Owner) pode configurar auto-atualização do painel em webhooks.');
+      }
       const updated = await deps.webhooks.updateWebhook(request.params.id, request.body);
       await deps.audit.record({
         actorEmail: request.actor!.email,
@@ -288,7 +295,14 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
         response: { 200: DeployWebhookRunSchema },
       },
     },
-    async (request) => deps.webhooks.triggerManual(request.params.id, request.actor!.email, request.ip),
+    async (request) => {
+      const overview = await deps.webhooks.getOverview();
+      const targetWh = overview.webhooks.find((w) => w.id === request.params.id);
+      if (targetWh?.postActionType === 'self_panel_update' && !request.actor?.isOwner) {
+        throw new ForbiddenError('Apenas o administrador principal (Owner) pode disparar auto-atualização do painel.');
+      }
+      return deps.webhooks.triggerManual(request.params.id, request.actor!.email, request.ip);
+    },
   );
 
   typed.delete(

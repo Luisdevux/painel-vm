@@ -11,7 +11,7 @@ import {
   assertSafeCronCommand,
   assertSafeCronSchedule,
 } from '../../domain/policies/host-validators.js';
-import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
+import { buildSafeSubprocessEnv, type CommandRunner } from '../../infrastructure/os/command-runner.js';
 
 const CRON_FIELD_PART = '[0-9*,/-]+';
 const CRON_LINE_RE = new RegExp(
@@ -232,7 +232,7 @@ export class CronService {
       const child = spawn(safeShell, ['-c', target.command], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 120_000,
-        env: { ...process.env, ...cronEnv },
+        env: buildSafeSubprocessEnv(cronEnv),
       });
       let stdout = '';
       let stderr = '';

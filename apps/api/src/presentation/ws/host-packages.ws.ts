@@ -68,27 +68,28 @@ export async function registerHostPackagesWs(
     ];
 
     try {
+      const aptEnvArgs = ['-n', '--', 'env', 'DEBIAN_FRONTEND=noninteractive', 'NEEDRESTART_MODE=l', 'apt-get'];
       if (action === 'update') {
-        steps.push({ label: 'apt-get update', bin: 'sudo', args: ['-n', '--', 'apt-get', 'update'] });
+        steps.push({ label: 'apt-get update', bin: 'sudo', args: [...aptEnvArgs, 'update'] });
       } else if (action === 'upgrade') {
         steps.push({
           label: 'apt-get upgrade',
           bin: 'sudo',
-          args: ['-n', '--', 'apt-get', '-y', ...aptOpts, 'upgrade'],
+          args: [...aptEnvArgs, '-y', ...aptOpts, 'upgrade'],
         });
       } else if (action === 'autoremove') {
         steps.push({
           label: 'apt-get autoremove',
           bin: 'sudo',
-          args: ['-n', '--', 'apt-get', '-y', 'autoremove'],
+          args: [...aptEnvArgs, '-y', 'autoremove'],
         });
       } else if (action === 'clean') {
-        steps.push({ label: 'apt-get clean', bin: 'sudo', args: ['-n', '--', 'apt-get', 'clean'] });
+        steps.push({ label: 'apt-get clean', bin: 'sudo', args: [...aptEnvArgs, 'clean'] });
       } else if (action === 'fix-broken') {
         steps.push({
           label: 'apt-get -y -f install',
           bin: 'sudo',
-          args: ['-n', '--', 'apt-get', '-y', ...aptOpts, '-f', 'install'],
+          args: [...aptEnvArgs, '-y', ...aptOpts, '-f', 'install'],
         });
       } else if (action === 'install') {
         if (rawPackages.length === 0 || rawPackages.length > 10) {
@@ -98,7 +99,7 @@ export async function registerHostPackagesWs(
         steps.push({
           label: `apt-get install ${safe.join(' ')}`,
           bin: 'sudo',
-          args: ['-n', '--', 'apt-get', 'install', '-y', ...aptOpts, ...safe],
+          args: [...aptEnvArgs, 'install', '-y', ...aptOpts, ...safe],
         });
       } else if (action === 'remove') {
         if (rawPackages.length === 0 || rawPackages.length > 10) {
@@ -108,15 +109,15 @@ export async function registerHostPackagesWs(
         steps.push({
           label: `apt-get remove ${safe.join(' ')}`,
           bin: 'sudo',
-          args: ['-n', '--', 'apt-get', 'remove', '-y', ...safe],
+          args: [...aptEnvArgs, 'remove', '-y', ...safe],
         });
       } else if (action === 'install-docker') {
         steps.push(
-          { label: 'apt-get update', bin: 'sudo', args: ['-n', '--', 'apt-get', 'update'] },
+          { label: 'apt-get update', bin: 'sudo', args: [...aptEnvArgs, 'update'] },
           {
             label: 'apt-get install docker.io docker-compose-v2',
             bin: 'sudo',
-            args: ['-n', '--', 'apt-get', 'install', '-y', ...aptOpts, 'docker.io', 'docker-compose-v2'],
+            args: [...aptEnvArgs, 'install', '-y', ...aptOpts, 'docker.io', 'docker-compose-v2'],
           },
           {
             label: 'systemctl enable --now docker',
@@ -197,6 +198,11 @@ export async function registerHostPackagesWs(
         });
         currentChild = child;
         const timeoutHandle = setTimeout(() => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // noop
+          }
           if (!closed) {
             sendJson({ type: 'output', data: '\n⚠️ Tempo limite da etapa APT excedido (10 min).\n' });
           }

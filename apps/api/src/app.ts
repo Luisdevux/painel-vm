@@ -124,7 +124,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
 
   const app = Fastify({
     logger: opts?.logger ?? env.NODE_ENV !== 'test',
-    trustProxy: env.HOST === '0.0.0.0' ? 'loopback' : true,
+    // Confia apenas em proxies locais/rede privada (cloudflared, Traefik, Nginx, Caddy), bloqueando X-Forwarded-For spoofado
+    trustProxy: ['loopback', 'uniquelocal'],
     bodyLimit: 6 * 1024 * 1024, // 6 MiB para suportar edição de arquivos de até 2 MiB + metadados JSON
   });
 
@@ -231,7 +232,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       }
       const { html, csp } = renderStandaloneStatusPageHtml(data);
       reply.header('Content-Security-Policy', csp);
-      reply.header('Cache-Control', 'public, max-age=15');
+      reply.header('Cache-Control', 'no-store');
       return reply.status(200).type('text/html; charset=utf-8').send(html);
     }
 
@@ -256,7 +257,9 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
               styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
               fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
               imgSrc: ["'self'", 'data:', 'blob:'],
-              connectSrc: ["'self'", 'wss:', 'ws:'],
+              connectSrc: adminOriginHost
+                ? ["'self'", `${isHttpsOrigin ? 'wss' : 'ws'}://${adminOriginHost}`]
+                : ["'self'"],
               frameSrc: ["'self'", 'blob:'],
               workerSrc: ["'self'"],
               manifestSrc: ["'self'"],
@@ -307,7 +310,11 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       fileSize: 512 * 1024 * 1024, // 512 MiB streaming upload limit
     },
   });
-  await app.register(websocket);
+  await app.register(websocket, {
+    options: {
+      maxPayload: 512 * 1024, // 512 KiB por frame WebSocket
+    },
+  });
 
   // Infraestrutura e serviços (DI explícito)
   const runner = new CommandRunner();
@@ -340,7 +347,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     mongo,
     localStore,
     env.NODE_ENV !== 'production' && env.DEV_AUTH_BYPASS ? env.DEV_USER_EMAIL : undefined,
-    () => localAuth.getOwnerEmail(),
+    env.AUTH_MODE === 'local' ? () => localAuth.getOwnerEmail() : undefined,
   );
   const bootstrapLocalAuth = async () => {
     if (env.AUTH_MODE === 'local' && env.LOCAL_AUTH_EMAIL && env.LOCAL_AUTH_PASSWORD) {
@@ -450,6 +457,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     k8sCluster,
     env.APLICACOES_ROOT,
     env.repoRoot,
+    minecraftService,
   );
   const bucketsService = new BucketsService(encryptedSettings);
   const databaseService = new DatabaseService(k8sProvider, dockerService, backupService);

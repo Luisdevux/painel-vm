@@ -12,7 +12,7 @@ import type {
   BucketTestConnectionInput,
   BucketTestConnectionResult,
 } from '@vmcontrol/shared';
-import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
+import { ForbiddenError, NotFoundError, SudoRequiredError, ValidationError } from '../../domain/errors/app-error.js';
 import { maskSecretValue } from '../../infrastructure/security/crypto-vault.js';
 import type { EncryptedSettingsService } from '../../infrastructure/security/encrypted-settings.service.js';
 import {
@@ -66,6 +66,21 @@ const TEXT_EXTS = new Set([
 ]);
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'ogg', 'mov']);
 const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac']);
+const SENSITIVE_PREVIEW_EXTS = new Set([
+  'env',
+  'key',
+  'pem',
+  'p12',
+  'pfx',
+  'sql',
+  'json',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'conf',
+  'sh',
+]);
 
 const MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
@@ -486,6 +501,7 @@ export class BucketsService {
   async previewObject(
     connectionId: string,
     rawKey: string,
+    opts?: { sudoActive?: boolean },
   ): Promise<{
     buffer: Buffer;
     fileName: string;
@@ -495,6 +511,19 @@ export class BucketsService {
   }> {
     const { client } = await this.requireConnection(connectionId);
     const key = sanitizeObjectKey(rawKey);
+    const fileName = key.split('/').pop() || 'objeto';
+    const ext = getExtension(fileName);
+    const previewKind = classifyPreviewKind(ext);
+    if (previewKind === 'none') {
+      throw new ValidationError(
+        'Tipo de arquivo não suportado para pré-visualização inline. Use o botão Baixar (PIN).',
+      );
+    }
+    if ((ext && SENSITIVE_PREVIEW_EXTS.has(ext)) && !opts?.sudoActive) {
+      throw new SudoRequiredError(
+        'Pré-visualização de arquivos de configuração/dados sensíveis requer Modo Elevado (PIN).',
+      );
+    }
 
     // Checa tamanho antes de baixar todo o objeto para preview inline
     try {
@@ -515,8 +544,6 @@ export class BucketsService {
       );
     }
 
-    const fileName = key.split('/').pop() || 'objeto';
-    const ext = getExtension(fileName);
     const isSvg = ext === 'svg' || rawCt.toLowerCase().includes('image/svg');
     // Força text/plain para HTML no preview para impedir execução XSS
     const safeContentType =

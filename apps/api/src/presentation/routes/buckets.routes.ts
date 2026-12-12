@@ -172,7 +172,9 @@ export async function registerBucketsRoutes(
     if (!q.key?.trim()) {
       throw new ValidationError('Parâmetro key obrigatório.');
     }
-    const preview = await deps.buckets.previewObject(id, q.key);
+    const preview = await deps.buckets.previewObject(id, q.key, {
+      sudoActive: Boolean(request.actor?.sudoActive),
+    });
     void deps.audit.record({
       actorEmail: request.actor?.email ?? 'unknown',
       action: 'buckets.object.preview',
@@ -241,13 +243,19 @@ export async function registerBucketsRoutes(
       if (!part) {
         throw new ValidationError('Nenhum arquivo enviado no corpo multipart.');
       }
-      const saved = await deps.buckets.uploadObject(
-        id,
-        q.prefix,
-        part.filename,
-        part.file,
-        part.mimetype,
-      );
+      let saved: { key: string; sizeBytes: number; contentType: string };
+      try {
+        saved = await deps.buckets.uploadObject(
+          id,
+          q.prefix,
+          part.filename,
+          part.file,
+          part.mimetype,
+        );
+      } catch (err) {
+        part.file.resume();
+        throw err;
+      }
       await deps.audit.record({
         actorEmail: request.actor!.email,
         action: 'buckets.object.upload',
