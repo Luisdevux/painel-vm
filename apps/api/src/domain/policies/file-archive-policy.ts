@@ -2,18 +2,18 @@ import path from 'node:path';
 import { PathDeniedError, ValidationError } from '../errors/app-error.js';
 
 const SAFE_SINGLE_FILENAME_RE = /^[a-zA-Z0-9._ -]{1,255}$/;
-const SAFE_BACKUP_NAME_RE = /^[a-zA-Z0-9._-]{1,180}\.(tar\.gz|tgz)$/;
-const SAFE_MOD_NAME_RE = /^[a-zA-Z0-9._+ ()-]{1,200}\.jar$/i;
+const SAFE_BACKUP_NAME_RE = /^[a-zA-Z0-9._-]{1,180}\.(tar\.gz|tgz)$/i;
+const SAFE_MOD_NAME_RE = /^[a-zA-Z0-9._+ ()[\]-]{1,200}\.jar$/i;
 
 /**
  * OWASP A01 / CWE-22 (Zip Slip): valida cada entrada listada de um arquivo tar/zip antes de extrair.
  */
-export function assertSafeArchiveEntries(entries: readonly string[]): void {
+export function assertSafeArchiveEntries(entries: readonly string[], maxEntries = 50_000): void {
   if (entries.length === 0) {
     throw new ValidationError('O arquivo compactado está vazio.');
   }
-  if (entries.length > 50_000) {
-    throw new ValidationError('Arquivo excede o limite de segurança de 50.000 entradas.');
+  if (entries.length > maxEntries) {
+    throw new ValidationError(`Arquivo excede o limite de segurança de ${maxEntries.toLocaleString('pt-BR')} entradas.`);
   }
 
   for (const rawEntry of entries) {
@@ -40,7 +40,14 @@ const MAX_ARCHIVE_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB anti-Zip Bo
  * symlinks (l), hardlinks (h), dispositivos (b/c), FIFOs (p), Zip Slip e Zip Bomb.
  * Opera em modo fail-closed: linhas de entrada não reconhecidas causam rejeição imediata.
  */
-export function assertSafeVerboseArchiveListing(rawOutput: string, format: 'tar' | 'zip'): void {
+export function assertSafeVerboseArchiveListing(
+  rawOutput: string,
+  format: 'tar' | 'zip',
+  opts?: { maxExtractedBytes?: number; maxEntries?: number },
+): void {
+  const maxBytes = opts?.maxExtractedBytes ?? MAX_ARCHIVE_EXTRACTED_BYTES;
+  const maxEntries = opts?.maxEntries ?? 50_000;
+  const maxGiBLabel = `${Math.round((maxBytes / (1024 * 1024 * 1024)) * 10) / 10} GiB`;
   const lines = rawOutput
     .split(/\r?\n/)
     .map((l) => l.trimEnd())
@@ -78,8 +85,10 @@ export function assertSafeVerboseArchiveListing(rawOutput: string, format: 'tar'
         );
       }
       totalUncompressedBytes += entryBytes;
-      if (totalUncompressedBytes > MAX_ARCHIVE_EXTRACTED_BYTES) {
-        throw new ValidationError('Arquivo compactado excede o limite de segurança de 2 GiB descomprimidos (anti-Zip Bomb).');
+      if (totalUncompressedBytes > maxBytes) {
+        throw new ValidationError(
+          `Arquivo compactado excede o limite de segurança de ${maxGiBLabel} descomprimidos (anti-Zip Bomb).`,
+        );
       }
       entryPaths.push(filePath);
     } else {
@@ -99,14 +108,16 @@ export function assertSafeVerboseArchiveListing(rawOutput: string, format: 'tar'
         );
       }
       totalUncompressedBytes += Number.parseInt(m[1] ?? '0', 10) || 0;
-      if (totalUncompressedBytes > MAX_ARCHIVE_EXTRACTED_BYTES) {
-        throw new ValidationError('Arquivo TAR excede o limite de segurança de 2 GiB descomprimidos (anti-Zip Bomb).');
+      if (totalUncompressedBytes > maxBytes) {
+        throw new ValidationError(
+          `Arquivo TAR excede o limite de segurança de ${maxGiBLabel} descomprimidos (anti-Zip Bomb).`,
+        );
       }
       entryPaths.push(m[2].trim());
     }
   }
 
-  assertSafeArchiveEntries(entryPaths);
+  assertSafeArchiveEntries(entryPaths, maxEntries);
 }
 
 export function sanitizeUploadFileName(rawName: string): string {
@@ -150,6 +161,9 @@ export function assertSafeRconCommand(command: string): string {
   const trimmed = command.trim().replace(/^\/+/, '');
   if (!trimmed || trimmed.length > 300) {
     throw new ValidationError('Comando RCON deve ter entre 1 e 300 caracteres.');
+  }
+  if (trimmed.startsWith('-')) {
+    throw new ValidationError('Comando RCON não pode iniciar com hífen ("-").');
   }
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(trimmed)) {

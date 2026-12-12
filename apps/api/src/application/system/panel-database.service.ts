@@ -82,14 +82,14 @@ const TIME_SERIES_SPEC: Record<
 > = {
   service_health: {
     timeField: 'ts',
-    metaField: 'url',
+    metaField: 'meta',
     granularity: 'minutes',
     expireAfterSeconds: 35 * 24 * 60 * 60,
   },
   host_metrics: {
     timeField: 'ts',
-    metaField: 'host',
-    granularity: 'seconds',
+    metaField: 'meta',
+    granularity: 'minutes',
     expireAfterSeconds: 30 * 24 * 60 * 60,
   },
 };

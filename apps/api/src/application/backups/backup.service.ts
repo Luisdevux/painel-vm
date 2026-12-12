@@ -66,6 +66,13 @@ const DEFAULT_POLICIES: BackupPolicy[] = [
   },
 ];
 
+export interface MinecraftBackupBridge {
+  getResolvedBackupSource: () => Promise<{ serverDir: string; worldDirs: string[] } | null>;
+  executeRcon: (command: string) => Promise<unknown>;
+}
+
+const MAX_IN_MEMORY_BACKUP_BYTES = 384 * 1024 * 1024; // 384 MiB (evita OOM com MemoryMax=1G)
+
 export class BackupService {
   private memoryRuns: BackupRun[] = [];
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
@@ -78,6 +85,7 @@ export class BackupService {
     private readonly k8sCluster: K8sClusterService,
     private readonly aplicacoesRoot: string,
     private readonly repoRoot: string,
+    private readonly minecraftBridge?: MinecraftBackupBridge,
   ) {}
 
   start(): void {
@@ -396,25 +404,76 @@ export class BackupService {
         const dbBytes = await fsp.readFile(dbFile.filePath);
         rawBuffer = (await gzipAsync(dbBytes, { level: 6 })) as Buffer;
         ext = 'db.gz';
+      } else if (policy.sourceType === 'minecraft-world') {
+        const mcSource = (await this.minecraftBridge?.getResolvedBackupSource()) ?? null;
+        const targetDir = mcSource?.serverDir ?? path.join(this.aplicacoesRoot, 'minecraft');
+        if (!fs.existsSync(targetDir)) {
+          throw new NotFoundError(`Diretório do servidor Minecraft não encontrado: ${targetDir}`);
+        }
+        const tarOut = path.join(os.tmpdir(), `vmc-bkp-${runId}.tar.gz`);
+        tmpFiles.push(tarOut);
+
+        const usedRcon = Boolean(this.minecraftBridge);
+        if (usedRcon) {
+          await this.minecraftBridge!.executeRcon('save-off').catch(() => undefined);
+          await this.minecraftBridge!.executeRcon('save-all flush').catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+        try {
+          const tarArgs =
+            mcSource && mcSource.worldDirs.length > 0
+              ? ['-czf', tarOut, '-C', targetDir, '--', ...mcSource.worldDirs]
+              : ['-czf', tarOut, '--exclude=./backups', '-C', targetDir, '.'];
+          const tarRes = await this.runner.run('tar', tarArgs, {
+            timeoutMs: 300_000,
+            allowNonZeroExit: true,
+          });
+          if ((tarRes.exitCode ?? 0) >= 2 || !fs.existsSync(tarOut)) {
+            throw new ValidationError(
+              `Falha ao compactar mundo Minecraft (tar exit ${tarRes.exitCode ?? 'unknown'}).`,
+            );
+          }
+        } finally {
+          if (usedRcon) {
+            await this.minecraftBridge!.executeRcon('save-on').catch(() => undefined);
+          }
+        }
+        const st = await fsp.stat(tarOut);
+        if (st.size > MAX_IN_MEMORY_BACKUP_BYTES) {
+          throw new ValidationError(
+            `Arquivo compactado (${Math.round(st.size / (1024 * 1024))} MiB) excede o limite seguro de upload em memória (${Math.round(MAX_IN_MEMORY_BACKUP_BYTES / (1024 * 1024))} MiB). Use o backup local no Hub Minecraft.`,
+          );
+        }
+        rawBuffer = await fsp.readFile(tarOut);
+        ext = 'tar.gz';
       } else {
-        const targetDir =
-          policy.sourceType === 'minecraft-world'
-            ? path.join(this.aplicacoesRoot, 'minecraft')
-            : PathPolicy.resolveSafePath({
-                baseDir: this.aplicacoesRoot,
-                requestedPath: policy.sourcePath,
-                rootMode: false,
-                sudoActive: false,
-              });
+        const targetDir = PathPolicy.resolveSafePath({
+          baseDir: this.aplicacoesRoot,
+          requestedPath: policy.sourcePath,
+          rootMode: false,
+          sudoActive: false,
+        });
 
         if (!fs.existsSync(targetDir)) {
           throw new NotFoundError(`Diretório de origem não encontrado: ${targetDir}`);
         }
         const tarOut = path.join(os.tmpdir(), `vmc-bkp-${runId}.tar.gz`);
         tmpFiles.push(tarOut);
-        await this.runner.run('tar', ['-czf', tarOut, '-C', targetDir, '.'], {
+        const tarRes = await this.runner.run('tar', ['-czf', tarOut, '-C', targetDir, '.'], {
           timeoutMs: 300_000,
+          allowNonZeroExit: true,
         });
+        if ((tarRes.exitCode ?? 0) >= 2 || !fs.existsSync(tarOut)) {
+          throw new ValidationError(
+            `Falha ao compactar diretório de origem (tar exit ${tarRes.exitCode ?? 'unknown'}).`,
+          );
+        }
+        const st = await fsp.stat(tarOut);
+        if (st.size > MAX_IN_MEMORY_BACKUP_BYTES) {
+          throw new ValidationError(
+            `Arquivo compactado (${Math.round(st.size / (1024 * 1024))} MiB) excede o limite seguro de upload (${Math.round(MAX_IN_MEMORY_BACKUP_BYTES / (1024 * 1024))} MiB).`,
+          );
+        }
         rawBuffer = await fsp.readFile(tarOut);
         ext = 'tar.gz';
       }
@@ -525,7 +584,11 @@ export class BackupService {
       assertSafeVerboseArchiveListing(listRes.stdout, 'tar');
 
       await fsp.mkdir(targetDir, { recursive: true });
-      await this.runner.run('tar', ['-xzf', tmpArchive, '-C', targetDir], { timeoutMs: 180_000 });
+      await this.runner.run(
+        'tar',
+        ['--no-same-owner', '--no-same-permissions', '-xzf', tmpArchive, '-C', targetDir],
+        { timeoutMs: 180_000 },
+      );
       return { restoredTo: targetDir, sizeBytes: buffer.byteLength };
     } finally {
       await fsp.unlink(tmpArchive).catch(() => undefined);

@@ -71,15 +71,17 @@ describe('FileArchivePolicy & Minecraft OWASP guards', () => {
     expect(() => assertSafeBackupFileName('hack.sh')).toThrow(ValidationError);
 
     expect(assertSafeModFileName('sodium-fabric-0.6.0.jar')).toBe('sodium-fabric-0.6.0.jar');
+    expect(assertSafeModFileName('[1.20.1]SecurityCraft-v1.9.jar')).toBe('[1.20.1]SecurityCraft-v1.9.jar');
     expect(() => assertSafeModFileName('../../evil.jar')).toThrow(ValidationError);
     expect(() => assertSafeModFileName('script.sh')).toThrow(ValidationError);
   });
 
-  it('sanitiza comandos RCON contra caracteres de controle e quebras de linha', () => {
+  it('sanitiza comandos RCON contra caracteres de controle, quebras de linha e flags', () => {
     expect(assertSafeRconCommand('/list')).toBe('list');
     expect(assertSafeRconCommand('say Servidor reiniciando em 1 minuto')).toBe(
       'say Servidor reiniciando em 1 minuto',
     );
+    expect(() => assertSafeRconCommand('--host=evil.com')).toThrow(ValidationError);
     expect(() => assertSafeRconCommand('list\nstop')).toThrow(ValidationError);
     expect(() => assertSafeRconCommand('list\0evil')).toThrow(ValidationError);
   });

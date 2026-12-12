@@ -127,8 +127,10 @@ export async function registerAppsRoutes(
     return { ok: true };
   });
 
-  // Configs visuais
-  app.get('/api/apps/minecraft/properties', async () => deps.minecraft.getProperties());
+  // Configs visuais (rcon.password mascarado se Sudo não estiver ativo)
+  app.get('/api/apps/minecraft/properties', async (request) =>
+    deps.minecraft.getProperties({ revealSecrets: Boolean(request.actor?.sudoActive) }),
+  );
 
   app.put('/api/apps/minecraft/properties', { preHandler: requireSudoMiddleware }, async (request) => {
     const body = MinecraftPropertiesUpdateBodySchema.parse(request.body);

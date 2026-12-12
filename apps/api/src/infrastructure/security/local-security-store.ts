@@ -138,6 +138,21 @@ export class LocalSecurityStore {
    * (PINs, allowlist, preferências e cofre AES-256-GCM).
    */
   patch(partial: Partial<LocalSecurityData>): void {
+    // Nunca sobrescreve um arquivo existente corrompido com dados vazios (protege PINs/vault local)
+    if (fs.existsSync(this.filePath)) {
+      try {
+        JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      } catch (err) {
+        try {
+          fs.copyFileSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`);
+        } catch {
+          // noop
+        }
+        throw new Error(
+          `Cofre local ${this.filePath} está corrompido; gravação abortada após backup de segurança (${err instanceof Error ? err.message : 'JSON inválido'}).`,
+        );
+      }
+    }
     const existing = this.read();
     const merged: LocalSecurityData = {
       pinHash: partial.pinHash !== undefined ? partial.pinHash : existing.pinHash,

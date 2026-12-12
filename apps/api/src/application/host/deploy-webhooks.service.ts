@@ -126,10 +126,31 @@ export function extractPushMetadata(
   provider: DeployWebhookProvider,
   payload: unknown,
   headers: Record<string, string | string[] | undefined>,
-): { isPing: boolean; branch: string | null; commitHash: string | null; pusher: string | null } {
-  const ghEvent = headers['x-github-event'];
+): {
+  isPing: boolean;
+  isNonPushEvent: boolean;
+  isBranchDeleted: boolean;
+  branch: string | null;
+  commitHash: string | null;
+  pusher: string | null;
+} {
+  const getHeader = (name: string): string => {
+    const val = headers[name.toLowerCase()];
+    if (typeof val === 'string') return val.trim();
+    if (Array.isArray(val) && val[0]) return val[0].trim();
+    return '';
+  };
+
+  const ghEvent = getHeader('x-github-event').toLowerCase();
   if (provider === 'github' && ghEvent === 'ping') {
-    return { isPing: true, branch: null, commitHash: null, pusher: null };
+    return { isPing: true, isNonPushEvent: false, isBranchDeleted: false, branch: null, commitHash: null, pusher: null };
+  }
+  if (provider === 'github' && ghEvent && ghEvent !== 'push') {
+    return { isPing: false, isNonPushEvent: true, isBranchDeleted: false, branch: null, commitHash: null, pusher: null };
+  }
+  const glEvent = getHeader('x-gitlab-event').toLowerCase();
+  if (provider === 'gitlab' && glEvent && glEvent !== 'push hook') {
+    return { isPing: false, isNonPushEvent: true, isBranchDeleted: false, branch: null, commitHash: null, pusher: null };
   }
 
   const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
@@ -142,6 +163,9 @@ export function extractPushMetadata(
   } else if (typeof obj.branch === 'string' && obj.branch.trim()) {
     branch = obj.branch.trim();
   }
+
+  const afterRaw = typeof obj.after === 'string' ? obj.after.trim() : '';
+  const isBranchDeleted = obj.deleted === true || (Boolean(afterRaw) && /^0+$/.test(afterRaw));
 
   const commitRaw =
     (typeof obj.after === 'string' && obj.after) ||
@@ -160,7 +184,7 @@ export function extractPushMetadata(
     (typeof obj.actor === 'string' && obj.actor) ||
     null;
 
-  return { isPing: false, branch, commitHash, pusher };
+  return { isPing: false, isNonPushEvent: false, isBranchDeleted, branch, commitHash, pusher };
 }
 
 export class DeployWebhooksService {
@@ -420,6 +444,19 @@ export class DeployWebhooksService {
         pong: true,
         status: 'ok',
         message: 'Ping recebido e assinatura verificada com sucesso.',
+      };
+    }
+
+    if (meta.isNonPushEvent || meta.isBranchDeleted || (wh.provider !== 'generic' && !meta.branch)) {
+      const reason = meta.isNonPushEvent
+        ? 'Ignorado: evento recebido não é push de código.'
+        : meta.isBranchDeleted
+          ? `Ignorado: exclusão de branch "${meta.branch ?? ''}" não dispara deploy.`
+          : 'Ignorado: push sem branch alvo (ex.: tag ou evento não relacionado).';
+      return {
+        accepted: false,
+        status: 'skipped',
+        message: reason,
       };
     }
 

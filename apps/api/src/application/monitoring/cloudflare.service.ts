@@ -170,19 +170,47 @@ export class CloudflareMonitorService {
 
     // 1. Verifica primeiro se o cloudflared está ativo nativamente via systemd
     const systemdStatus = await this.checkSystemd();
-    if (systemdStatus) return { ...systemdStatus, checkedAt };
+    if (systemdStatus?.healthy) return { ...systemdStatus, checkedAt };
 
-    // 2. Caso contrário, inspeciona o pod no K3s (kube-system)
+    // 2. Caso contrário, inspeciona o pod/deployment no K3s (kube-system)
     const k3sStatus = await this.checkK3sPod();
+    if (k3sStatus.mode !== 'unavailable') return { ...k3sStatus, checkedAt };
+
+    // 3. Se K3s não possui cloudflared mas existe unit systemd instalada (inativa/falha), reporta modo systemd unhealthy
+    if (systemdStatus) return { ...systemdStatus, checkedAt };
     return { ...k3sStatus, checkedAt };
   }
 
   private async checkSystemd(): Promise<Omit<CloudflareTunnelStatus, 'checkedAt'> | null> {
     try {
-      const { stdout } = await this.runner.run('systemctl', ['is-active', 'cloudflared'], {
+      const res = await this.runner.run('systemctl', ['is-active', 'cloudflared'], {
         timeoutMs: 4000,
+        allowNonZeroExit: true,
       });
-      if (stdout.trim() !== 'active') return null;
+      const state = res.stdout.trim();
+      if (state !== 'active') {
+        // Verifica se o serviço existe/está instalado (failed/inactive) para permitir alerta cloudflare_down
+        const loadRes = await this.runner
+          .run('systemctl', ['show', 'cloudflared', '--property=LoadState', '--value'], {
+            timeoutMs: 4000,
+            allowNonZeroExit: true,
+          })
+          .catch(() => ({ stdout: '' }));
+        if (loadRes.stdout.trim() === 'loaded') {
+          return {
+            mode: 'systemd',
+            healthy: false,
+            podName: 'cloudflared.service',
+            version: null,
+            latestVersionHint: null,
+            activeConnections: 0,
+            edgeLocations: [],
+            recentLogs: [],
+            error: `Serviço cloudflared.service não está ativo (estado: ${state || 'inativo'}).`,
+          };
+        }
+        return null;
+      }
 
       const [metrics, logs] = await Promise.all([
         fetchCloudflaredMetrics('127.0.0.1'),
@@ -226,16 +254,23 @@ export class CloudflareMonitorService {
             (p) => p.status?.phase === 'Running' && p.status?.containerStatuses?.some((c) => c.ready),
           ) ?? podList.items[0];
         if (!pod?.metadata?.name) {
+          const { apps } = this.k8sProvider.requireClients();
+          const hasDeploy = await apps
+            .readNamespacedDeployment({ namespace: 'kube-system', name: 'cloudflared' })
+            .then(() => true)
+            .catch(() => false);
           return {
-            mode: 'unavailable',
+            mode: hasDeploy ? 'k3s' : 'unavailable',
             healthy: false,
-            podName: null,
+            podName: hasDeploy ? 'deployment/cloudflared' : null,
             version: null,
             latestVersionHint: null,
             activeConnections: 0,
             edgeLocations: [],
             recentLogs: [],
-            error: 'Nenhum pod cloudflared encontrado em kube-system e systemd inativo.',
+            error: hasDeploy
+              ? 'Deployment cloudflared existe em kube-system mas não há nenhum pod em execução.'
+              : 'Nenhum pod cloudflared encontrado em kube-system e systemd inativo.',
           };
         }
 

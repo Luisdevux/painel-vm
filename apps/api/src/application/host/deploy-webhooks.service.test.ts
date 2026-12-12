@@ -89,7 +89,7 @@ describe('DeployWebhooksService — assinatura criptográfica e metadata', () =>
     ).toBe(false);
   });
 
-  it('extrai branch, commit, pusher e ping de payloads GitHub e GitLab', () => {
+  it('extrai branch, commit, pusher, ping e eventos ignorados de payloads GitHub e GitLab', () => {
     expect(
       extractPushMetadata('github', {}, { 'x-github-event': 'ping' }),
     ).toMatchObject({ isPing: true });
@@ -102,22 +102,42 @@ describe('DeployWebhooksService — assinatura criptográfica e metadata', () =>
       ),
     ).toEqual({
       isPing: false,
+      isNonPushEvent: false,
+      isBranchDeleted: false,
       branch: 'main',
       commitHash: '1234567abcdef',
       pusher: 'Luisdevux',
     });
 
     expect(
+      extractPushMetadata('github', { action: 'opened' }, { 'x-github-event': 'pull_request' }),
+    ).toMatchObject({ isNonPushEvent: true });
+
+    expect(
+      extractPushMetadata(
+        'github',
+        { ref: 'refs/heads/old', deleted: true, after: '0'.repeat(40) },
+        { 'x-github-event': 'push' },
+      ),
+    ).toMatchObject({ isBranchDeleted: true, branch: 'old' });
+
+    expect(
       extractPushMetadata(
         'gitlab',
         { ref: 'refs/heads/develop', checkout_sha: 'fedcba9876543', user_username: 'luis.lopes' },
-        {},
+        { 'x-gitlab-event': 'Push Hook' },
       ),
     ).toEqual({
       isPing: false,
+      isNonPushEvent: false,
+      isBranchDeleted: false,
       branch: 'develop',
       commitHash: 'fedcba9876543',
       pusher: 'luis.lopes',
     });
+
+    expect(
+      extractPushMetadata('gitlab', {}, { 'x-gitlab-event': 'Tag Push Hook' }),
+    ).toMatchObject({ isNonPushEvent: true });
   });
 });

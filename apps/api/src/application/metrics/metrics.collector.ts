@@ -144,7 +144,7 @@ export class MetricsCollector {
         // evitando truncar os dias mais recentes por causa do .limit(3000).
         const docs =
           rangeMs <= 24 * 60 * 60 * 1000
-            ? await HostMetricModel.find({ ts: { $gte: sinceDate } })
+            ? await HostMetricModel.find({ 'meta.host': this.hostname, ts: { $gte: sinceDate } })
                 .sort({ ts: 1 })
                 .limit(3000)
                 .lean()
@@ -158,7 +158,7 @@ export class MetricsCollector {
                 network: HostMetricSnapshot['network'];
                 keepalive: HostMetricSnapshot['keepalive'];
               }>([
-                { $match: { ts: { $gte: sinceDate } } },
+                { $match: { 'meta.host': this.hostname, ts: { $gte: sinceDate } } },
                 { $sort: { ts: 1 } },
                 {
                   $group: {

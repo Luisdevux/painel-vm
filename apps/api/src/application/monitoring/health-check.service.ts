@@ -341,8 +341,13 @@ export class HealthCheckService {
     }
   }
 
+  private isCheckingAll = false;
+
   async updateTarget(id: string, body: UpdateHealthCheckBody): Promise<HealthCheckTargetView> {
     if (this.mongo.isConnected()) {
+      if (!/^[a-f\d]{24}$/i.test(id)) {
+        throw new ValidationError('ID de health-check inválido.');
+      }
       const update: Partial<{ name: string; enabled: boolean; publicVisible: boolean }> = {};
       if (body.name !== undefined) update.name = body.name.trim();
       if (body.enabled !== undefined) update.enabled = body.enabled;
@@ -828,6 +833,9 @@ export class HealthCheckService {
     if (!this.mongo.isConnected()) {
       throw new DbUnavailableError('MongoDB Atlas desconectado.');
     }
+    if (!/^[a-f\d]{24}$/i.test(id)) {
+      throw new ValidationError('ID de health-check inválido.');
+    }
     const deleted = await HealthCheckTargetModel.findByIdAndDelete(id);
     if (!deleted) {
       throw new NotFoundError('Alvo de health-check não encontrado.');
@@ -837,16 +845,22 @@ export class HealthCheckService {
   }
 
   async runAllChecks(): Promise<void> {
-    const { targets } = await this.getTargets();
-    await Promise.all(
-      targets
-        .filter((t) => t.enabled)
-        .map(async (target) => {
-          const sample = await this.probeUrl(target.url);
-          await this.persistSample(target.url, sample);
-        }),
-    );
-    this.invalidateListCache();
+    if (this.isCheckingAll) return;
+    this.isCheckingAll = true;
+    try {
+      const { targets } = await this.getTargets();
+      await Promise.all(
+        targets
+          .filter((t) => t.enabled)
+          .map(async (target) => {
+            const sample = await this.probeUrl(target.url);
+            await this.persistSample(target.url, sample);
+          }),
+      );
+      this.invalidateListCache();
+    } finally {
+      this.isCheckingAll = false;
+    }
   }
 
   async listWithStatus(forceRefresh = false): Promise<HealthCheckListResponse> {
