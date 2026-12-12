@@ -5,8 +5,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import CodeMirror from '@uiw/react-codemirror';
 import {
   Archive,
+  Clock,
   Download,
   Gamepad2,
+  Globe,
   Package,
   Play,
   Plus,
@@ -22,6 +24,7 @@ import {
   Terminal,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { MinecraftConfig, MinecraftJsonConfigName } from '@vmcontrol/shared';
@@ -54,7 +57,11 @@ import { authApi } from '@/features/auth/api/auth.api';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { snippetsApi } from '@/features/settings/api/snippets.api';
 import { appsApi } from '../api/apps.api';
+import { MinecraftDiagnosticsPanel } from '../components/MinecraftDiagnosticsPanel';
+import { MinecraftIdentityPanel } from '../components/MinecraftIdentityPanel';
 import { MinecraftLogsPanel } from '../components/MinecraftLogsPanel';
+import { MinecraftModrinthPanel } from '../components/MinecraftModrinthPanel';
+import { MinecraftPlayersPanel } from '../components/MinecraftPlayersPanel';
 
 interface RconHistoryItem {
   id: string;
@@ -72,7 +79,12 @@ interface PropRow {
 
 const RCON_QUICK_COMMANDS = ['list', 'save-all', 'whitelist list', 'time set day', 'weather clear'];
 
-const JSON_FILES: MinecraftJsonConfigName[] = ['ops.json', 'whitelist.json', 'banned-players.json'];
+const JSON_FILES: MinecraftJsonConfigName[] = [
+  'ops.json',
+  'whitelist.json',
+  'banned-players.json',
+  'banned-ips.json',
+];
 const JSON_EDITOR_EXTENSIONS = [jsonLang()];
 
 export function MinecraftHubPage() {
@@ -85,6 +97,13 @@ export function MinecraftHubPage() {
   const modInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState('console');
+  const [iconVersion, setIconVersion] = useState(1);
+
+  // Dialog de Reinício/Desligamento Gracioso com Countdown
+  const [gracefulOpen, setGracefulOpen] = useState(false);
+  const [gracefulAction, setGracefulAction] = useState<'restart' | 'stop'>('restart');
+  const [gracefulSeconds, setGracefulSeconds] = useState(15);
+  const [gracefulReason, setGracefulReason] = useState('');
 
   // Config modal
   const [configOpen, setConfigOpen] = useState(false);
@@ -135,6 +154,13 @@ export function MinecraftHubPage() {
 
   const configured = Boolean(statusQuery.data?.configured);
   const activeConfig = statusQuery.data?.config ?? null;
+
+  const pingQuery = useQuery({
+    queryKey: queryKeys.apps.minecraftPing,
+    queryFn: appsApi.getMinecraftPing,
+    enabled: configured,
+    refetchInterval: 15_000,
+  });
 
   const modsQuery = useQuery({
     queryKey: queryKeys.apps.minecraftMods,
@@ -190,9 +216,14 @@ export function MinecraftHubPage() {
 
   const refreshAll = () => {
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPing });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPlayers });
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftMods });
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftBackups });
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftWorlds });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftCrashReports });
+    void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJvm });
     void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(selectedJsonFile) });
   };
 
@@ -236,8 +267,27 @@ export function MinecraftHubPage() {
             : 'Rollout restart enviado ao servidor.',
       );
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPing });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro no controle de energia.'),
+  });
+
+  const gracefulPowerMutation = useMutation({
+    mutationFn: () =>
+      appsApi.minecraftGracefulPower({
+        action: gracefulAction,
+        countdownSeconds: gracefulSeconds,
+        reason: gracefulReason.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      setGracefulOpen(false);
+      setGracefulReason('');
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftStatus });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPing });
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao agendar ação graciosa.'),
   });
 
   const rconMutation = useMutation({
@@ -454,13 +504,14 @@ export function MinecraftHubPage() {
   const jsonReady = Boolean(jsonQuery.data && jsonQuery.data.fileName === selectedJsonFile && !jsonQuery.isFetching);
 
   const st = statusQuery.data;
+  const ping = pingQuery.data;
   const isOnline = Boolean(st && st.readyReplicas > 0 && st.podPhase === 'Running');
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="Hub Minecraft"
-        description="Descoberta dinâmica no K3s, console RCON + logs ao vivo, gerenciador de mods .jar, configs e backups seguros."
+        description="Console RCON + logs ao vivo, identidade visual (ícone 64×64 e MOTD), jogadores & ACLs, Modrinth, mundos/crash/JVM e backups."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={openConfigDialog}>
@@ -504,24 +555,44 @@ export function MinecraftHubPage() {
           {/* Barra de Status & Energia */}
           <Card>
             <CardContent className="flex flex-col gap-4 p-4 lg:flex-row lg:items-center lg:justify-between">
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Gamepad2 className="h-4 w-4 text-primary" />
-                  <span className="font-mono text-sm font-semibold">
-                    {st.config.namespace} / {st.config.workloadName}
-                  </span>
-                  <Badge variant={isOnline ? 'success' : st.desiredReplicas > 0 ? 'warning' : 'secondary'}>
-                    {isOnline ? 'Online' : st.desiredReplicas > 0 ? st.podPhase ?? 'Iniciando' : 'Offline'}
-                  </Badge>
-                  <Badge variant="outline" className="text-[10px]">
-                    {st.discoveredAutomatically ? 'Autodescoberto' : 'Personalizado'}
-                  </Badge>
+              <div className="flex min-w-0 items-start gap-3">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted/40">
+                  {st.hasIcon ? (
+                    <img
+                      src={appsApi.minecraftIconUrl(iconVersion)}
+                      alt={st.config.workloadName}
+                      className="h-12 w-12 object-cover"
+                    />
+                  ) : (
+                    <Gamepad2 className="h-6 w-6 text-primary" />
+                  )}
                 </div>
-                <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
-                  <span>Pod: {st.podName ?? '—'}</span>
-                  <span>Mods: {st.modsCount} ativos / {st.disabledModsCount} inativos</span>
-                  <span>Backups: {st.backupsCount}</span>
-                  <span className="truncate">Dir: {st.config.serverDir}</span>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-semibold">
+                      {st.config.namespace} / {st.config.workloadName}
+                    </span>
+                    <Badge variant={isOnline ? 'success' : st.desiredReplicas > 0 ? 'warning' : 'secondary'}>
+                      {isOnline ? 'Online' : st.desiredReplicas > 0 ? st.podPhase ?? 'Iniciando' : 'Offline'}
+                    </Badge>
+                    {ping?.online && (
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {ping.playersOnline}/{ping.playersMax} jogadores
+                        {ping.latencyMs ? ` · ${ping.latencyMs}ms` : ''}
+                      </Badge>
+                    )}
+                    {(st.detectedLoader || st.detectedMcVersion) && (
+                      <Badge variant="secondary" className="font-mono text-[10px]">
+                        {[st.detectedLoader, st.detectedMcVersion].filter(Boolean).join(' ')}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                    <span>Pod: {st.podName ?? '—'}</span>
+                    <span>Mods: {st.modsCount} ativos / {st.disabledModsCount} inativos</span>
+                    <span>Backups: {st.backupsCount}</span>
+                    <span className="truncate">Dir: {st.config.serverDir}</span>
+                  </div>
                 </div>
               </div>
 
@@ -533,6 +604,18 @@ export function MinecraftHubPage() {
                   onClick={() => powerMutation.mutate('start')}
                 >
                   <Play className="h-3.5 w-3.5 text-emerald-500" /> Ligar (PIN)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={powerMutation.isPending || gracefulPowerMutation.isPending || st.desiredReplicas === 0}
+                  onClick={() => {
+                    setGracefulAction('restart');
+                    setGracefulSeconds(15);
+                    setGracefulOpen(true);
+                  }}
+                >
+                  <Clock className="h-3.5 w-3.5" /> Reinício c/ Aviso
                 </Button>
                 <Button
                   size="sm"
@@ -572,13 +655,24 @@ export function MinecraftHubPage() {
           <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
             <TabsList className="flex-wrap">
               <TabsTrigger value="console" className="gap-1.5">
-                <Terminal className="h-3.5 w-3.5" /> Console RCON & Logs
+                <Terminal className="h-3.5 w-3.5" /> Console &amp; Logs
               </TabsTrigger>
-              <TabsTrigger value="mods" className="gap-1.5">
-                <Package className="h-3.5 w-3.5" /> Mods ({st.modsCount + st.disabledModsCount})
+              <TabsTrigger value="players" className="gap-1.5">
+                <Users className="h-3.5 w-3.5" /> Jogadores
+                {ping?.online && (
+                  <Badge variant="secondary" className="ml-0.5 h-4 px-1.5 font-mono text-[10px]">
+                    {ping.playersOnline}
+                  </Badge>
+                )}
               </TabsTrigger>
               <TabsTrigger value="configs" className="gap-1.5">
-                <Sliders className="h-3.5 w-3.5" /> Configurações
+                <Sliders className="h-3.5 w-3.5" /> Identidade &amp; Configs
+              </TabsTrigger>
+              <TabsTrigger value="mods" className="gap-1.5">
+                <Package className="h-3.5 w-3.5" /> Mods &amp; Modrinth ({st.modsCount + st.disabledModsCount})
+              </TabsTrigger>
+              <TabsTrigger value="diagnostics" className="gap-1.5">
+                <Globe className="h-3.5 w-3.5" /> Mundos, Crash &amp; JVM
               </TabsTrigger>
               <TabsTrigger value="backups" className="gap-1.5">
                 <Archive className="h-3.5 w-3.5" /> Backups ({st.backupsCount})
@@ -684,8 +778,19 @@ export function MinecraftHubPage() {
               </div>
             </TabsContent>
 
-            {/* MODS */}
-            <TabsContent value="mods" className="space-y-3">
+            {/* JOGADORES & ACESSO */}
+            <TabsContent value="players">
+              {activeTab === 'players' && (
+                <MinecraftPlayersPanel properties={propertiesQuery.data} />
+              )}
+            </TabsContent>
+
+            {/* MODS & MODRINTH */}
+            <TabsContent value="mods" className="space-y-4">
+              <MinecraftModrinthPanel
+                detectedLoader={st.detectedLoader}
+                detectedMcVersion={st.detectedMcVersion}
+              />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative w-full sm:w-72">
@@ -840,8 +945,16 @@ export function MinecraftHubPage() {
               </Card>
             </TabsContent>
 
-            {/* CONFIGS VISUAIS */}
+            {/* IDENTIDADE & CONFIGS VISUAIS */}
             <TabsContent value="configs" className="space-y-4">
+              <MinecraftIdentityPanel
+                serverName={st.config.workloadName}
+                hasIcon={st.hasIcon}
+                iconVersion={iconVersion}
+                onIconChanged={() => setIconVersion((v) => v + 1)}
+                ping={ping}
+                properties={propertiesQuery.data}
+              />
               <div className="grid items-start gap-4 lg:grid-cols-2">
                 {/* server.properties */}
                 <Card>
@@ -989,6 +1102,11 @@ export function MinecraftHubPage() {
                   </CardContent>
                 </Card>
               </div>
+            </TabsContent>
+
+            {/* MUNDOS, CRASH REPORTS & JVM */}
+            <TabsContent value="diagnostics">
+              {activeTab === 'diagnostics' && <MinecraftDiagnosticsPanel />}
             </TabsContent>
 
             {/* BACKUPS & RESTORE */}
@@ -1165,6 +1283,83 @@ export function MinecraftHubPage() {
           </Tabs>
         </>
       )}
+
+      {/* Dialog Reinício / Desligamento Gracioso com Countdown In-Game */}
+      <Dialog open={gracefulOpen} onOpenChange={setGracefulOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-sm">
+              <Clock className="h-4 w-4 text-primary" />
+              Reinício ou Desligamento Gracioso (com aviso in-game)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Envia contagem regressiva via <code>/say</code> e barra de ação (<code>/title actionbar</code>), executa{' '}
+              <code>save-all flush</code> e aplica a ação com segurança.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={gracefulAction === 'restart' ? 'default' : 'outline'}
+                onClick={() => setGracefulAction('restart')}
+              >
+                <RotateCw className="h-3.5 w-3.5" /> Reiniciar
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={gracefulAction === 'stop' ? 'destructive' : 'outline'}
+                onClick={() => setGracefulAction('stop')}
+              >
+                <Square className="h-3.5 w-3.5" /> Desligar
+              </Button>
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Tempo de aviso prévio</label>
+              <div className="flex flex-wrap gap-1.5">
+                {[10, 15, 30, 60].map((sec) => (
+                  <Button
+                    key={sec}
+                    type="button"
+                    size="sm"
+                    variant={gracefulSeconds === sec ? 'default' : 'outline'}
+                    className="h-7 font-mono text-xs"
+                    onClick={() => setGracefulSeconds(sec)}
+                  >
+                    {sec}s
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="font-medium text-muted-foreground">Motivo (opcional, exibido no chat)</label>
+              <Input
+                value={gracefulReason}
+                onChange={(e) => setGracefulReason(e.target.value)}
+                placeholder="Ex: Instalação de novo mod / manutenção"
+                className="text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setGracefulOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              size="sm"
+              variant={gracefulAction === 'stop' ? 'destructive' : 'default'}
+              disabled={gracefulPowerMutation.isPending}
+              onClick={() => gracefulPowerMutation.mutate()}
+            >
+              {gracefulPowerMutation.isPending
+                ? 'Agendando...'
+                : `Iniciar Contagem (${gracefulSeconds}s) (PIN)`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Dialog Configurar Alvo Minecraft (Dinâmico / MongoDB) */}
       <Dialog open={configOpen} onOpenChange={setConfigOpen}>

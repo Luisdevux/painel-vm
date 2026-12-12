@@ -109,10 +109,15 @@ export const queryKeys = {
   apps: {
     projects: ['apps', 'projects'] as const,
     minecraftStatus: ['apps', 'minecraft', 'status'] as const,
+    minecraftPing: ['apps', 'minecraft', 'ping'] as const,
+    minecraftPlayers: ['apps', 'minecraft', 'players'] as const,
     minecraftMods: ['apps', 'minecraft', 'mods'] as const,
     minecraftProperties: ['apps', 'minecraft', 'properties'] as const,
     minecraftJson: (fileName: string) => ['apps', 'minecraft', 'json', fileName] as const,
     minecraftBackups: ['apps', 'minecraft', 'backups'] as const,
+    minecraftCrashReports: ['apps', 'minecraft', 'crash-reports'] as const,
+    minecraftWorlds: ['apps', 'minecraft', 'worlds'] as const,
+    minecraftJvm: ['apps', 'minecraft', 'jvm'] as const,
   },
   deploy: {
     catalog: ['deploy', 'catalog'] as const,
