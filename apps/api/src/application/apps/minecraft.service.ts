@@ -1,20 +1,54 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Writable, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type {
   MinecraftBackup,
   MinecraftBackupActionResult,
+  MinecraftBannedIpEntry,
+  MinecraftBannedPlayerEntry,
   MinecraftCandidate,
   MinecraftConfig,
+  MinecraftCrashReportDetail,
+  MinecraftCrashReportItem,
+  MinecraftDatapackItem,
+  MinecraftGracefulPowerBody,
+  MinecraftGracefulPowerResult,
+  MinecraftIconResult,
   MinecraftJsonConfigName,
   MinecraftJsonConfigResponse,
+  MinecraftJvmConfig,
+  MinecraftLivePing,
   MinecraftMod,
+  MinecraftModrinthInstallBody,
+  MinecraftModrinthInstallResult,
+  MinecraftModrinthSearchResponse,
+  MinecraftOpEntry,
+  MinecraftPlayerActionBody,
+  MinecraftPlayerActionResult,
+  MinecraftPlayersOverview,
   MinecraftPropertiesResponse,
   MinecraftRconResult,
   MinecraftStatus,
+  MinecraftWhitelistEntry,
+  MinecraftWorldInfo,
 } from '@vmcontrol/shared';
+import {
+  analyzeCrashReport,
+  detectServerLoaderAndVersion,
+  parseJvmArgs,
+} from './minecraft-diagnostics.helper.js';
+import { validateMinecraftServerIconBase64 } from './minecraft-icon.policy.js';
+import {
+  downloadModrinthModJar,
+  fetchMinecraftPlayerAvatarPng,
+  resolveMinecraftPlayerUuid,
+  searchModrinthMods,
+} from './minecraft-modrinth.service.js';
+import { pingMinecraftServer } from './minecraft-slp.client.js';
 import {
   AppError,
   CommandFailedError,
@@ -38,6 +72,40 @@ import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 import type { K8sWorkloadService } from '../k8s/k8s-workload.service.js';
 
 const ZIP_MAGIC_BYTES = Buffer.from([0x50, 0x4b, 0x03, 0x04]); // PK\x03\x04 (JAR/ZIP)
+const SAFE_CRASH_FILE_RE = /^[a-zA-Z0-9._-]{1,128}\.(txt|log)$/i;
+const SAFE_WORLD_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,63}$/;
+const SAFE_DATAPACK_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._()[\] -]{0,120}\.zip$/i;
+const SAFE_PLAYER_NAME_RE = /^[a-zA-Z0-9_]{2,16}$/;
+const SAFE_IP_RE = /^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]{3,39}$/;
+
+function isPermissionError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'EACCES' || code === 'EPERM';
+}
+
+function sanitizeRconMessage(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return raw.replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function parseRconListOutput(output: string): {
+  playersOnline: number;
+  playersMax: number;
+  names: string[];
+} | null {
+  const m = /There are (\d+) of a max of (\d+) players online:\s*(.*)$/i.exec(output.trim());
+  if (!m) return null;
+  const playersOnline = Number.parseInt(m[1] ?? '0', 10) || 0;
+  const playersMax = Number.parseInt(m[2] ?? '0', 10) || 0;
+  const tail = (m[3] ?? '').trim();
+  const names = tail
+    ? tail
+        .split(',')
+        .map((n) => n.trim())
+        .filter((n) => SAFE_PLAYER_NAME_RE.test(n))
+    : [];
+  return { playersOnline, playersMax, names };
+}
 
 function formatTimestampForFile(d = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -55,6 +123,7 @@ function matchesWorkloadPod(podName: string, workloadName: string): boolean {
 export class MinecraftService {
   private memoryConfig: MinecraftConfig | null = null;
   private backupOperationRunning = false;
+  private gracefulPowerRunning = false;
 
   constructor(
     private readonly aplicacoesRoot: string,
@@ -236,6 +305,75 @@ export class MinecraftService {
     });
   }
 
+  /**
+   * Escreve arquivo dentro do serverDir com fallback seguro via `sudo cp` quando o volume hostPath
+   * pertence a outro UID (ex: `opc:opc` UID 1000 em VMs Oracle vs serviço rodando como `ubuntu` UID 1001).
+   */
+  private async writeServerFileSafe(targetPath: string, data: string | Buffer): Promise<void> {
+    await fsp.mkdir(path.dirname(targetPath), { recursive: true }).catch(() => undefined);
+    try {
+      await fsp.writeFile(targetPath, data);
+      return;
+    } catch (err) {
+      if (!isPermissionError(err)) throw err;
+    }
+
+    const tmpFile = path.join(os.tmpdir(), `vmc-mc-${crypto.randomBytes(6).toString('hex')}`);
+    try {
+      await fsp.writeFile(tmpFile, data, { mode: 0o600 });
+      await this.runner.run('cp', ['--', tmpFile, targetPath], { useSudo: true, timeoutMs: 30_000 });
+      await this.runner.run('chmod', ['0664', '--', targetPath], {
+        useSudo: true,
+        timeoutMs: 10_000,
+        allowNonZeroExit: true,
+      });
+    } finally {
+      await fsp.unlink(tmpFile).catch(() => undefined);
+    }
+  }
+
+  private async unlinkServerFileSafe(targetPath: string): Promise<void> {
+    try {
+      await fsp.unlink(targetPath);
+      return;
+    } catch (err) {
+      if (!isPermissionError(err)) throw err;
+    }
+    await this.runner.run('unlink', ['--', targetPath], { useSudo: true, timeoutMs: 15_000 });
+  }
+
+  private async renameServerFileSafe(fromPath: string, toPath: string): Promise<void> {
+    await fsp.mkdir(path.dirname(toPath), { recursive: true }).catch(() => undefined);
+    try {
+      await fsp.rename(fromPath, toPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (!isPermissionError(err) && code !== 'EXDEV') throw err;
+    }
+    await this.runner.run('cp', ['--', fromPath, toPath], { useSudo: true, timeoutMs: 60_000 });
+    await this.runner.run('chmod', ['0664', '--', toPath], {
+      useSudo: true,
+      timeoutMs: 10_000,
+      allowNonZeroExit: true,
+    });
+    await this.unlinkServerFileSafe(fromPath);
+  }
+
+  private async readServerPort(serverDir: string): Promise<number> {
+    try {
+      const propPath = this.resolveInside(serverDir, 'server.properties');
+      if (!fs.existsSync(propPath)) return 25565;
+      const entries = parsePropertiesFile(await fsp.readFile(propPath, 'utf8'));
+      const raw = entries.find((e) => e.key === 'server-port')?.value.trim();
+      const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) return parsed;
+    } catch {
+      // default 25565
+    }
+    return 25565;
+  }
+
   async getStatus(): Promise<MinecraftStatus> {
     const { config, discoveredAutomatically, candidates } = await this.resolveActiveConfig();
     if (!config) {
@@ -247,6 +385,11 @@ export class MinecraftService {
         readyReplicas: 0,
         podName: null,
         podPhase: null,
+        podIp: null,
+        serverPort: 25565,
+        hasIcon: false,
+        detectedLoader: null,
+        detectedMcVersion: null,
         serverDirExists: false,
         backupsDirExists: false,
         modsCount: 0,
@@ -260,6 +403,7 @@ export class MinecraftService {
     let readyReplicas = 0;
     let podName: string | null = null;
     let podPhase: string | null = null;
+    let podIp: string | null = null;
 
     if (this.k8sProvider.isAvailable()) {
       try {
@@ -281,6 +425,7 @@ export class MinecraftService {
         if (pod) {
           podName = pod.name;
           podPhase = pod.phase;
+          podIp = pod.podIp ?? null;
         }
       } catch {
         // Degradação graciosa se K3s estiver indisponível
@@ -289,10 +434,15 @@ export class MinecraftService {
 
     const serverDirExists = fs.existsSync(config.serverDir);
     const backupsDirExists = fs.existsSync(config.backupsDir);
+    const hasIcon = serverDirExists && fs.existsSync(path.join(config.serverDir, 'server-icon.png'));
 
-    const [mods, backups] = await Promise.all([
+    const [mods, backups, serverPort, detected] = await Promise.all([
       serverDirExists ? this.listModsSafe(config) : Promise.resolve([]),
       backupsDirExists ? this.listBackupsSafe(config) : Promise.resolve([]),
+      serverDirExists ? this.readServerPort(config.serverDir) : Promise.resolve(25565),
+      serverDirExists
+        ? detectServerLoaderAndVersion(config.serverDir)
+        : Promise.resolve({ loader: null, mcVersion: null }),
     ]);
 
     return {
@@ -303,6 +453,11 @@ export class MinecraftService {
       readyReplicas,
       podName,
       podPhase,
+      podIp,
+      serverPort,
+      hasIcon,
+      detectedLoader: detected.loader,
+      detectedMcVersion: detected.mcVersion,
       serverDirExists,
       backupsDirExists,
       modsCount: mods.filter((m) => m.enabled).length,
@@ -471,7 +626,7 @@ export class MinecraftService {
     if (!fs.existsSync(from)) {
       throw new NotFoundError(`Mod não encontrado: ${safeName}`);
     }
-    await fsp.rename(from, to);
+    await this.renameServerFileSafe(from, to);
     return { ok: true };
   }
 
@@ -484,9 +639,9 @@ export class MinecraftService {
       const safeName = assertSafeModFileName(rawFileName);
       const config = await this.requireConfig();
       const modsDir = this.resolveInside(config.serverDir, 'mods');
-      await fsp.mkdir(modsDir, { recursive: true });
+      await fsp.mkdir(modsDir, { recursive: true }).catch(() => undefined);
       const targetPath = this.resolveInside(modsDir, safeName);
-      tmpPath = `${targetPath}.uploading-${Date.now()}`;
+      tmpPath = path.join(os.tmpdir(), `vmc-mod-${crypto.randomBytes(6).toString('hex')}.jar`);
 
       await pipeline(stream, fs.createWriteStream(tmpPath, { flags: 'w' }));
       if (stream.truncated) {
@@ -503,7 +658,7 @@ export class MinecraftService {
       } finally {
         await fd.close();
       }
-      await fsp.rename(tmpPath, targetPath);
+      await this.renameServerFileSafe(tmpPath, targetPath);
       tmpPath = null;
       const st = await fsp.stat(targetPath);
       return {
@@ -530,7 +685,7 @@ export class MinecraftService {
     ];
     for (const p of candidates) {
       if (fs.existsSync(p)) {
-        await fsp.unlink(p);
+        await this.unlinkServerFileSafe(p);
         return;
       }
     }
@@ -575,8 +730,7 @@ export class MinecraftService {
         : e,
     );
     const nextRaw = serializePropertiesFile(existingRaw, resolvedEntries);
-    await fsp.mkdir(path.dirname(propPath), { recursive: true });
-    await fsp.writeFile(propPath, nextRaw, 'utf8');
+    await this.writeServerFileSafe(propPath, nextRaw);
     return { exists: true, raw: nextRaw, entries: parsePropertiesFile(nextRaw) };
   }
 
@@ -603,8 +757,7 @@ export class MinecraftService {
     const formatted = `${JSON.stringify(parsed, null, 2)}\n`;
     const config = await this.requireConfig();
     const filePath = this.resolveInside(config.serverDir, fileName);
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, formatted, 'utf8');
+    await this.writeServerFileSafe(filePath, formatted);
     return { fileName, exists: true, raw: formatted };
   }
 
@@ -934,6 +1087,876 @@ export class MinecraftService {
     if (!fs.existsSync(archivePath)) {
       throw new NotFoundError(`Backup não encontrado: ${fileName}`);
     }
-    await fsp.unlink(archivePath);
+    await this.unlinkServerFileSafe(archivePath);
+  }
+
+  // --- SUPER HUB MINECRAFT: LIVE SLP PING ---
+  async getLivePing(): Promise<MinecraftLivePing> {
+    const status = await this.getStatus();
+    const port = status.serverPort || 25565;
+    if (!status.configured || !status.config) {
+      return {
+        online: false,
+        host: null,
+        port,
+        latencyMs: null,
+        versionName: null,
+        protocol: null,
+        motdRaw: '',
+        motdPlain: '',
+        playersOnline: 0,
+        playersMax: 0,
+        playersSample: [],
+        hasFavicon: false,
+        source: 'offline',
+        error: 'Servidor Minecraft não configurado.',
+      };
+    }
+
+    const targets: string[] = [];
+    if (status.podIp) targets.push(status.podIp);
+    targets.push('127.0.0.1');
+
+    let lastError: string | null = null;
+    for (const host of targets) {
+      const res = await pingMinecraftServer(host, port, 2_500);
+      if (res.online) {
+        return {
+          ...res,
+          source: 'slp',
+        };
+      }
+      lastError = res.error;
+    }
+
+    // Fallback via RCON `list` se o pod estiver Running mas porta TCP não acessível do host
+    if (status.podName && status.podPhase === 'Running') {
+      try {
+        const listRes = await this.executeRcon('list');
+        const parsed = parseRconListOutput(listRes.output);
+        if (parsed) {
+          return {
+            online: true,
+            host: status.podIp,
+            port,
+            latencyMs: null,
+            versionName: status.detectedMcVersion
+              ? `${status.detectedLoader ? `${status.detectedLoader} ` : ''}${status.detectedMcVersion}`
+              : null,
+            protocol: null,
+            motdRaw: '',
+            motdPlain: '',
+            playersOnline: parsed.playersOnline,
+            playersMax: parsed.playersMax,
+            playersSample: parsed.names.map((name) => ({ name, id: '' })),
+            hasFavicon: status.hasIcon,
+            source: 'rcon',
+            error: null,
+          };
+        }
+      } catch {
+        // segue como offline
+      }
+    }
+
+    return {
+      online: false,
+      host: status.podIp,
+      port,
+      latencyMs: null,
+      versionName: null,
+      protocol: null,
+      motdRaw: '',
+      motdPlain: '',
+      playersOnline: 0,
+      playersMax: 0,
+      playersSample: [],
+      hasFavicon: status.hasIcon,
+      source: 'offline',
+      error: lastError ?? 'Servidor offline ou iniciando.',
+    };
+  }
+
+  // --- SUPER HUB MINECRAFT: SERVER ICON (64×64 PNG) ---
+  async getServerIcon(): Promise<{ buffer: Buffer; updatedAt: string; sizeBytes: number }> {
+    const config = await this.requireConfig();
+    const iconPath = this.resolveInside(config.serverDir, 'server-icon.png');
+    if (!fs.existsSync(iconPath)) {
+      throw new NotFoundError('Nenhum server-icon.png configurado neste servidor.');
+    }
+    const [buffer, st] = await Promise.all([fsp.readFile(iconPath), fsp.stat(iconPath)]);
+    return {
+      buffer,
+      updatedAt: st.mtime.toISOString(),
+      sizeBytes: st.size,
+    };
+  }
+
+  async uploadServerIcon(dataBase64: string): Promise<MinecraftIconResult> {
+    const validated = validateMinecraftServerIconBase64(dataBase64);
+    const config = await this.requireConfig();
+    const iconPath = this.resolveInside(config.serverDir, 'server-icon.png');
+    await this.writeServerFileSafe(iconPath, validated.buffer);
+    const st = await fsp.stat(iconPath);
+    return {
+      ok: true,
+      exists: true,
+      sizeBytes: st.size,
+      width: validated.width,
+      height: validated.height,
+      updatedAt: st.mtime.toISOString(),
+    };
+  }
+
+  async deleteServerIcon(): Promise<MinecraftIconResult> {
+    const config = await this.requireConfig();
+    const iconPath = this.resolveInside(config.serverDir, 'server-icon.png');
+    if (fs.existsSync(iconPath)) {
+      await this.unlinkServerFileSafe(iconPath);
+    }
+    return {
+      ok: true,
+      exists: false,
+      sizeBytes: 0,
+      width: 0,
+      height: 0,
+      updatedAt: null,
+    };
+  }
+
+  // --- SUPER HUB MINECRAFT: GRACEFUL POWER COM COUNTDOWN IN-GAME ---
+  async gracefulPower(body: MinecraftGracefulPowerBody): Promise<MinecraftGracefulPowerResult> {
+    const status = await this.getStatus();
+    if (!status.configured || !status.config) {
+      throw new NotFoundError('Servidor Minecraft não configurado.');
+    }
+    if (this.gracefulPowerRunning) {
+      throw new AppError(409, 'CONFLICT', 'Já existe um desligamento/reinício gracioso em contagem regressiva.');
+    }
+
+    const isRunning = Boolean(status.podName && status.podPhase === 'Running');
+    if (!isRunning || body.countdownSeconds <= 0) {
+      await this.setPower(body.action);
+      return {
+        ok: true,
+        action: body.action,
+        countdownSeconds: 0,
+        scheduled: false,
+        message:
+          body.action === 'restart'
+            ? 'Reinício imediato enviado ao servidor.'
+            : 'Desligamento imediato enviado ao servidor.',
+      };
+    }
+
+    const reason = body.reason ? sanitizeRconMessage(body.reason) : '';
+    const verb = body.action === 'restart' ? 'reiniciar' : 'desligar';
+    const totalSeconds = body.countdownSeconds;
+    this.gracefulPowerRunning = true;
+
+    void (async () => {
+      try {
+        const checkpoints = [totalSeconds, 60, 30, 15, 10, 5, 3, 2, 1]
+          .filter((s, idx, arr) => s <= totalSeconds && s > 0 && arr.indexOf(s) === idx)
+          .sort((a, b) => b - a);
+
+        let remaining = totalSeconds;
+        for (const mark of checkpoints) {
+          const waitSec = remaining - mark;
+          if (waitSec > 0) await sleep(waitSec * 1000);
+          remaining = mark;
+          const msg = `[VM Control] O servidor vai ${verb} em ${mark}s${reason ? ` (${reason})` : ''}.`;
+          await this.executeRcon(`say ${msg}`).catch(() => undefined);
+          await this.executeRcon(
+            `title @a actionbar ${JSON.stringify({ text: `Servidor vai ${verb} em ${mark}s`, color: 'gold' })}`,
+          ).catch(() => undefined);
+        }
+
+        if (remaining > 0) {
+          await sleep(remaining * 1000);
+        }
+
+        await this.executeRcon(`say [VM Control] Salvando mundo e iniciando ${body.action === 'restart' ? 'reinicio' : 'desligamento'}...`).catch(
+          () => undefined,
+        );
+        await this.executeRcon('save-all flush').catch(() => undefined);
+        await sleep(1500);
+        await this.setPower(body.action);
+      } catch {
+        // falha silenciosa em background já registrada se aplicável
+      } finally {
+        this.gracefulPowerRunning = false;
+      }
+    })();
+
+    return {
+      ok: true,
+      action: body.action,
+      countdownSeconds: totalSeconds,
+      scheduled: true,
+      message: `Contagem regressiva de ${totalSeconds}s iniciada in-game antes de ${verb} o servidor.`,
+    };
+  }
+
+  // --- SUPER HUB MINECRAFT: JOGADORES, ACLS & AVATARES ---
+  private async readJsonArraySafe<T>(filePath: string): Promise<T[]> {
+    if (!fs.existsSync(filePath)) return [];
+    try {
+      const raw = await fsp.readFile(filePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getPlayersOverview(): Promise<MinecraftPlayersOverview> {
+    const config = await this.requireConfig();
+    const [ping, whitelistRaw, opsRaw, bannedRaw, bannedIpsRaw, usercacheRaw, props] =
+      await Promise.all([
+        this.getLivePing(),
+        this.readJsonArraySafe<Record<string, unknown>>(this.resolveInside(config.serverDir, 'whitelist.json')),
+        this.readJsonArraySafe<Record<string, unknown>>(this.resolveInside(config.serverDir, 'ops.json')),
+        this.readJsonArraySafe<Record<string, unknown>>(
+          this.resolveInside(config.serverDir, 'banned-players.json'),
+        ),
+        this.readJsonArraySafe<Record<string, unknown>>(this.resolveInside(config.serverDir, 'banned-ips.json')),
+        this.readJsonArraySafe<Record<string, unknown>>(this.resolveInside(config.serverDir, 'usercache.json')),
+        this.getProperties({ revealSecrets: false }).catch(() => ({ exists: false, raw: '', entries: [] })),
+      ]);
+
+    const whitelist: MinecraftWhitelistEntry[] = whitelistRaw
+      .filter((x) => typeof x.name === 'string')
+      .map((x) => ({
+        name: String(x.name),
+        uuid: typeof x.uuid === 'string' ? x.uuid : '',
+      }));
+
+    const ops: MinecraftOpEntry[] = opsRaw
+      .filter((x) => typeof x.name === 'string')
+      .map((x) => ({
+        name: String(x.name),
+        uuid: typeof x.uuid === 'string' ? x.uuid : '',
+        level:
+          typeof x.level === 'number' && x.level >= 1 && x.level <= 4 ? Math.trunc(x.level) : 4,
+        bypassesPlayerLimit: Boolean(x.bypassesPlayerLimit),
+      }));
+
+    const bannedPlayers: MinecraftBannedPlayerEntry[] = bannedRaw
+      .filter((x) => typeof x.name === 'string')
+      .map((x) => ({
+        name: String(x.name),
+        uuid: typeof x.uuid === 'string' ? x.uuid : '',
+        created: typeof x.created === 'string' ? x.created : undefined,
+        source: typeof x.source === 'string' ? x.source : undefined,
+        expires: typeof x.expires === 'string' ? x.expires : undefined,
+        reason: typeof x.reason === 'string' ? x.reason : undefined,
+      }));
+
+    const bannedIps: MinecraftBannedIpEntry[] = bannedIpsRaw
+      .filter((x) => typeof x.ip === 'string')
+      .map((x) => ({
+        ip: String(x.ip),
+        created: typeof x.created === 'string' ? x.created : undefined,
+        source: typeof x.source === 'string' ? x.source : undefined,
+        expires: typeof x.expires === 'string' ? x.expires : undefined,
+        reason: typeof x.reason === 'string' ? x.reason : undefined,
+      }));
+
+    const recentPlayers = usercacheRaw
+      .filter((x) => typeof x.name === 'string' && typeof x.uuid === 'string')
+      .slice(0, 60)
+      .map((x) => ({
+        name: String(x.name),
+        uuid: String(x.uuid),
+        expiresOn: typeof x.expiresOn === 'string' ? x.expiresOn : undefined,
+      }));
+
+    // Combina sample do SLP com RCON `list` se houver jogadores online ausentes no sample
+    const onlineMap = new Map<string, { name: string; uuid: string | null }>();
+    for (const p of ping.playersSample) {
+      if (p.name && !/^anonymous/i.test(p.name)) {
+        onlineMap.set(p.name.toLowerCase(), { name: p.name, uuid: p.id || null });
+      }
+    }
+    if (ping.online && ping.playersOnline > onlineMap.size) {
+      const rconList = await this.executeRcon('list').catch(() => null);
+      const parsed = rconList ? parseRconListOutput(rconList.output) : null;
+      if (parsed) {
+        for (const name of parsed.names) {
+          if (!onlineMap.has(name.toLowerCase())) {
+            const cached = recentPlayers.find((r) => r.name.toLowerCase() === name.toLowerCase());
+            onlineMap.set(name.toLowerCase(), { name, uuid: cached?.uuid ?? null });
+          }
+        }
+      }
+    }
+
+    const opByName = new Map(ops.map((o) => [o.name.toLowerCase(), o]));
+    const wlSet = new Set(whitelist.map((w) => w.name.toLowerCase()));
+    const onlinePlayers = Array.from(onlineMap.values()).map((p) => {
+      const op = opByName.get(p.name.toLowerCase());
+      return {
+        name: p.name,
+        uuid: p.uuid,
+        isOp: Boolean(op),
+        opLevel: op?.level ?? null,
+        isWhitelisted: wlSet.has(p.name.toLowerCase()),
+      };
+    });
+
+    const wlProp = props.entries.find((e) => e.key === 'white-list')?.value.trim().toLowerCase();
+    const whitelistEnabled = wlProp === 'true';
+
+    return {
+      online: ping.online,
+      playersOnline: Math.max(ping.playersOnline, onlinePlayers.length),
+      playersMax: ping.playersMax,
+      onlinePlayers,
+      whitelistEnabled,
+      whitelist,
+      ops,
+      bannedPlayers,
+      bannedIps,
+      recentPlayers,
+    };
+  }
+
+  async getPlayerAvatar(nameOrUuid: string): Promise<Buffer | null> {
+    return fetchMinecraftPlayerAvatarPng(nameOrUuid);
+  }
+
+  async executePlayerAction(body: MinecraftPlayerActionBody): Promise<MinecraftPlayerActionResult> {
+    const config = await this.requireConfig();
+    const isIpAction = body.action === 'ban-ip' || body.action === 'pardon-ip';
+    const target = body.target.trim();
+    if (isIpAction) {
+      if (!SAFE_IP_RE.test(target)) {
+        throw new ValidationError('Endereço IP inválido para ban-ip/pardon-ip.');
+      }
+    } else if (!SAFE_PLAYER_NAME_RE.test(target)) {
+      throw new ValidationError('Nome de jogador inválido (use 2-16 caracteres alfanuméricos ou _).');
+    }
+
+    const reason = body.reason ? sanitizeRconMessage(body.reason) : '';
+    const status = await this.getStatus();
+    const isOnline = Boolean(status.podName && status.podPhase === 'Running');
+
+    // Ações estritamente em tempo real (requerem servidor online)
+    if (body.action === 'kick' || body.action === 'gamemode' || body.action === 'whisper' || body.action === 'tp') {
+      if (!isOnline) {
+        throw new ValidationError('O servidor Minecraft precisa estar online para esta ação em tempo real.');
+      }
+      let cmd = '';
+      if (body.action === 'kick') {
+        cmd = reason ? `kick ${target} ${reason}` : `kick ${target}`;
+      } else if (body.action === 'gamemode') {
+        const gm = body.gamemode ?? 'survival';
+        cmd = `gamemode ${gm} ${target}`;
+      } else if (body.action === 'whisper') {
+        const msg = body.message ? sanitizeRconMessage(body.message) : '';
+        if (!msg) throw new ValidationError('Informe a mensagem para enviar ao jogador.');
+        cmd = `tell ${target} ${msg}`;
+      } else {
+        const dest = body.destination?.trim() ?? '';
+        if (!SAFE_PLAYER_NAME_RE.test(dest)) {
+          throw new ValidationError('Informe um jogador de destino válido para teleporte.');
+        }
+        cmd = `tp ${target} ${dest}`;
+      }
+      const res = await this.executeRcon(cmd);
+      return { ok: true, action: body.action, target, output: res.output, appliedVia: 'rcon' };
+    }
+
+    // Ações persistentes (RCON quando online; edição direta dos JSONs quando offline)
+    const rconCmdMap: Record<string, string> = {
+      op: `op ${target}`,
+      deop: `deop ${target}`,
+      'whitelist-add': `whitelist add ${target}`,
+      'whitelist-remove': `whitelist remove ${target}`,
+      ban: reason ? `ban ${target} ${reason}` : `ban ${target}`,
+      pardon: `pardon ${target}`,
+      'ban-ip': reason ? `ban-ip ${target} ${reason}` : `ban-ip ${target}`,
+      'pardon-ip': `pardon-ip ${target}`,
+    };
+
+    if (isOnline) {
+      const cmd = rconCmdMap[body.action]!;
+      const res = await this.executeRcon(cmd);
+      // Se opLevel custom (1..3) foi pedido, ajusta ops.json após o RCON
+      if (body.action === 'op' && body.opLevel && body.opLevel !== 4) {
+        const opsPath = this.resolveInside(config.serverDir, 'ops.json');
+        const currentOps = await this.readJsonArraySafe<MinecraftOpEntry>(opsPath);
+        const updated = currentOps.map((o) =>
+          o.name.toLowerCase() === target.toLowerCase() ? { ...o, level: body.opLevel! } : o,
+        );
+        await this.writeServerFileSafe(opsPath, `${JSON.stringify(updated, null, 2)}\n`);
+        return { ok: true, action: body.action, target, output: res.output, appliedVia: 'both' };
+      }
+      return { ok: true, action: body.action, target, output: res.output, appliedVia: 'rcon' };
+    }
+
+    // Servidor offline: edita JSON diretamente com UUID resolvido
+    if (body.action === 'whitelist-add' || body.action === 'whitelist-remove') {
+      const p = this.resolveInside(config.serverDir, 'whitelist.json');
+      const list = await this.readJsonArraySafe<MinecraftWhitelistEntry>(p);
+      let next: MinecraftWhitelistEntry[];
+      if (body.action === 'whitelist-add') {
+        const resolved = await resolveMinecraftPlayerUuid(target);
+        next = [
+          ...list.filter((e) => e.name.toLowerCase() !== resolved.name.toLowerCase()),
+          { uuid: resolved.uuid, name: resolved.name },
+        ];
+      } else {
+        next = list.filter((e) => e.name.toLowerCase() !== target.toLowerCase());
+      }
+      await this.writeServerFileSafe(p, `${JSON.stringify(next, null, 2)}\n`);
+      return {
+        ok: true,
+        action: body.action,
+        target,
+        output: `whitelist.json atualizado com servidor offline.`,
+        appliedVia: 'file',
+      };
+    }
+
+    if (body.action === 'op' || body.action === 'deop') {
+      const p = this.resolveInside(config.serverDir, 'ops.json');
+      const list = await this.readJsonArraySafe<MinecraftOpEntry>(p);
+      let next: MinecraftOpEntry[];
+      if (body.action === 'op') {
+        const resolved = await resolveMinecraftPlayerUuid(target);
+        next = [
+          ...list.filter((e) => e.name.toLowerCase() !== resolved.name.toLowerCase()),
+          {
+            uuid: resolved.uuid,
+            name: resolved.name,
+            level: body.opLevel ?? 4,
+            bypassesPlayerLimit: false,
+          },
+        ];
+      } else {
+        next = list.filter((e) => e.name.toLowerCase() !== target.toLowerCase());
+      }
+      await this.writeServerFileSafe(p, `${JSON.stringify(next, null, 2)}\n`);
+      return {
+        ok: true,
+        action: body.action,
+        target,
+        output: `ops.json atualizado com servidor offline.`,
+        appliedVia: 'file',
+      };
+    }
+
+    if (body.action === 'ban' || body.action === 'pardon') {
+      const p = this.resolveInside(config.serverDir, 'banned-players.json');
+      const list = await this.readJsonArraySafe<MinecraftBannedPlayerEntry>(p);
+      let next: MinecraftBannedPlayerEntry[];
+      if (body.action === 'ban') {
+        const resolved = await resolveMinecraftPlayerUuid(target);
+        next = [
+          ...list.filter((e) => e.name.toLowerCase() !== resolved.name.toLowerCase()),
+          {
+            uuid: resolved.uuid,
+            name: resolved.name,
+            created: new Date().toISOString(),
+            source: 'VM Control',
+            expires: 'forever',
+            reason: reason || 'Banido pelo administrador',
+          },
+        ];
+      } else {
+        next = list.filter((e) => e.name.toLowerCase() !== target.toLowerCase());
+      }
+      await this.writeServerFileSafe(p, `${JSON.stringify(next, null, 2)}\n`);
+      return {
+        ok: true,
+        action: body.action,
+        target,
+        output: `banned-players.json atualizado com servidor offline.`,
+        appliedVia: 'file',
+      };
+    }
+
+    // ban-ip / pardon-ip offline
+    const ipPath = this.resolveInside(config.serverDir, 'banned-ips.json');
+    const ipList = await this.readJsonArraySafe<MinecraftBannedIpEntry>(ipPath);
+    const nextIps =
+      body.action === 'ban-ip'
+        ? [
+            ...ipList.filter((e) => e.ip !== target),
+            {
+              ip: target,
+              created: new Date().toISOString(),
+              source: 'VM Control',
+              expires: 'forever',
+              reason: reason || 'IP banido pelo administrador',
+            },
+          ]
+        : ipList.filter((e) => e.ip !== target);
+    await this.writeServerFileSafe(ipPath, `${JSON.stringify(nextIps, null, 2)}\n`);
+    return {
+      ok: true,
+      action: body.action,
+      target,
+      output: `banned-ips.json atualizado com servidor offline.`,
+      appliedVia: 'file',
+    };
+  }
+
+  // --- SUPER HUB MINECRAFT: MODRINTH ---
+  async searchModrinth(params: {
+    query: string;
+    gameVersion?: string;
+    loader?: string;
+  }): Promise<MinecraftModrinthSearchResponse> {
+    const config = await this.requireConfig();
+    const detected = await detectServerLoaderAndVersion(config.serverDir);
+    return searchModrinthMods({
+      query: params.query,
+      gameVersion: params.gameVersion !== undefined ? params.gameVersion : detected.mcVersion,
+      loader: params.loader !== undefined ? params.loader : detected.loader,
+    });
+  }
+
+  async installModrinthMod(body: MinecraftModrinthInstallBody): Promise<MinecraftModrinthInstallResult> {
+    const config = await this.requireConfig();
+    const detected = await detectServerLoaderAndVersion(config.serverDir);
+    const downloaded = await downloadModrinthModJar({
+      projectId: body.projectId,
+      gameVersion: body.gameVersion || detected.mcVersion,
+      loader: body.loader || detected.loader,
+    });
+    const modsDir = this.resolveInside(config.serverDir, 'mods');
+    const targetPath = this.resolveInside(modsDir, downloaded.fileName);
+    await this.writeServerFileSafe(targetPath, downloaded.buffer);
+    return {
+      ok: true,
+      projectTitle: downloaded.projectTitle,
+      versionNumber: downloaded.versionNumber,
+      fileName: downloaded.fileName,
+      sizeBytes: downloaded.buffer.length,
+      sha512Verified: downloaded.sha512Verified,
+    };
+  }
+
+  // --- SUPER HUB MINECRAFT: CRASH REPORTS ---
+  async listCrashReports(): Promise<MinecraftCrashReportItem[]> {
+    const config = await this.requireConfig();
+    const crashDir = this.resolveInside(config.serverDir, 'crash-reports');
+    if (!fs.existsSync(crashDir)) return [];
+
+    const entries = await fsp.readdir(crashDir, { withFileTypes: true });
+    const files = entries
+      .filter((e) => e.isFile() && SAFE_CRASH_FILE_RE.test(e.name))
+      .map((e) => e.name);
+
+    const items: MinecraftCrashReportItem[] = [];
+    for (const fileName of files) {
+      const fullPath = this.resolveInside(crashDir, fileName);
+      const st = await fsp.stat(fullPath).catch(() => null);
+      if (!st) continue;
+      let headContent = '';
+      try {
+        const fd = await fsp.open(fullPath, 'r');
+        try {
+          const buf = Buffer.alloc(Math.min(st.size, 32 * 1024));
+          const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
+          headContent = buf.subarray(0, bytesRead).toString('utf8');
+        } finally {
+          await fd.close();
+        }
+      } catch {
+        // noop
+      }
+      const analysis = analyzeCrashReport(headContent);
+      items.push({
+        fileName,
+        sizeBytes: st.size,
+        createdAt: st.mtime.toISOString(),
+        summary: analysis.summary,
+        suspectedMods: analysis.suspectedMods,
+      });
+    }
+
+    return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 50);
+  }
+
+  async readCrashReport(rawFileName: string): Promise<MinecraftCrashReportDetail> {
+    if (!SAFE_CRASH_FILE_RE.test(rawFileName)) {
+      throw new ValidationError('Nome de arquivo de crash report inválido.');
+    }
+    const config = await this.requireConfig();
+    const crashDir = this.resolveInside(config.serverDir, 'crash-reports');
+    const fullPath = this.resolveInside(crashDir, rawFileName);
+    if (!fs.existsSync(fullPath)) {
+      throw new NotFoundError(`Crash report não encontrado: ${rawFileName}`);
+    }
+    const st = await fsp.stat(fullPath);
+    const maxBytes = 256 * 1024;
+    const truncated = st.size > maxBytes;
+    const fd = await fsp.open(fullPath, 'r');
+    let content = '';
+    try {
+      const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+      const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
+      content = buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await fd.close();
+    }
+    const analysis = analyzeCrashReport(content);
+    return {
+      fileName: rawFileName,
+      sizeBytes: st.size,
+      createdAt: st.mtime.toISOString(),
+      summary: analysis.summary,
+      suspectedMods: analysis.suspectedMods,
+      content,
+      truncated,
+    };
+  }
+
+  // --- SUPER HUB MINECRAFT: MUNDOS & DATAPACKS ---
+  private async getDirSizeBytes(dirPath: string): Promise<number> {
+    try {
+      const du = await this.runner.run('du', ['-sb', '--', dirPath], {
+        timeoutMs: 15_000,
+        allowNonZeroExit: true,
+      });
+      const firstToken = du.stdout.trim().split(/\s+/)[0];
+      const parsed = firstToken ? Number.parseInt(firstToken, 10) : Number.NaN;
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    } catch {
+      // fallback
+    }
+    return 0;
+  }
+
+  async listWorlds(): Promise<MinecraftWorldInfo[]> {
+    const config = await this.requireConfig();
+    if (!fs.existsSync(config.serverDir)) return [];
+
+    let activeLevel = 'world';
+    try {
+      const propPath = this.resolveInside(config.serverDir, 'server.properties');
+      if (fs.existsSync(propPath)) {
+        const entries = parsePropertiesFile(await fsp.readFile(propPath, 'utf8'));
+        const configured = entries.find((e) => e.key === 'level-name')?.value.trim();
+        if (configured && SAFE_WORLD_NAME_RE.test(configured)) activeLevel = configured;
+      }
+    } catch {
+      // default "world"
+    }
+
+    const dirents = await fsp.readdir(config.serverDir, { withFileTypes: true });
+    const worlds: MinecraftWorldInfo[] = [];
+
+    for (const d of dirents) {
+      if (!d.isDirectory() || !SAFE_WORLD_NAME_RE.test(d.name)) continue;
+      const worldDir = this.resolveInside(config.serverDir, d.name);
+      const hasLevelDat = fs.existsSync(path.join(worldDir, 'level.dat'));
+      const isActiveLevel = d.name === activeLevel;
+      if (!hasLevelDat && !isActiveLevel) continue;
+
+      const [st, sizeBytes] = await Promise.all([
+        fsp.stat(worldDir),
+        this.getDirSizeBytes(worldDir),
+      ]);
+
+      const dimensions: string[] = ['Overworld'];
+      if (
+        fs.existsSync(path.join(worldDir, 'DIM-1')) ||
+        fs.existsSync(path.join(config.serverDir, `${d.name}_nether`))
+      ) {
+        dimensions.push('Nether (DIM-1)');
+      }
+      if (
+        fs.existsSync(path.join(worldDir, 'DIM1')) ||
+        fs.existsSync(path.join(config.serverDir, `${d.name}_the_end`))
+      ) {
+        dimensions.push('The End (DIM1)');
+      }
+
+      const datapacks: MinecraftDatapackItem[] = [];
+      const scanDatapacks = async (subDir: string, enabled: boolean) => {
+        const dpDir = path.join(worldDir, subDir);
+        if (!fs.existsSync(dpDir)) return;
+        const dpEntries = await fsp.readdir(dpDir, { withFileTypes: true }).catch(() => []);
+        for (const dp of dpEntries) {
+          if (dp.name.startsWith('.')) continue;
+          const dpPath = path.join(dpDir, dp.name);
+          const dpStat = await fsp.stat(dpPath).catch(() => null);
+          if (!dpStat) continue;
+          if (dp.isFile() && dp.name.toLowerCase().endsWith('.zip')) {
+            datapacks.push({
+              fileName: dp.name,
+              enabled,
+              sizeBytes: dpStat.size,
+              isDirectory: false,
+            });
+          } else if (dp.isDirectory()) {
+            datapacks.push({
+              fileName: dp.name,
+              enabled,
+              sizeBytes: 0,
+              isDirectory: true,
+            });
+          }
+        }
+      };
+
+      await Promise.all([scanDatapacks('datapacks', true), scanDatapacks('datapacks-disabled', false)]);
+
+      worlds.push({
+        name: d.name,
+        isActiveLevel,
+        sizeBytes,
+        modifiedAt: st.mtime.toISOString(),
+        hasLevelDat,
+        dimensions,
+        datapacks: datapacks.sort((a, b) => a.fileName.localeCompare(b.fileName)),
+      });
+    }
+
+    return worlds.sort((a, b) => Number(b.isActiveLevel) - Number(a.isActiveLevel) || a.name.localeCompare(b.name));
+  }
+
+  async toggleDatapack(worldName: string, fileName: string, enable: boolean): Promise<{ ok: boolean }> {
+    if (!SAFE_WORLD_NAME_RE.test(worldName)) {
+      throw new ValidationError('Nome de mundo inválido.');
+    }
+    if (!SAFE_DATAPACK_NAME_RE.test(fileName)) {
+      throw new ValidationError('Apenas datapacks compactados (.zip) podem ser alternados.');
+    }
+    const config = await this.requireConfig();
+    const worldDir = this.resolveInside(config.serverDir, worldName);
+    const enabledDir = this.resolveInside(worldDir, 'datapacks');
+    const disabledDir = this.resolveInside(worldDir, 'datapacks-disabled');
+    const from = path.join(enable ? disabledDir : enabledDir, fileName);
+    const to = path.join(enable ? enabledDir : disabledDir, fileName);
+    if (!fs.existsSync(from)) {
+      throw new NotFoundError(`Datapack não encontrado: ${fileName}`);
+    }
+    await this.renameServerFileSafe(from, to);
+    return { ok: true };
+  }
+
+  async uploadDatapackStream(
+    worldName: string,
+    rawFileName: string,
+    stream: Readable & { truncated?: boolean },
+  ): Promise<MinecraftDatapackItem> {
+    let tmpPath: string | null = null;
+    try {
+      if (!SAFE_WORLD_NAME_RE.test(worldName)) {
+        throw new ValidationError('Nome de mundo inválido.');
+      }
+      const safeName = path.basename(rawFileName.trim());
+      if (!SAFE_DATAPACK_NAME_RE.test(safeName)) {
+        throw new ValidationError('Envie um datapack válido com extensão .zip.');
+      }
+      const config = await this.requireConfig();
+      const dpDir = this.resolveInside(config.serverDir, worldName, 'datapacks');
+      const targetPath = this.resolveInside(dpDir, safeName);
+      tmpPath = path.join(os.tmpdir(), `vmc-dp-${crypto.randomBytes(6).toString('hex')}.zip`);
+
+      await pipeline(stream, fs.createWriteStream(tmpPath, { flags: 'w' }));
+      if (stream.truncated) {
+        throw new AppError(413, 'PAYLOAD_TOO_LARGE', 'Datapack excede o limite de upload.');
+      }
+      const fd = await fsp.open(tmpPath, 'r');
+      try {
+        const header = Buffer.alloc(4);
+        await fd.read(header, 0, 4, 0);
+        if (!header.equals(ZIP_MAGIC_BYTES)) {
+          throw new ValidationError('Arquivo enviado não é um .zip válido.');
+        }
+      } finally {
+        await fd.close();
+      }
+      await this.renameServerFileSafe(tmpPath, targetPath);
+      tmpPath = null;
+      const st = await fsp.stat(targetPath);
+      return {
+        fileName: safeName,
+        enabled: true,
+        sizeBytes: st.size,
+        isDirectory: false,
+      };
+    } catch (err) {
+      if (tmpPath) await fsp.unlink(tmpPath).catch(() => undefined);
+      stream.resume();
+      throw err;
+    }
+  }
+
+  // --- SUPER HUB MINECRAFT: JVM & AIKAR FLAGS ---
+  async getJvmConfig(): Promise<MinecraftJvmConfig> {
+    const config = await this.requireConfig();
+    const jvmPath = this.resolveInside(config.serverDir, 'user_jvm_args.txt');
+    const exists = fs.existsSync(jvmPath);
+    const rawArgs = exists ? await fsp.readFile(jvmPath, 'utf8') : '';
+    const parsed = parseJvmArgs(rawArgs);
+    const hostRamMb = Math.max(1024, Math.round(os.totalmem() / (1024 * 1024)));
+
+    // Inspeciona variável MEMORY / MAX_MEMORY do container K8s (se itzg/minecraft-server)
+    let k8sMemoryEnv: string | null = null;
+    if (this.k8sProvider.isAvailable()) {
+      try {
+        const { apps } = this.k8sProvider.requireClients();
+        const wl =
+          config.workloadKind === 'deployment'
+            ? await apps.readNamespacedDeployment({
+                namespace: config.namespace,
+                name: config.workloadName,
+              })
+            : await apps.readNamespacedStatefulSet({
+                namespace: config.namespace,
+                name: config.workloadName,
+              });
+        const container = wl.spec?.template?.spec?.containers?.find(
+          (c) => c.name === config.containerName,
+        );
+        const memEnv = container?.env?.find((e) => e.name === 'MEMORY' || e.name === 'MAX_MEMORY');
+        if (memEnv?.value) k8sMemoryEnv = memEnv.value;
+      } catch {
+        // noop
+      }
+    }
+
+    return {
+      fileName: 'user_jvm_args.txt',
+      exists,
+      xmsMb: parsed.xmsMb,
+      xmxMb: parsed.xmxMb,
+      preset: parsed.preset,
+      rawArgs,
+      hostRamMb,
+      k8sMemoryEnv,
+    };
+  }
+
+  async updateJvmConfig(rawArgs: string): Promise<MinecraftJvmConfig> {
+    if (rawArgs.includes('\0')) {
+      throw new ValidationError('Argumentos JVM contêm caracteres inválidos.');
+    }
+    const lines = rawArgs.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      // Garante que cada linha ativa contém apenas flags JVM (-X..., -XX:..., -D..., --add-...)
+      for (const token of line.split(/\s+/)) {
+        if (!/^-[A-Za-z0-9_.:+=/-]{1,120}$/.test(token)) {
+          throw new ValidationError(
+            `Flag JVM não permitida ou malformada: "${token.slice(0, 40)}". Use apenas opções iniciadas com "-".`,
+          );
+        }
+      }
+    }
+    const config = await this.requireConfig();
+    const jvmPath = this.resolveInside(config.serverDir, 'user_jvm_args.txt');
+    const normalized = `${rawArgs.replace(/\r\n/g, '\n').trimEnd()}\n`;
+    await this.writeServerFileSafe(jvmPath, normalized);
+    return this.getJvmConfig();
   }
 }
