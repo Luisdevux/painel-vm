@@ -33,8 +33,19 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
     const termRef = useRef<Terminal | null>(null);
     const fitRef = useRef<FitAddon | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
+    const requestSudoRef = useRef(requestSudo);
+    requestSudoRef.current = requestSudo;
+
+    // Latch: uma vez desbloqueado e conectado, expiração posterior do PIN NÃO derruba a sessão PTY nem limpa o scrollback
+    const [sessionStarted, setSessionStarted] = useState(sudoUnlocked);
     const [connState, setConnState] = useState<ConnState>(sudoUnlocked ? 'connecting' : 'locked');
     const [reconnectKey, setReconnectKey] = useState(0);
+
+    useEffect(() => {
+      if (sudoUnlocked && !sessionStarted) {
+        setSessionStarted(true);
+      }
+    }, [sudoUnlocked, sessionStarted]);
 
     const sendResize = () => {
       const term = termRef.current;
@@ -51,6 +62,15 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
       }
     };
 
+    const handleReconnect = async () => {
+      if (!sudoUnlocked) {
+        const unlocked = await requestSudoRef.current();
+        if (!unlocked) return;
+      }
+      setSessionStarted(true);
+      setReconnectKey((k) => k + 1);
+    };
+
     useImperativeHandle(ref, () => ({
       sendInput: (text: string) => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -64,7 +84,7 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
     }));
 
     useEffect(() => {
-      if (!sudoUnlocked) {
+      if (!sessionStarted) {
         setConnState('locked');
         return;
       }
@@ -126,7 +146,7 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
             setConnState('error');
             term.writeln(`\r\n\x1b[31m[erro] ${msg.message ?? 'Falha de conexão'}\x1b[0m`);
             if (msg.code === 'SUDO_REQUIRED') {
-              void requestSudo().then((unlocked) => {
+              void requestSudoRef.current().then((unlocked) => {
                 if (active && unlocked) {
                   setReconnectKey((k) => k + 1);
                 }
@@ -184,17 +204,17 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
         fitRef.current = null;
         wsRef.current = null;
       };
-    }, [asRoot, reconnectKey, requestSudo, sudoUnlocked]);
+    }, [asRoot, reconnectKey, sessionStarted]);
 
     useEffect(() => {
-      if (visible && sudoUnlocked && fitRef.current) {
+      if (visible && sessionStarted && fitRef.current) {
         const id = window.setTimeout(() => {
           sendResize();
           termRef.current?.focus();
         }, 60);
         return () => window.clearTimeout(id);
       }
-    }, [visible, fullscreen, sudoUnlocked]);
+    }, [visible, fullscreen, sessionStarted]);
 
     return (
       <div className={visible ? 'flex h-full flex-col' : 'hidden'}>
@@ -226,22 +246,22 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
             </span>
           </div>
 
-          {sudoUnlocked ? (
+          {sessionStarted ? (
             <Button
               size="sm"
               variant="ghost"
               className="h-6 gap-1 px-2 text-xs"
-              onClick={() => setReconnectKey((k) => k + 1)}
+              onClick={() => void handleReconnect()}
             >
               <RotateCw className="h-3 w-3" />
-              Reconectar
+              {sudoUnlocked ? 'Reconectar' : 'Desbloquear e Reconectar'}
             </Button>
           ) : (
             <Button
               size="sm"
               variant="outline"
               className="h-6 gap-1 px-2 text-xs"
-              onClick={() => void requestSudo()}
+              onClick={() => void handleReconnect()}
             >
               <KeyRound className="h-3 w-3" />
               Desbloquear PIN
@@ -249,7 +269,7 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
           )}
         </div>
 
-        {!sudoUnlocked ? (
+        {!sessionStarted ? (
           <div className="flex min-h-[420px] flex-1 flex-col items-center justify-center gap-3 bg-[#09090b] p-6 text-center text-zinc-300">
             <div className="rounded-full border border-amber-500/30 bg-amber-500/10 p-3 text-amber-400">
               <Lock className="h-6 w-6" />
@@ -260,7 +280,7 @@ export const TerminalTabView = forwardRef<TerminalTabHandle, TerminalTabViewProp
                 Desbloqueie sua sessão Sudo para abrir o shell PTY nativo na VM sem sair do painel.
               </p>
             </div>
-            <Button size="sm" onClick={() => void requestSudo()}>
+            <Button size="sm" onClick={() => void handleReconnect()}>
               <KeyRound className="h-3.5 w-3.5" />
               Desbloquear e Conectar
             </Button>

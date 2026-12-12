@@ -16,6 +16,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     registerUnauthorizedHandler(() => {
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
       void qc.resetQueries({ queryKey: queryKeys.auth.session });
     });
     return () => registerUnauthorizedHandler(null);
@@ -323,5 +324,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  return <>{children}</>;
+  // Fail-closed: nunca renderiza children se a sessão não estiver explicitamente autenticada
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ShieldAlert className="h-5 w-5 text-amber-500" /> Sessão não confirmada
+          </CardTitle>
+          <CardDescription className="text-xs">
+            Não foi possível confirmar sua autenticação. Recarregue ou tente validar a sessão novamente.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button className="w-full" onClick={() => void sessionQuery.refetch()}>
+            <RefreshCw className="h-4 w-4" /> Validar sessão
+          </Button>
+        </CardContent>
+      </Card>
+    </div>
+  );
 }

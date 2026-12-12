@@ -108,6 +108,83 @@ async function executeFetch<T>(path: string, options: RequestOptions = {}): Prom
   throw new ApiClientError(response.status, code, message, parsed.details);
 }
 
+function parseDownloadFileName(headerValue: string | null, fallback: string): string {
+  if (!headerValue) return fallback;
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(headerValue);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim());
+      if (decoded) return decoded;
+    } catch {
+      // ignora encoding malformado
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";\r\n]+)"?/i.exec(headerValue);
+  if (plainMatch?.[1]?.trim()) {
+    return plainMatch[1].trim();
+  }
+  return fallback;
+}
+
+async function executeDownload(
+  path: string,
+  fallbackFileName: string,
+  skipSudoRetry = false,
+): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: 'GET',
+      credentials: 'include',
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiClientError(0, 'NETWORK_ERROR', 'Falha de conexão com a API do painel.');
+  }
+
+  if (response.ok) {
+    const fileName = parseDownloadFileName(
+      response.headers.get('content-disposition'),
+      fallbackFileName,
+    );
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+    return fileName;
+  }
+
+  let parsed: Partial<ErrorResponse> = {};
+  try {
+    parsed = (await response.json()) as Partial<ErrorResponse>;
+  } catch {
+    // Corpo não JSON
+  }
+
+  const code = parsed.code ?? 'INTERNAL_ERROR';
+  const message = parsed.message ?? `Erro HTTP ${response.status}`;
+
+  if (response.status === 403 && code === 'SUDO_REQUIRED' && !skipSudoRetry && onSudoRequired) {
+    const unlocked = await onSudoRequired();
+    if (unlocked) {
+      return executeDownload(path, fallbackFileName, true);
+    }
+  }
+
+  if (response.status === 401 && onUnauthorized) {
+    onUnauthorized();
+  }
+
+  throw new ApiClientError(response.status, code, message, parsed.details);
+}
+
 export const apiClient = {
   get: <T>(path: string, options?: RequestOptions) =>
     executeFetch<T>(path, { ...options, method: 'GET' }),
@@ -119,4 +196,6 @@ export const apiClient = {
     executeFetch<T>(path, { ...options, method: 'PATCH', body }),
   delete: <T>(path: string, options?: RequestOptions) =>
     executeFetch<T>(path, { ...options, method: 'DELETE' }),
+  downloadFile: (path: string, fallbackFileName: string) =>
+    executeDownload(path, fallbackFileName),
 };

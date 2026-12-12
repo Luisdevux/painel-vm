@@ -133,6 +133,9 @@ export function SystemMaintenancePage() {
   };
 
   const sysInfo = sysInfoQuery.data;
+  const parsedSwapGb = swapSizeGb.trim() === '' ? Number.NaN : Number(swapSizeGb);
+  const validSwapGb = Number.isFinite(parsedSwapGb) && parsedSwapGb >= 0 && parsedSwapGb <= 32;
+  const resolvedHostname = sysStatus?.hostname ?? sysInfo?.hostname ?? '';
 
   return (
     <div className="space-y-4">
@@ -332,9 +335,14 @@ export function SystemMaintenancePage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={swapMutation.isPending}
+                      disabled={swapMutation.isPending || !validSwapGb}
                       onClick={async () => {
-                        if (await confirm(`Recriar /swapfile com ${swapSizeGb} GB?`)) {
+                        if (!validSwapGb) return;
+                        const label =
+                          parsedSwapGb === 0
+                            ? 'Desativar e remover /swapfile (0 GB)?'
+                            : `Recriar /swapfile com ${parsedSwapGb} GB?`;
+                        if (await confirm(label)) {
                           swapMutation.mutate();
                         }
                       }}
@@ -455,14 +463,18 @@ export function SystemMaintenancePage() {
               <CardDescription>
                 Exige Modo Elevado (PIN) e confirmação digitando o hostname exato:{' '}
                 <code className="font-mono font-semibold text-foreground">
-                  {sysStatus?.hostname ?? 'vm-luis'}
+                  {resolvedHostname || '—'}
                 </code>
               </CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleReboot} className="flex flex-wrap items-center gap-2">
                 <Input
-                  placeholder={`Digite "${sysStatus?.hostname ?? 'vm-luis'}" para confirmar`}
+                  placeholder={
+                    resolvedHostname
+                      ? `Digite "${resolvedHostname}" para confirmar`
+                      : 'Aguardando hostname da VM...'
+                  }
                   value={confirmHost}
                   onChange={(e) => setConfirmHost(e.target.value)}
                   className="max-w-xs font-mono text-xs"
@@ -470,7 +482,11 @@ export function SystemMaintenancePage() {
                 <Button
                   type="submit"
                   variant="destructive"
-                  disabled={rebootMutation.isPending || confirmHost.trim() !== sysStatus?.hostname}
+                  disabled={
+                    rebootMutation.isPending ||
+                    !resolvedHostname ||
+                    confirmHost.trim() !== resolvedHostname
+                  }
                 >
                   <ShieldAlert className="h-4 w-4" />
                   Reiniciar VM Agora

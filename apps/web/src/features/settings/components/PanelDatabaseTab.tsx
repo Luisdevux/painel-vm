@@ -30,7 +30,7 @@ import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -49,6 +49,7 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
   const [testError, setTestError] = useState<string | null>(null);
   const [selectedCollections, setSelectedCollections] = useState<Record<string, boolean>>({});
   const [migrateMode, setMigrateMode] = useState<'upsert' | 'replace'>('upsert');
+  const [importMode, setImportMode] = useState<'upsert' | 'replace'>('upsert');
   const [switchAfterMigrate, setSwitchAfterMigrate] = useState(true);
   const [migrateReport, setMigrateReport] = useState<PanelDatabaseMigrateResult | null>(null);
   const [exportIncludeMetrics, setExportIncludeMetrics] = useState(false);
@@ -148,25 +149,11 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
     }
     try {
       const url = overviewApi.exportPanelDatabaseUrl(exportIncludeMetrics);
-      const res = await fetch(url, { credentials: 'include' });
-      if (!res.ok) {
-        const parsed = (await res.json().catch(() => ({}))) as { message?: string };
-        toast.error(parsed.message || `Falha ao exportar snapshot (HTTP ${res.status}).`);
-        return;
-      }
-      const blob = await res.blob();
       const stamp = new Date().toISOString().slice(0, 10);
-      const objectUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objectUrl;
-      a.download = `vmcontrol-db-snapshot-${stamp}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(objectUrl);
+      await apiClient.downloadFile(url, `vmcontrol-db-snapshot-${stamp}.json`);
       toast.success('Snapshot JSON exportado com sucesso!');
-    } catch {
-      toast.error('Falha de rede ao exportar snapshot JSON.');
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Falha ao exportar snapshot JSON.');
     }
   };
 
@@ -181,12 +168,12 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
       const collCount = Object.keys(parsed.collections).length;
       if (
         !(await confirm(
-          `Importar snapshot (${collCount} coleções) no MongoDB atual em modo "${migrateMode === 'replace' ? 'Substituir' : 'Mesclar (Upsert)'}"?`,
+          `Importar snapshot (${collCount} coleções) no MongoDB atual em modo "${importMode === 'replace' ? 'Substituir (limpa coleções antes)' : 'Mesclar (Upsert)'}"?`,
         ))
       ) {
         return;
       }
-      importMutation.mutate({ mode: migrateMode, snapshot: parsed });
+      importMutation.mutate({ mode: importMode, snapshot: parsed });
     } catch {
       toast.error('Não foi possível ler o arquivo JSON do snapshot.');
     }
@@ -348,6 +335,20 @@ export function PanelDatabaseTab({ isOwner }: { isOwner: boolean }) {
                         />
                         Incluir telemetria
                       </label>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="db-snapshot-import-mode" className="text-[11px] text-muted-foreground">
+                        Modo ao importar snapshot JSON
+                      </label>
+                      <select
+                        id="db-snapshot-import-mode"
+                        value={importMode}
+                        onChange={(e) => setImportMode(e.target.value as 'upsert' | 'replace')}
+                        className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                      >
+                        <option value="upsert">Mesclar / Upsert (seguro, mantém registros extras)</option>
+                        <option value="replace">Substituir coleções presentes no snapshot</option>
+                      </select>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button

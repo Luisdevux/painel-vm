@@ -46,10 +46,11 @@ import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
+import { authApi } from '@/features/auth/api/auth.api';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { snippetsApi } from '@/features/settings/api/snippets.api';
 import { appsApi } from '../api/apps.api';
@@ -110,9 +111,12 @@ export function MinecraftHubPage() {
 
   // Properties & JSON config editors
   const [propEntries, setPropEntries] = useState<PropRow[]>([]);
+  const [propsDirty, setPropsDirty] = useState(false);
   const [propFilter, setPropFilter] = useState('');
   const [selectedJsonFile, setSelectedJsonFile] = useState<MinecraftJsonConfigName>('ops.json');
   const [jsonText, setJsonText] = useState('[]\n');
+  const [jsonDirty, setJsonDirty] = useState(false);
+  const loadedJsonFileRef = useRef<MinecraftJsonConfigName | null>(null);
 
   const snippetsQuery = useQuery({
     queryKey: queryKeys.snippets.list,
@@ -157,7 +161,7 @@ export function MinecraftHubPage() {
   });
 
   useEffect(() => {
-    if (propertiesQuery.data) {
+    if (propertiesQuery.data && !propsDirty) {
       setPropEntries(
         propertiesQuery.data.entries.map((e, idx) => ({
           rowId: `prop-${idx}-${e.key}`,
@@ -166,13 +170,18 @@ export function MinecraftHubPage() {
         })),
       );
     }
-  }, [propertiesQuery.data]);
+  }, [propertiesQuery.data, propsDirty]);
 
   useEffect(() => {
     if (jsonQuery.data && jsonQuery.data.fileName === selectedJsonFile) {
+      if (loadedJsonFileRef.current === selectedJsonFile && jsonDirty) {
+        return;
+      }
+      loadedJsonFileRef.current = selectedJsonFile;
       setJsonText(jsonQuery.data.raw);
+      setJsonDirty(false);
     }
-  }, [jsonQuery.data, selectedJsonFile]);
+  }, [jsonQuery.data, selectedJsonFile, jsonDirty]);
 
   // Coordenadas do pod para o painel isolado de logs (montado apenas na aba Console)
   const podNs = activeConfig?.namespace;
@@ -290,6 +299,7 @@ export function MinecraftHubPage() {
       return appsApi.updateProperties(cleaned);
     },
     onSuccess: () => {
+      setPropsDirty(false);
       toast.success('server.properties salvo com sucesso.');
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
     },
@@ -300,6 +310,7 @@ export function MinecraftHubPage() {
     mutationFn: (vars: { fileName: MinecraftJsonConfigName; raw: string }) =>
       appsApi.updateJsonConfig(vars.fileName, vars.raw),
     onSuccess: (_, vars) => {
+      setJsonDirty(false);
       toast.success(`${vars.fileName} salvo com sucesso.`);
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(vars.fileName) });
     },
@@ -374,13 +385,31 @@ export function MinecraftHubPage() {
     }
   };
 
-  const handleDownloadBackup = async (fileName: string) => {
-    if (!isSudoValid(session)) {
+  const handleDownloadBackup = async (fileName: string, sizeBytes?: number) => {
+    const freshSession = await qc
+      .fetchQuery({
+        queryKey: queryKeys.auth.session,
+        queryFn: authApi.getSession,
+        staleTime: 0,
+      })
+      .catch(() => session);
+    if (!isSudoValid(freshSession)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
+    const url = appsApi.backupDownloadUrl(fileName);
+    if (typeof sizeBytes === 'number' && sizeBytes > 0 && sizeBytes <= 200 * 1024 * 1024) {
+      try {
+        await apiClient.downloadFile(url, fileName);
+      } catch (err) {
+        toast.error(err instanceof ApiClientError ? err.message : 'Erro ao baixar backup.');
+      }
+      return;
+    }
+    // Backups multi-GB fazem streaming direto para disco no navegador sem estourar RAM
     const a = document.createElement('a');
-    a.href = appsApi.backupDownloadUrl(fileName);
+    a.href = url;
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -509,7 +538,18 @@ export function MinecraftHubPage() {
                   size="sm"
                   variant="outline"
                   disabled={powerMutation.isPending || st.desiredReplicas === 0}
-                  onClick={() => powerMutation.mutate('restart')}
+                  onClick={async () => {
+                    if (
+                      await confirm({
+                        title: 'Reiniciar o servidor Minecraft agora?',
+                        description:
+                          'O mundo será salvo antes do reinício, mas jogadores conectados serão desconectados temporariamente.',
+                        confirmLabel: 'Reiniciar Agora',
+                      })
+                    ) {
+                      powerMutation.mutate('restart');
+                    }
+                  }}
                 >
                   <RotateCw className="h-3.5 w-3.5" /> Reiniciar (PIN)
                 </Button>
@@ -690,7 +730,11 @@ export function MinecraftHubPage() {
                   </select>
                 </div>
                 <div>
-                  <Button size="sm" onClick={() => modInputRef.current?.click()}>
+                  <Button
+                    size="sm"
+                    disabled={modUploadPct !== null}
+                    onClick={() => modInputRef.current?.click()}
+                  >
                     <Upload className="h-3.5 w-3.5" /> Enviar Mod .jar (PIN)
                   </Button>
                   <input
@@ -768,6 +812,7 @@ export function MinecraftHubPage() {
                                 className="h-7 w-7 text-rose-500"
                                 title="Excluir Mod (PIN)"
                                 aria-label={`Excluir mod ${mod.fileName}`}
+                                disabled={deleteModMutation.isPending}
                                 onClick={async () => {
                                   if (await confirm(`Excluir mod "${mod.fileName}"?`)) {
                                     deleteModMutation.mutate(mod.fileName);
@@ -812,12 +857,14 @@ export function MinecraftHubPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() =>
+                          onClick={() => {
+                            setPropFilter('');
+                            setPropsDirty(true);
                             setPropEntries((prev) => [
                               { rowId: `new-${Date.now()}-${Math.random()}`, key: '', value: '' },
                               ...prev,
-                            ])
-                          }
+                            ]);
+                          }}
                         >
                           <Plus className="h-3.5 w-3.5" />
                         </Button>
@@ -843,21 +890,23 @@ export function MinecraftHubPage() {
                         <div key={item.rowId} className="grid grid-cols-[1fr_1fr_auto] gap-2">
                           <Input
                             value={item.key}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setPropsDirty(true);
                               setPropEntries((prev) =>
                                 prev.map((p) => (p.rowId === item.rowId ? { ...p, key: e.target.value } : p)),
-                              )
-                            }
+                              );
+                            }}
                             className="h-8 font-mono text-xs"
                             placeholder="chave"
                           />
                           <Input
                             value={item.value}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setPropsDirty(true);
                               setPropEntries((prev) =>
                                 prev.map((p) => (p.rowId === item.rowId ? { ...p, value: e.target.value } : p)),
-                              )
-                            }
+                              );
+                            }}
                             className="h-8 font-mono text-xs"
                             placeholder="valor"
                           />
@@ -867,9 +916,10 @@ export function MinecraftHubPage() {
                             variant="ghost"
                             className="h-8 w-8 text-rose-500"
                             title="Remover propriedade"
-                            onClick={() =>
-                              setPropEntries((prev) => prev.filter((p) => p.rowId !== item.rowId))
-                            }
+                            onClick={() => {
+                              setPropsDirty(true);
+                              setPropEntries((prev) => prev.filter((p) => p.rowId !== item.rowId));
+                            }}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -890,7 +940,20 @@ export function MinecraftHubPage() {
                             size="sm"
                             variant={selectedJsonFile === name ? 'default' : 'outline'}
                             className="h-7 px-2 font-mono text-[11px]"
-                            onClick={() => setSelectedJsonFile(name)}
+                            onClick={async () => {
+                              if (name === selectedJsonFile) return;
+                              if (jsonDirty) {
+                                const ok = await confirm({
+                                  title: 'Descartar alterações não salvas?',
+                                  description: `Você possui edições não salvas em ${selectedJsonFile}. Deseja descartar e abrir ${name}?`,
+                                  confirmLabel: 'Descartar',
+                                });
+                                if (!ok) return;
+                              }
+                              setJsonDirty(false);
+                              loadedJsonFileRef.current = null;
+                              setSelectedJsonFile(name);
+                            }}
                           >
                             {name}
                           </Button>
@@ -916,7 +979,10 @@ export function MinecraftHubPage() {
                         height="415px"
                         theme={theme === 'dark' ? oneDark : 'light'}
                         extensions={JSON_EDITOR_EXTENSIONS}
-                        onChange={setJsonText}
+                        onChange={(val) => {
+                          setJsonDirty(true);
+                          setJsonText(val);
+                        }}
                         className="text-xs"
                       />
                     )}
@@ -944,7 +1010,12 @@ export function MinecraftHubPage() {
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => backupInputRef.current?.click()}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={backupUploadPct !== null}
+                    onClick={() => backupInputRef.current?.click()}
+                  >
                     <Upload className="h-3.5 w-3.5" /> Enviar .tar.gz (PIN)
                   </Button>
                   <Button
@@ -1032,7 +1103,7 @@ export function MinecraftHubPage() {
                                       className="h-7 px-2"
                                       title="Baixar backup (PIN)"
                                       aria-label={`Baixar backup ${bk.fileName}`}
-                                      onClick={() => void handleDownloadBackup(bk.fileName)}
+                                      onClick={() => void handleDownloadBackup(bk.fileName, bk.sizeBytes)}
                                     >
                                       <Download className="h-3.5 w-3.5" />
                                     </Button>

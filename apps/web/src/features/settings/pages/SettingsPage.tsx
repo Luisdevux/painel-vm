@@ -227,6 +227,7 @@ export function SettingsPage() {
   });
 
   // --- Preferências do Painel ---
+  const [prefsDirty, setPrefsDirty] = useState(false);
   const [sudoTtlSeconds, setSudoTtlSeconds] = useState(900);
   const [metricsRetentionDays, setMetricsRetentionDays] = useState(30);
   const [displayTimezone, setDisplayTimezone] = useState('America/Sao_Paulo');
@@ -234,13 +235,13 @@ export function SettingsPage() {
   const [showBeginnerTips, setShowBeginnerTips] = useState(true);
 
   useEffect(() => {
-    if (!prefsQuery.data) return;
+    if (!prefsQuery.data || prefsDirty) return;
     setSudoTtlSeconds(prefsQuery.data.sudoTtlSeconds);
     setMetricsRetentionDays(prefsQuery.data.metricsRetentionDays);
     setDisplayTimezone(prefsQuery.data.displayTimezone);
     setDefaultDeployRuntime(prefsQuery.data.defaultDeployRuntime);
     setShowBeginnerTips(prefsQuery.data.showBeginnerTips);
-  }, [prefsQuery.data]);
+  }, [prefsQuery.data, prefsDirty]);
 
   const handleSavePrefs = async (e: FormEvent) => {
     e.preventDefault();
@@ -252,6 +253,7 @@ export function SettingsPage() {
         defaultDeployRuntime,
         showBeginnerTips,
       });
+      setPrefsDirty(false);
       toast.success('Preferências globais salvas com sucesso!');
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar preferências.');
@@ -1038,7 +1040,10 @@ export function SettingsPage() {
                         id="pref-sudo-ttl"
                         disabled={!isOwner}
                         value={sudoTtlSeconds}
-                        onChange={(e) => setSudoTtlSeconds(Number(e.target.value))}
+                        onChange={(e) => {
+                          setPrefsDirty(true);
+                          setSudoTtlSeconds(Number(e.target.value));
+                        }}
                         className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                       >
                         {SUDO_TTL_OPTIONS.map((opt) => (
@@ -1060,7 +1065,10 @@ export function SettingsPage() {
                         id="pref-retention"
                         disabled={!isOwner}
                         value={metricsRetentionDays}
-                        onChange={(e) => setMetricsRetentionDays(Number(e.target.value))}
+                        onChange={(e) => {
+                          setPrefsDirty(true);
+                          setMetricsRetentionDays(Number(e.target.value));
+                        }}
                         className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                       >
                         {RETENTION_OPTIONS.map((days) => (
@@ -1082,7 +1090,10 @@ export function SettingsPage() {
                         id="pref-tz"
                         disabled={!isOwner}
                         value={displayTimezone || 'America/Sao_Paulo'}
-                        onChange={(e) => setDisplayTimezone(e.target.value)}
+                        onChange={(e) => {
+                          setPrefsDirty(true);
+                          setDisplayTimezone(e.target.value);
+                        }}
                         className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs"
                       >
                         {!COMMON_TIMEZONES.includes(displayTimezone) && displayTimezone && (
@@ -1107,7 +1118,10 @@ export function SettingsPage() {
                         id="pref-runtime"
                         disabled={!isOwner}
                         value={defaultDeployRuntime}
-                        onChange={(e) => setDefaultDeployRuntime(e.target.value as DefaultDeployRuntime)}
+                        onChange={(e) => {
+                          setPrefsDirty(true);
+                          setDefaultDeployRuntime(e.target.value as DefaultDeployRuntime);
+                        }}
                         className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                       >
                         <option value="auto">Automático (detectar K3s / Docker)</option>
@@ -1133,7 +1147,10 @@ export function SettingsPage() {
                       id="pref-tips"
                       disabled={!isOwner}
                       checked={showBeginnerTips}
-                      onCheckedChange={setShowBeginnerTips}
+                      onCheckedChange={(v) => {
+                        setPrefsDirty(true);
+                        setShowBeginnerTips(v);
+                      }}
                     />
                   </div>
 
@@ -1256,6 +1273,12 @@ export function SettingsPage() {
                     onChange={(e) => setSnipCmd(e.target.value)}
                     className="font-mono text-xs"
                   />
+                  <Input
+                    placeholder="Descrição opcional (ex: Verifica status do serviço K3s sem paginação)"
+                    value={snipDesc}
+                    onChange={(e) => setSnipDesc(e.target.value)}
+                    className="text-xs"
+                  />
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
                       <Switch checked={snipRequiresSudo} onCheckedChange={setSnipRequiresSudo} />
@@ -1354,6 +1377,9 @@ export function SettingsPage() {
                             <code className="block truncate font-mono text-xs text-muted-foreground">
                               {s.command}
                             </code>
+                            {s.description && (
+                              <p className="truncate text-[11px] text-muted-foreground/80">{s.description}</p>
+                            )}
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
                             <Button

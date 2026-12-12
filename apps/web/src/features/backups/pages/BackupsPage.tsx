@@ -40,7 +40,7 @@ import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
@@ -252,7 +252,13 @@ export function BackupsPage() {
       const ok = await requestSudo();
       if (!ok) return;
     }
-    window.location.href = backupsApi.downloadRemoteUrl(key);
+    const baseName = key.split('/').pop() || 'backup.tar.gz';
+    toast.info(`Baixando snapshot ${baseName}...`);
+    try {
+      await apiClient.downloadFile(backupsApi.downloadRemoteUrl(key), baseName);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao baixar snapshot.');
+    }
   };
 
   const ov = overviewQuery.data;

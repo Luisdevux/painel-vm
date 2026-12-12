@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { useSudo } from '@/app/providers/SudoProvider';
@@ -48,6 +48,7 @@ export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
+  const [previewNonce, setPreviewNonce] = useState(0);
   const [expiresIn, setExpiresIn] = useState(900);
   const [presigned, setPresigned] = useState<BucketPresignResponse | null>(null);
 
@@ -78,24 +79,40 @@ export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
 
     let cancelled = false;
     setTextLoading(true);
-    fetch(bucketsApi.previewUrl(connectionId, object.key), { credentials: 'include' })
-      .then(async (res) => {
-        if (!res.ok) {
-          const payload = (await res.json().catch(() => null)) as { message?: string } | null;
-          throw new Error(payload?.message || `Erro HTTP ${res.status}`);
-        }
-        const raw = await res.text();
-        if (cancelled) return;
-        if (object.extension === 'json') {
-          try {
-            setTextContent(JSON.stringify(JSON.parse(raw), null, 2));
+
+    const loadPreview = async (allowSudoRetry: boolean): Promise<void> => {
+      const res = await fetch(bucketsApi.previewUrl(connectionId, object.key), {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => null)) as {
+          code?: string;
+          message?: string;
+        } | null;
+        if (res.status === 403 && payload?.code === 'SUDO_REQUIRED' && allowSudoRetry) {
+          const unlocked = await requestSudo();
+          if (cancelled) return;
+          if (unlocked) {
+            await loadPreview(false);
             return;
-          } catch {
-            // mantém texto bruto se não for JSON estrito
           }
         }
-        setTextContent(raw);
-      })
+        throw new Error(payload?.message || `Erro HTTP ${res.status}`);
+      }
+      const raw = await res.text();
+      if (cancelled) return;
+      if (object.extension === 'json') {
+        try {
+          setTextContent(JSON.stringify(JSON.parse(raw), null, 2));
+          return;
+        } catch {
+          // mantém texto bruto se não for JSON estrito
+        }
+      }
+      setTextContent(raw);
+    };
+
+    void loadPreview(true)
       .catch((err) => {
         if (!cancelled) setTextError(err instanceof Error ? err.message : 'Falha ao carregar texto.');
       })
@@ -106,7 +123,7 @@ export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [connectionId, object]);
+  }, [connectionId, object, previewNonce, requestSudo]);
 
   const copy = async (value: string, label: string) => {
     try {
@@ -184,8 +201,16 @@ export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
                 {textLoading ? (
                   <Skeleton className="h-44 w-full" />
                 ) : textError ? (
-                  <div className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-400">
-                    {textError}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-400">
+                    <span>{textError}</span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setPreviewNonce((n) => n + 1)}
+                    >
+                      Tentar novamente
+                    </Button>
                   </div>
                 ) : (
                   <pre className="max-h-[340px] overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-relaxed">
@@ -354,23 +379,9 @@ export function BucketPreviewDialog({ connectionId, object, onClose }: Props) {
                   if (!ok) return;
                 }
                 try {
-                  const res = await fetch(downloadUrl, { credentials: 'include' });
-                  if (!res.ok) {
-                    const parsed = (await res.json().catch(() => ({}))) as { message?: string };
-                    toast.error(parsed.message || `Falha ao baixar arquivo (HTTP ${res.status}).`);
-                    return;
-                  }
-                  const blob = await res.blob();
-                  const blobUrl = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = blobUrl;
-                  a.download = object.name || 'download';
-                  document.body.appendChild(a);
-                  a.click();
-                  a.remove();
-                  URL.revokeObjectURL(blobUrl);
-                } catch {
-                  toast.error('Falha de rede ao baixar arquivo.');
+                  await apiClient.downloadFile(downloadUrl, object.name || 'download');
+                } catch (err) {
+                  toast.error(err instanceof ApiClientError ? err.message : 'Falha ao baixar arquivo.');
                 }
               }}
             >

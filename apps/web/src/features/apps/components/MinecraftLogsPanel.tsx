@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Search, Trash2 } from 'lucide-react';
+import { Download, RotateCw, Search, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const MAX_LOG_LINES = 500;
+
+function stripAnsi(line: string): string {
+  return line.replace(ANSI_ESCAPE_RE, '');
+}
 
 interface MinecraftLogsPanelProps {
   podNs?: string;
@@ -18,9 +26,11 @@ interface MinecraftLogsPanelProps {
  */
 export function MinecraftLogsPanel({ podNs, podName, containerName }: MinecraftLogsPanelProps) {
   const [liveLogs, setLiveLogs] = useState<string[]>([]);
+  const [logSeq, setLogSeq] = useState(0);
   const [logsConnected, setLogsConnected] = useState(false);
   const [autoScrollLogs, setAutoScrollLogs] = useState(true);
   const [logFilter, setLogFilter] = useState('');
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -31,61 +41,83 @@ export function MinecraftLogsPanel({ podNs, podName, containerName }: MinecraftL
 
     let active = true;
     let partialLine = '';
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const q = new URLSearchParams({
-      ns: podNs,
-      pod: podName,
-      tailLines: '120',
-    });
-    if (containerName) q.set('container', containerName);
+    let retryTimer: number | null = null;
+    let attempt = 0;
+    let ws: WebSocket | null = null;
 
-    const ws = new WebSocket(`${proto}://${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
-    ws.onopen = () => {
+    const connect = () => {
       if (!active) return;
-      setLogsConnected(true);
-      setLiveLogs([]);
-    };
-    ws.onmessage = (ev) => {
-      if (!active) return;
-      try {
-        const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string };
-        if (msg.type === 'log' && msg.data) {
-          const combined = partialLine + msg.data;
-          const parts = combined.split(/\r?\n/);
-          partialLine = parts.pop() ?? '';
-          const lines = parts.filter((l) => l.length > 0);
-          if (lines.length > 0) {
-            setLiveLogs((prev) => [...prev.slice(-400), ...lines]);
+      const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      const q = new URLSearchParams({
+        ns: podNs,
+        pod: podName,
+        tailLines: '120',
+      });
+      if (containerName) q.set('container', containerName);
+
+      ws = new WebSocket(`${proto}://${window.location.host}/api/k8s/logs/stream?${q.toString()}`);
+      ws.onopen = () => {
+        if (!active) return;
+        attempt = 0;
+        setLogsConnected(true);
+        setLiveLogs([]);
+        setLogSeq((s) => s + 1);
+      };
+      ws.onmessage = (ev) => {
+        if (!active) return;
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string };
+          if (msg.type === 'log' && msg.data) {
+            const combined = partialLine + msg.data;
+            const parts = combined.split(/\r?\n/);
+            partialLine = parts.pop() ?? '';
+            const lines = parts.map(stripAnsi).filter((l) => l.length > 0);
+            if (lines.length > 0) {
+              setLiveLogs((prev) => [...prev.slice(-(MAX_LOG_LINES - lines.length)), ...lines]);
+              setLogSeq((s) => s + 1);
+            }
+          } else if (msg.type === 'error' && msg.message) {
+            setLiveLogs((prev) => [...prev.slice(-(MAX_LOG_LINES - 1)), `[erro] ${stripAnsi(msg.message!)}`]);
+            setLogSeq((s) => s + 1);
           }
-        } else if (msg.type === 'error' && msg.message) {
-          setLiveLogs((prev) => [...prev, `[erro] ${msg.message}`]);
+        } catch {
+          // noop
         }
-      } catch {
-        // noop
-      }
+      };
+      ws.onclose = () => {
+        if (!active) return;
+        if (partialLine.length > 0) {
+          const tail = stripAnsi(partialLine);
+          partialLine = '';
+          setLiveLogs((prev) => [...prev.slice(-(MAX_LOG_LINES - 1)), tail]);
+          setLogSeq((s) => s + 1);
+        }
+        setLogsConnected(false);
+        attempt += 1;
+        const delayMs = Math.min(15_000, 2_000 * Math.pow(2, Math.min(attempt - 1, 3)));
+        retryTimer = window.setTimeout(() => {
+          if (active) connect();
+        }, delayMs);
+      };
+      ws.onerror = () => {
+        if (active) setLogsConnected(false);
+      };
     };
-    ws.onclose = () => {
-      if (!active) return;
-      if (partialLine.length > 0) {
-        const tail = partialLine;
-        partialLine = '';
-        setLiveLogs((prev) => [...prev.slice(-400), tail]);
-      }
-      setLogsConnected(false);
-    };
-    ws.onerror = () => {
-      if (active) setLogsConnected(false);
-    };
+
+    connect();
 
     return () => {
       active = false;
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      ws.close();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      }
     };
-  }, [podNs, podName, containerName]);
+  }, [podNs, podName, containerName, reconnectNonce]);
 
   const filteredLogs = useMemo(() => {
     const q = logFilter.trim().toLowerCase();
@@ -96,7 +128,7 @@ export function MinecraftLogsPanel({ podNs, podName, containerName }: MinecraftL
     if (!autoScrollLogs) return;
     const el = scrollContainerRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [filteredLogs.length, autoScrollLogs]);
+  }, [logSeq, filteredLogs.length, autoScrollLogs]);
 
   const downloadLogs = () => {
     const blob = new Blob([filteredLogs.join('\n')], { type: 'text/plain;charset=utf-8' });
@@ -107,7 +139,7 @@ export function MinecraftLogsPanel({ podNs, podName, containerName }: MinecraftL
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
   };
 
   return (
@@ -133,9 +165,23 @@ export function MinecraftLogsPanel({ podNs, podName, containerName }: MinecraftL
             size="icon"
             variant="ghost"
             className="h-7 w-7"
+            title="Reconectar stream de logs"
+            aria-label="Reconectar stream de logs"
+            disabled={!podNs || !podName}
+            onClick={() => setReconnectNonce((n) => n + 1)}
+          >
+            <RotateCw className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-7 w-7"
             title="Limpar logs locais"
             aria-label="Limpar logs locais"
-            onClick={() => setLiveLogs([])}
+            onClick={() => {
+              setLiveLogs([]);
+              setLogSeq((s) => s + 1);
+            }}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </Button>

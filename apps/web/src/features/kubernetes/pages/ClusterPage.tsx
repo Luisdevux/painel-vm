@@ -28,7 +28,7 @@ import { InfoTip } from '@/components/ui/info-tip';
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
@@ -106,7 +106,11 @@ export function ClusterPage() {
       if (!ok) return;
     }
     toast.info(`Preparando download: ${label}...`);
-    window.location.href = url;
+    try {
+      await apiClient.downloadFile(url, label);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : `Erro ao baixar ${label}.`);
+    }
   };
 
   const filteredEvents = useMemo(() => {

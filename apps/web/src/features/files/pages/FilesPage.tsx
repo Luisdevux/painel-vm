@@ -63,7 +63,7 @@ import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { buildSideBySideRows, computeLcsLineDiff } from '@/core/utils/diff';
@@ -198,6 +198,7 @@ export function FilesPage() {
   }, [currentPath, rootMode]);
 
   const currentFileKey = selectedFile ? `${rootMode ? 'root' : 'app'}:${selectedFile}` : null;
+  const dirtyStateRef = useRef({ loadedKey: null as string | null, isDirty: false });
 
   useEffect(() => {
     if (!currentFileKey || mediaKind) {
@@ -207,6 +208,10 @@ export function FilesPage() {
       return;
     }
     if (fileQuery.isSuccess && fileQuery.data && !fileQuery.data.isBinary) {
+      // Protege alterações locais não salvas contra background refetch ao trocar de aba do navegador
+      if (dirtyStateRef.current.loadedKey === currentFileKey && dirtyStateRef.current.isDirty) {
+        return;
+      }
       setLoadedFileKey(currentFileKey);
       setOriginalContent(fileQuery.data.content);
       setEditorContent(fileQuery.data.content);
@@ -225,6 +230,7 @@ export function FilesPage() {
       !fileQuery.data?.isBinary,
   );
   const isDirty = Boolean(isEditorSynced && editorContent !== originalContent);
+  dirtyStateRef.current = { loadedKey: loadedFileKey, isDirty };
 
   const confirmDiscardIfDirty = async (actionLabel: string): Promise<boolean> => {
     if (!isDirty) return true;
@@ -302,11 +308,12 @@ export function FilesPage() {
       const ok = await requestSudo();
       if (!ok) return;
     }
-    const a = document.createElement('a');
-    a.href = filesApi.downloadUrl(targetPath, rootMode);
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    const baseName = targetPath.split('/').filter(Boolean).pop() || 'download';
+    try {
+      await apiClient.downloadFile(filesApi.downloadUrl(targetPath, rootMode), baseName);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Falha ao baixar arquivo.');
+    }
   };
 
   const createMutation = useMutation({

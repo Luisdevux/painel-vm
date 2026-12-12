@@ -51,7 +51,7 @@ function ServiceStatusBadge({ status }: { status: PublicStatusService['status'] 
   if (status === 'down') {
     return (
       <Badge variant="destructive" className="gap-1.5 font-medium">
-        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+        <span className="h-1.5 w-1.5 rounded-full bg-rose-500 dark:bg-rose-300" />
         Indisponível
       </Badge>
     );

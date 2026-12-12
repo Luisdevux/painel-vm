@@ -221,11 +221,20 @@ export function CloudflareEdgeControlTab({ apiConfigured }: { apiConfigured: boo
                 size="sm"
                 variant={isUnderAttack ? 'destructive' : 'outline'}
                 disabled={updateSettingsMutation.isPending}
-                onClick={() =>
+                onClick={async () => {
+                  if (!isUnderAttack) {
+                    const ok = await confirm({
+                      title: 'Ativar Under Attack Mode na Cloudflare?',
+                      description:
+                        'Todos os visitantes desta zona receberão um desafio JS/intersticial da Cloudflare antes de acessar os sites/APIs.',
+                      confirmLabel: 'Ativar Under Attack',
+                    });
+                    if (!ok) return;
+                  }
                   updateSettingsMutation.mutate({
                     securityLevel: isUnderAttack ? 'medium' : 'under_attack',
-                  })
-                }
+                  });
+                }}
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
                 {isUnderAttack ? 'Desativar Under Attack' : 'Ativar Under Attack'}
@@ -254,9 +263,19 @@ export function CloudflareEdgeControlTab({ apiConfigured }: { apiConfigured: boo
                   <select
                     value={settings.ssl}
                     disabled={updateSettingsMutation.isPending}
-                    onChange={(e) =>
-                      updateSettingsMutation.mutate({ ssl: e.target.value as CloudflareSslMode })
-                    }
+                    onChange={async (e) => {
+                      const nextSsl = e.target.value as CloudflareSslMode;
+                      if (nextSsl === 'off') {
+                        const ok = await confirm({
+                          title: 'Desativar SSL/TLS (Off) nesta zona?',
+                          description:
+                            'ATENÇÃO: definir SSL como "Off" desativa HTTPS e pode quebrar o acesso ao painel e às aplicações!',
+                          confirmLabel: 'Desativar SSL',
+                        });
+                        if (!ok) return;
+                      }
+                      updateSettingsMutation.mutate({ ssl: nextSsl });
+                    }}
                     className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
                   >
                     {(Object.keys(SSL_LABELS) as CloudflareSslMode[]).map((k) => (
@@ -274,11 +293,21 @@ export function CloudflareEdgeControlTab({ apiConfigured }: { apiConfigured: boo
                   <select
                     value={settings.securityLevel}
                     disabled={updateSettingsMutation.isPending}
-                    onChange={(e) =>
+                    onChange={async (e) => {
+                      const nextLevel = e.target.value as CloudflareSecurityLevel;
+                      if (nextLevel === 'under_attack') {
+                        const ok = await confirm({
+                          title: 'Ativar Under Attack Mode?',
+                          description:
+                            'Todos os visitantes verão um desafio de navegador da Cloudflare, o que pode impactar APIs e webhooks externos.',
+                          confirmLabel: 'Ativar Under Attack',
+                        });
+                        if (!ok) return;
+                      }
                       updateSettingsMutation.mutate({
-                        securityLevel: e.target.value as CloudflareSecurityLevel,
-                      })
-                    }
+                        securityLevel: nextLevel,
+                      });
+                    }}
                     className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
                   >
                     {(Object.keys(SECURITY_LABELS) as CloudflareSecurityLevel[]).map((k) => (

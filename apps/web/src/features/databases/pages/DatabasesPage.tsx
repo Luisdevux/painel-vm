@@ -27,7 +27,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatUptime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -92,8 +92,14 @@ export function DatabasesPage() {
       const ok = await requestSudo();
       if (!ok) return;
     }
+    const fallbackExt = inst.engine === 'mongodb' ? 'archive.gz' : inst.engine === 'postgres' ? 'dump' : 'rdb';
+    const fallbackName = `${inst.name}${dbName ? `-${dbName}` : ''}.${fallbackExt}`;
     toast.info(`Gerando dump de ${inst.name}${dbName ? ` (${dbName})` : ''}...`);
-    window.location.href = databasesApi.dumpUrl(inst.id, dbName);
+    try {
+      await apiClient.downloadFile(databasesApi.dumpUrl(inst.id, dbName), fallbackName);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Erro ao baixar dump do banco.');
+    }
   };
 
   return (

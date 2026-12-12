@@ -35,6 +35,7 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
   const cfg = ctx?.config;
 
   const [open, setOpen] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [spEnabled, setSpEnabled] = useState(false);
   const [spTitle, setSpTitle] = useState('Status dos Serviços');
   const [spSubtitle, setSpSubtitle] = useState('Monitoramento contínuo de disponibilidade e latência.');
@@ -50,7 +51,7 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
   const [proxyTab, setProxyTab] = useState<ProxyGuideTab>('caddy');
 
   useEffect(() => {
-    if (!ctx) return;
+    if (!ctx || dirty) return;
     setSpEnabled(ctx.config.enabled);
     setSpTitle(ctx.config.title);
     setSpSubtitle(ctx.config.subtitle);
@@ -72,7 +73,7 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
       setFullHostInput(ctx.suggestedStatusHost ?? `status.${ctx.suggestedBaseDomain}`);
       setCustomFullHostMode(false);
     }
-  }, [ctx]);
+  }, [ctx, dirty]);
 
   const effectiveHostname = (() => {
     if (customFullHostMode) {
@@ -89,15 +90,18 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
 
   const handleSaveConfig = (e: FormEvent) => {
     e.preventDefault();
-    saveStatusPage.mutate({
-      enabled: spEnabled,
-      publicHost: effectiveHostname || null,
-      title: spTitle.trim() || 'Status dos Serviços',
-      subtitle: spSubtitle.trim(),
-      customMessage: spMessage.trim() ? spMessage.trim() : null,
-      showIncidentHistory: spShowIncidents,
-      showServiceHosts: spShowServiceHosts,
-    });
+    saveStatusPage.mutate(
+      {
+        enabled: spEnabled,
+        publicHost: effectiveHostname || null,
+        title: spTitle.trim() || 'Status dos Serviços',
+        subtitle: spSubtitle.trim(),
+        customMessage: spMessage.trim() ? spMessage.trim() : null,
+        showIncidentHistory: spShowIncidents,
+        showServiceHosts: spShowServiceHosts,
+      },
+      { onSuccess: () => setDirty(false) },
+    );
   };
 
   const handlePublishCloudflare = () => {
@@ -105,10 +109,13 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
       toast.error('Informe o domínio base (ex.: seudominio.com) para publicar status.<dominio>.');
       return;
     }
-    publishCf.mutate({
-      hostname: effectiveHostname,
-      createDnsCname,
-    });
+    publishCf.mutate(
+      {
+        hostname: effectiveHostname,
+        createDnsCname,
+      },
+      { onSuccess: () => setDirty(false) },
+    );
   };
 
   const copySnippet = async (text: string, label: string) => {
@@ -213,7 +220,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
                   <Input
                     id="sp-base-domain"
                     value={baseDomainInput}
-                    onChange={(e) => setBaseDomainInput(e.target.value)}
+                    onChange={(e) => {
+                      setDirty(true);
+                      setBaseDomainInput(e.target.value);
+                    }}
                     placeholder="seudominio.com"
                     className="rounded-l-none font-mono text-xs"
                   />
@@ -227,7 +237,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
                 <Input
                   id="sp-full-host"
                   value={fullHostInput}
-                  onChange={(e) => setFullHostInput(e.target.value)}
+                  onChange={(e) => {
+                    setDirty(true);
+                    setFullHostInput(e.target.value);
+                  }}
                   placeholder="uptime.seudominio.com"
                   className="font-mono text-xs"
                 />
@@ -273,7 +286,7 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
                             `Remover a rota "${cfg.publicHost}" do Cloudflare Tunnel e desvincular o subdomínio da Status Page?`,
                           )
                         ) {
-                          unpublishCf.mutate();
+                          unpublishCf.mutate(undefined, { onSuccess: () => setDirty(false) });
                         }
                       }}
                     >
@@ -374,7 +387,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
                 </div>
                 <Switch
                   checked={spEnabled}
-                  onCheckedChange={setSpEnabled}
+                  onCheckedChange={(v) => {
+                    setDirty(true);
+                    setSpEnabled(v);
+                  }}
                   aria-label="Ativar Status Page Pública"
                 />
               </div>
@@ -388,7 +404,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
                 </div>
                 <Switch
                   checked={!spShowServiceHosts}
-                  onCheckedChange={(hide) => setSpShowServiceHosts(!hide)}
+                  onCheckedChange={(hide) => {
+                    setDirty(true);
+                    setSpShowServiceHosts(!hide);
+                  }}
                   aria-label="Ocultar URLs dos serviços na página pública"
                 />
               </div>
@@ -402,7 +421,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
                 <Input
                   id="sp-title"
                   value={spTitle}
-                  onChange={(e) => setSpTitle(e.target.value)}
+                  onChange={(e) => {
+                    setDirty(true);
+                    setSpTitle(e.target.value);
+                  }}
                   maxLength={80}
                   placeholder="Status dos Serviços"
                 />
@@ -414,7 +436,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
                 <Input
                   id="sp-subtitle"
                   value={spSubtitle}
-                  onChange={(e) => setSpSubtitle(e.target.value)}
+                  onChange={(e) => {
+                    setDirty(true);
+                    setSpSubtitle(e.target.value);
+                  }}
                   maxLength={180}
                   placeholder="Monitoramento contínuo de disponibilidade"
                 />
@@ -428,7 +453,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
               <Input
                 id="sp-msg"
                 value={spMessage}
-                onChange={(e) => setSpMessage(e.target.value)}
+                onChange={(e) => {
+                  setDirty(true);
+                  setSpMessage(e.target.value);
+                }}
                 maxLength={300}
                 placeholder="Deixe vazio para não exibir banner de aviso"
               />
@@ -438,7 +466,10 @@ export function StatusPageSettingsCard({ publicVisibleCount }: { publicVisibleCo
               <label className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Switch
                   checked={spShowIncidents}
-                  onCheckedChange={setSpShowIncidents}
+                  onCheckedChange={(v) => {
+                    setDirty(true);
+                    setSpShowIncidents(v);
+                  }}
                   aria-label="Exibir eventos recentes de falha na página pública"
                 />
                 Exibir histórico sanitizado de quedas nas últimas 24h

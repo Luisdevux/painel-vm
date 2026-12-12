@@ -126,7 +126,18 @@ export function CronPage() {
   const deleteMutation = useMutation({
     mutationFn: hostApi.deleteCron,
     onSuccess: (updated, idx) => {
-      if (editingJob?.index === idx) resetForm();
+      if (editingJob) {
+        if (editingJob.index === idx) {
+          resetForm();
+        } else if (editingJob.index > idx) {
+          const shifted = updated.jobs.find((j) => j.index === editingJob.index - 1);
+          if (shifted) {
+            setEditingJob({ ...editingJob, index: editingJob.index - 1 });
+          } else {
+            resetForm();
+          }
+        }
+      }
       qc.setQueryData(queryKeys.host.cron, updated);
       toast.success('Cron job removido.');
     },
