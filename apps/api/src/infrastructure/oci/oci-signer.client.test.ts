@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertValidOciHost,
   computeOciKeyFingerprint,
   generateOciRsaKeypair,
+  OciRestClient,
   signOciRequest,
 } from './oci-signer.client.js';
 
@@ -87,5 +88,56 @@ describe('oci-signer.client — OCI Request Signing v1 (RSA-SHA256)', () => {
     expect(() => assertValidOciHost('usageapi.sa-saopaulo-1.oci.oraclecloud.com.evil.com')).toThrow(
       /não permitido/,
     );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('omite host e content-length ao chamar fetch (compatibilidade undici v7) e faz retry em HTTP 429', async () => {
+    const kp = generateOciRsaKeypair();
+    const client = new OciRestClient({
+      tenancyOcid: 'ocid1.tenancy.oc1..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      userOcid: 'ocid1.user.oc1..bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      fingerprint: kp.fingerprint,
+      region: 'sa-saopaulo-1',
+      privateKeyPem: kp.privateKeyPem,
+    });
+
+    const seenHeaders: Array<Record<string, string>> = [];
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async (_url, init) => {
+        seenHeaders.push({ ...(init?.headers as Record<string, string>) });
+        return new Response(JSON.stringify({ code: 'TooManyRequests', message: 'rate limit' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        });
+      })
+      .mockImplementationOnce(async (_url, init) => {
+        seenHeaders.push({ ...(init?.headers as Record<string, string>) });
+        return new Response(JSON.stringify({ items: [{ service: 'Compute', computedAmount: 0 }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+    const res = await client.request<{ items: Array<{ service: string }> }>({
+      host: 'usageapi.sa-saopaulo-1.oci.oraclecloud.com',
+      pathWithQuery: '/20200107/usage',
+      method: 'POST',
+      body: { tenantId: 'ocid1.tenancy.oc1..test', granularity: 'DAILY' },
+      retryBaseDelayMs: 5,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(res.items[0]?.service).toBe('Compute');
+
+    const sent = seenHeaders[0]!;
+    expect(sent['content-length']).toBeUndefined();
+    expect(sent.host).toBeUndefined();
+    expect(sent['x-content-sha256']).toBeTruthy();
+    expect(sent['content-type']).toBe('application/json');
+    expect(sent.Authorization).toContain('headers="date (request-target) host x-content-sha256 content-type content-length"');
   });
 });

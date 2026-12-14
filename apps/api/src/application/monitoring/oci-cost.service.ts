@@ -399,6 +399,7 @@ function emptyResources(permissionWarning: string | null = null): OciResourcesIn
 
 export class OciCostService {
   private overviewCache = new Map<OciCostRange, { data: OciCostOverview; expiresAt: number }>();
+  private inFlightByRange = new Map<OciCostRange, Promise<OciCostOverview>>();
 
   constructor(private readonly vault: EncryptedSettingsService) {}
 
@@ -604,7 +605,7 @@ export class OciCostService {
       latencyMs,
       message: usageApiReachable
         ? `Conectado à tenancy "${tenancy.name ?? 'OCI'}" e Usage API operacional (${latencyMs} ms)!`
-        : `Tenancy "${tenancy.name ?? 'OCI'}" autenticada, mas a Usage API retornou aviso de permissão IAM.`,
+        : `Tenancy "${tenancy.name ?? 'OCI'}" autenticada, mas a Usage API retornou aviso de conexão ou permissão IAM.`,
     };
   }
 
@@ -782,6 +783,22 @@ export class OciCostService {
       return { ...cached.data, cached: true };
     }
 
+    const existingInFlight = this.inFlightByRange.get(range);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+
+    const task = this.fetchCostOverviewUncached(cfg, range).finally(() => {
+      this.inFlightByRange.delete(range);
+    });
+    this.inFlightByRange.set(range, task);
+    return task;
+  }
+
+  private async fetchCostOverviewUncached(
+    cfg: StoredOciConfig,
+    range: OciCostRange,
+  ): Promise<OciCostOverview> {
     const client = new OciRestClient(this.toCredentials(cfg));
     const usageHost = `usageapi.${cfg.region}.oci.oraclecloud.com`;
     const budgetHost = `usage.${cfg.region}.oci.oraclecloud.com`;
@@ -796,16 +813,18 @@ export class OciCostService {
             new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (range === '90d' ? 89 : 29))),
           );
 
-    const [
-      mtdDailyRes,
-      prevMonthRes,
-      mtdSkuRes,
-      rangeDailyRes,
-      budgetsRes,
-      resources,
-      tenancyInfo,
-    ] = await Promise.all([
-      client.request<RawOciUsageResponse>({
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    // A OCI Usage API aplica rate-limit restrito por rajada (~2 req/s por usuário).
+    // Executamos as consultas ao usageapi sequencialmente com breve espaçamento,
+    // enquanto Budgets, IaaS Inventory e Identity rodam em paralelo em outros hosts OCI.
+    const fetchUsageSequence = async (): Promise<{
+      mtdDailyRes: RawOciUsageResponse;
+      mtdSkuRes: RawOciUsageResponse;
+      prevMonthRes: RawOciUsageResponse;
+      rangeDailyRes: RawOciUsageResponse | null;
+    }> => {
+      const mtdDailyRes = await client.request<RawOciUsageResponse>({
         host: usageHost,
         pathWithQuery: '/20200107/usage',
         method: 'POST',
@@ -818,8 +837,32 @@ export class OciCostService {
           groupBy: ['service'],
         },
         timeoutMs: 20_000,
-      }),
-      client
+      });
+
+      await pause(300);
+
+      // queryType: 'COST' com groupBy ['service', 'skuName', 'unit'] retorna tanto
+      // computedAmount quanto computedQuantity, currency e unit em uma única chamada.
+      const mtdSkuRes = await client
+        .request<RawOciUsageResponse>({
+          host: usageHost,
+          pathWithQuery: '/20200107/usage',
+          method: 'POST',
+          body: {
+            tenantId: cfg.tenancyOcid,
+            timeUsageStarted: currentMonthStart,
+            timeUsageEnded: tomorrowMidnight,
+            granularity: 'MONTHLY',
+            queryType: 'COST',
+            groupBy: ['service', 'skuName', 'unit'],
+          },
+          timeoutMs: 20_000,
+        })
+        .catch(() => ({ items: [] as RawOciUsageItem[] }));
+
+      await pause(300);
+
+      const prevMonthRes = await client
         .request<RawOciUsageResponse>({
           host: usageHost,
           pathWithQuery: '/20200107/usage',
@@ -834,41 +877,34 @@ export class OciCostService {
           },
           timeoutMs: 20_000,
         })
-        .catch(() => ({ items: [] as RawOciUsageItem[] })),
-      client
-        .request<RawOciUsageResponse>({
-          host: usageHost,
-          pathWithQuery: '/20200107/usage',
-          method: 'POST',
-          body: {
-            tenantId: cfg.tenancyOcid,
-            timeUsageStarted: currentMonthStart,
-            timeUsageEnded: tomorrowMidnight,
-            granularity: 'MONTHLY',
-            queryType: 'USAGE',
-            groupBy: ['service', 'skuName', 'unit'],
-          },
-          timeoutMs: 20_000,
-        })
-        .catch(() => ({ items: [] as RawOciUsageItem[] })),
-      range === 'mtd'
-        ? Promise.resolve<RawOciUsageResponse | null>(null)
-        : client
-            .request<RawOciUsageResponse>({
-              host: usageHost,
-              pathWithQuery: '/20200107/usage',
-              method: 'POST',
-              body: {
-                tenantId: cfg.tenancyOcid,
-                timeUsageStarted: rangeStart,
-                timeUsageEnded: tomorrowMidnight,
-                granularity: 'DAILY',
-                queryType: 'COST',
-                groupBy: ['service'],
-              },
-              timeoutMs: 20_000,
-            })
-            .catch(() => ({ items: [] as RawOciUsageItem[] })),
+        .catch(() => ({ items: [] as RawOciUsageItem[] }));
+
+      let rangeDailyRes: RawOciUsageResponse | null = null;
+      if (range !== 'mtd') {
+        await pause(300);
+        rangeDailyRes = await client
+          .request<RawOciUsageResponse>({
+            host: usageHost,
+            pathWithQuery: '/20200107/usage',
+            method: 'POST',
+            body: {
+              tenantId: cfg.tenancyOcid,
+              timeUsageStarted: rangeStart,
+              timeUsageEnded: tomorrowMidnight,
+              granularity: 'DAILY',
+              queryType: 'COST',
+              groupBy: ['service'],
+            },
+            timeoutMs: 20_000,
+          })
+          .catch(() => ({ items: [] as RawOciUsageItem[] }));
+      }
+
+      return { mtdDailyRes, mtdSkuRes, prevMonthRes, rangeDailyRes };
+    };
+
+    const [usageData, budgetsRes, resources, tenancyInfo] = await Promise.all([
+      fetchUsageSequence(),
       client
         .request<RawOciBudget[]>({
           host: budgetHost,
@@ -896,6 +932,8 @@ export class OciCostService {
             })
             .catch(() => ({ name: undefined })),
     ]);
+
+    const { mtdDailyRes, mtdSkuRes, prevMonthRes, rangeDailyRes } = usageData;
 
     const mtdAgg = aggregateUsageItems({
       dailyItems: mtdDailyRes.items ?? [],

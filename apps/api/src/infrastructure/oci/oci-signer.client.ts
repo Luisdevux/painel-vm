@@ -173,47 +173,82 @@ export class OciRestClient {
     method?: 'GET' | 'POST';
     body?: unknown;
     timeoutMs?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
   }): Promise<T> {
     const method = params.method ?? 'GET';
     const host = assertValidOciHost(params.host);
     const bodyStr = params.body !== undefined ? JSON.stringify(params.body) : undefined;
-    const signed = signOciRequest({
-      method,
-      host,
-      pathWithQuery: params.pathWithQuery,
-      body: bodyStr,
-      credentials: this.credentials,
-    });
-
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'User-Agent': USER_AGENT,
-      date: signed.date,
-      host: signed.host,
-      Authorization: signed.authorization,
-    };
-    if (signed['x-content-sha256']) headers['x-content-sha256'] = signed['x-content-sha256'];
-    if (signed['content-type']) headers['content-type'] = signed['content-type'];
-    if (signed['content-length']) headers['content-length'] = signed['content-length'];
-
     const url = `https://${host}${params.pathWithQuery}`;
-    let res: Response;
-    try {
-      res = await fetch(url, {
+    const maxRetries = params.maxRetries ?? 2;
+    const retryBaseDelayMs = params.retryBaseDelayMs ?? 1_100;
+
+    let res!: Response;
+    let text = '';
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const signed = signOciRequest({
         method,
-        headers,
-        body: method === 'POST' ? (bodyStr ?? '') : undefined,
-        signal: AbortSignal.timeout(params.timeoutMs ?? 15_000),
+        host,
+        pathWithQuery: params.pathWithQuery,
+        body: bodyStr,
+        credentials: this.credentials,
       });
-    } catch (err) {
-      throw new OciApiError(
-        502,
-        'NETWORK_ERROR',
-        `Falha de conexão com a Oracle Cloud (${host}): ${err instanceof Error ? err.message : 'timeout'}`,
-      );
+
+      // Importante: `host` e `content-length` entram na string de assinatura OCI v1,
+      // mas são cabeçalhos auto-gerenciados pelo Fetch API/undici. Enviar `content-length`
+      // manualmente junto com `body` causa duplicação e erro UND_ERR_INVALID_ARG no undici v7
+      // (ativado no processo pelo @kubernetes/client-node).
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'User-Agent': USER_AGENT,
+        date: signed.date,
+        Authorization: signed.authorization,
+      };
+      if (signed['x-content-sha256']) headers['x-content-sha256'] = signed['x-content-sha256'];
+      if (signed['content-type']) headers['content-type'] = signed['content-type'];
+
+      try {
+        res = await fetch(url, {
+          method,
+          headers,
+          body: method === 'POST' ? (bodyStr ?? '') : undefined,
+          signal: AbortSignal.timeout(params.timeoutMs ?? 15_000),
+        });
+      } catch (err) {
+        const cause =
+          err instanceof Error && 'cause' in err
+            ? (err.cause as { code?: string; message?: string } | undefined)
+            : undefined;
+        const baseMsg = err instanceof Error ? err.message : 'timeout';
+        const extra = [
+          cause?.code,
+          cause?.message && cause.message !== baseMsg ? cause.message : null,
+        ]
+          .filter(Boolean)
+          .join(': ');
+        throw new OciApiError(
+          502,
+          'NETWORK_ERROR',
+          `Falha de conexão com a Oracle Cloud (${host}): ${extra ? `${baseMsg} (${extra})` : baseMsg}`,
+        );
+      }
+
+      text = await res.text();
+
+      if (res.status === 429 && attempt < maxRetries) {
+        const retryAfterSec = Number(res.headers.get('retry-after') ?? '');
+        const delayMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(retryAfterSec * 1_000, 5_000)
+            : retryBaseDelayMs * (attempt + 1);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+
+      break;
     }
 
-    const text = await res.text();
     if (!res.ok) {
       let ociCode: string | null = null;
       let ociMsg = text.slice(0, 300);
