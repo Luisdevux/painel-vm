@@ -110,12 +110,8 @@ export function MinecraftPlayersPanel({ properties }: MinecraftPlayersPanelProps
 
   const toggleWhitelistMutation = useMutation({
     mutationFn: async (enable: boolean) => {
-      const existing = properties?.entries ?? [];
-      const hasKey = existing.some((e) => e.key === 'white-list');
-      const nextEntries = hasKey
-        ? existing.map((e) => (e.key === 'white-list' ? { key: e.key, value: String(enable) } : e))
-        : [...existing, { key: 'white-list', value: String(enable) }];
-      await appsApi.updateProperties(nextEntries);
+      // Usa merge: true no backend para atualizar exclusivamente 'white-list' sem risco de sobrescrever server.properties
+      await appsApi.updateProperties([{ key: 'white-list', value: String(enable) }], { merge: true });
       // Tenta aplicar ao vivo via RCON também (best-effort)
       if (playersQuery.data?.online) {
         await appsApi.minecraftRcon(enable ? 'whitelist on' : 'whitelist off').catch(() => undefined);
@@ -335,7 +331,7 @@ export function MinecraftPlayersPanel({ properties }: MinecraftPlayersPanelProps
             <label className="flex cursor-pointer items-center gap-2 rounded-md border bg-muted/20 px-3 py-1.5 text-xs">
               <Switch
                 checked={data.whitelistEnabled}
-                disabled={toggleWhitelistMutation.isPending}
+                disabled={toggleWhitelistMutation.isPending || !properties}
                 onCheckedChange={(checked) => toggleWhitelistMutation.mutate(checked)}
               />
               <span>Whitelist {data.whitelistEnabled ? 'Ativada' : 'Desativada'}</span>

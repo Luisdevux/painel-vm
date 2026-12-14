@@ -52,7 +52,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiClientError } from '@/core/api/api-client';
+import { ApiClientError, apiClient } from '@/core/api/api-client';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
@@ -285,25 +285,9 @@ export function BucketsPage() {
       if (!ok) return;
     }
     try {
-      const res = await fetch(bucketsApi.downloadUrl(selectedConnId, obj.key), {
-        credentials: 'include',
-      });
-      if (!res.ok) {
-        const parsed = (await res.json().catch(() => ({}))) as { message?: string };
-        toast.error(parsed.message || `Falha ao baixar objeto (HTTP ${res.status}).`);
-        return;
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = obj.name || 'download';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch {
-      toast.error('Falha de rede ao baixar objeto do bucket.');
+      await apiClient.downloadFile(bucketsApi.downloadUrl(selectedConnId, obj.key), obj.name || 'download');
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Falha de rede ao baixar objeto do bucket.');
     }
   };
 

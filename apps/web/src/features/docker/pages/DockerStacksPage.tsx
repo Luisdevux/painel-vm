@@ -151,7 +151,10 @@ export function DockerStacksPage() {
               size="sm"
               variant="outline"
               aria-label="Atualizar stacks Docker"
-              onClick={() => void qc.invalidateQueries({ queryKey: queryKeys.docker.stacks })}
+              onClick={() => {
+                void qc.invalidateQueries({ queryKey: queryKeys.docker.overview });
+                void qc.invalidateQueries({ queryKey: queryKeys.docker.stacks });
+              }}
             >
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>

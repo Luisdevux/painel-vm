@@ -290,14 +290,10 @@ export function MinecraftIdentityPanel({
 
   const saveMotdMutation = useMutation({
     mutationFn: () => {
-      const existing = properties?.entries ?? [];
       const combined = motdLine2.length > 0 ? `${motdLine1}\n${motdLine2}` : motdLine1;
       const encoded = encodePropertiesMotd(combined);
-      const hasMotd = existing.some((e) => e.key === 'motd');
-      const nextEntries = hasMotd
-        ? existing.map((e) => (e.key === 'motd' ? { key: e.key, value: encoded } : e))
-        : [...existing, { key: 'motd', value: encoded }];
-      return appsApi.updateProperties(nextEntries);
+      // Usa merge: true para atualizar exclusivamente 'motd' sem risco de apagar outras chaves de server.properties
+      return appsApi.updateProperties([{ key: 'motd', value: encoded }], { merge: true });
     },
     onSuccess: () => {
       setMotdDirty(false);
@@ -576,7 +572,7 @@ export function MinecraftIdentityPanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={saveMotdMutation.isPending || !motdDirty}
+                disabled={saveMotdMutation.isPending || !motdDirty || !properties}
                 onClick={() => saveMotdMutation.mutate()}
               >
                 <Save className="h-3.5 w-3.5" />

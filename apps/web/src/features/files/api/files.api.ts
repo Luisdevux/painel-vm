@@ -12,6 +12,7 @@ import type {
   FileWriteBody,
 } from '@vmcontrol/shared';
 import { ApiClientError, apiClient, triggerSudoRequired } from '@/core/api/api-client';
+import { triggerBlobDownload } from '@/core/utils/download';
 
 export async function uploadMultipartWithProgress<T>(
   url: string,
@@ -136,14 +137,7 @@ export const filesApi = {
       );
     }
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `selecao-${paths.length}-itens.zip`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `selecao-${paths.length}-itens.zip`);
   },
   upload: (
     dirPath: string,

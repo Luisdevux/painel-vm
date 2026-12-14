@@ -40,7 +40,9 @@ export function useLogoutLocalMutation() {
   return useMutation({
     mutationFn: authApi.logoutLocal,
     onSuccess: async () => {
-      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
+      qc.removeQueries({
+        predicate: (q) => q.queryKey[0] !== 'auth' || q.queryKey[1] !== 'session',
+      });
       await qc.resetQueries({ queryKey: queryKeys.auth.session });
       toast.info('Sessão encerrada.');
     },

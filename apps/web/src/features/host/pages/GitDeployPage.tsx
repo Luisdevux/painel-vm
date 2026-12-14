@@ -26,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatDateTime } from '@/core/utils/format';
+import { useAuthSession } from '@/features/auth/hooks/use-session';
 import { useSystemStatus } from '@/features/overview/hooks/use-overview';
 import { hostApi } from '../api/host.api';
 import { DeployWebhooksSection } from '../components/DeployWebhooksSection';
@@ -33,6 +34,8 @@ import { DeployWebhooksSection } from '../components/DeployWebhooksSection';
 export function GitDeployPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const { data: session } = useAuthSession();
+  const isOwner = Boolean(session?.isOwner);
   const { data: sysStatus } = useSystemStatus();
   const serviceName = sysStatus?.panelServiceName ?? 'vmcontrol.service';
   const appsRoot = sysStatus?.aplicacoesRoot || '~/aplicacoes';
@@ -218,9 +221,11 @@ export function GitDeployPage() {
               )}
             </CardTitle>
             <CardDescription className="font-mono text-xs">
-              {su
-                ? `Branch ${su.branch} · HEAD ${su.currentShortHash} — ${su.currentSubject}`
-                : 'Verificando versão instalada...'}
+              {selfUpdateQuery.isError
+                ? 'Erro ao consultar versão instalada do painel.'
+                : su
+                  ? `Branch ${su.branch} · HEAD ${su.currentShortHash} — ${su.currentSubject}`
+                  : 'Verificando versão instalada...'}
             </CardDescription>
           </div>
 
@@ -234,26 +239,28 @@ export function GitDeployPage() {
               <RefreshCw className={`h-3.5 w-3.5 ${checkUpdatesMutation.isPending ? 'animate-spin' : ''}`} />
               Checar GitHub
             </Button>
-            <Button
-              size="sm"
-              disabled={runSelfUpdateMutation.isPending || Boolean(su?.updateRunning)}
-              onClick={async () => {
-                if (
-                  await confirm({
-                    title: 'Atualizar VM Control agora?',
-                    description:
-                      `Inicia git pull + build + restart automático do ${serviceName} na VM. A conexão cairá por ~3s no restart.`,
-                    confirmLabel: 'Atualizar Agora',
-                    variant: 'default',
-                  })
-                ) {
-                  runSelfUpdateMutation.mutate();
-                }
-              }}
-            >
-              <ArrowDownToLine className="h-3.5 w-3.5" />
-              Atualizar Painel Agora (PIN)
-            </Button>
+            {isOwner && (
+              <Button
+                size="sm"
+                disabled={runSelfUpdateMutation.isPending || Boolean(su?.updateRunning)}
+                onClick={async () => {
+                  if (
+                    await confirm({
+                      title: 'Atualizar VM Control agora?',
+                      description:
+                        `Inicia git pull + build + restart automático do ${serviceName} na VM. A conexão cairá por ~3s no restart.`,
+                      confirmLabel: 'Atualizar Agora',
+                      variant: 'default',
+                    })
+                  ) {
+                    runSelfUpdateMutation.mutate();
+                  }
+                }}
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+                Atualizar Painel Agora (PIN)
+              </Button>
+            )}
           </div>
         </CardHeader>
 
@@ -356,7 +363,7 @@ export function GitDeployPage() {
                       <Badge variant="success" className="text-[10px]">
                         Atual
                       </Badge>
-                    ) : (
+                    ) : isOwner ? (
                       <Button
                         size="sm"
                         variant="outline"
@@ -376,7 +383,7 @@ export function GitDeployPage() {
                       >
                         <RotateCcw className="h-3 w-3" /> Rollback
                       </Button>
-                    )}
+                    ) : null}
                   </div>
                 ))}
               </div>
@@ -397,7 +404,7 @@ export function GitDeployPage() {
               Copie a chave pública abaixo e adicione em GitHub/GitLab → Deploy Keys para clonar e atualizar repositórios privados sem SSH.
             </CardDescription>
           </div>
-          {!sshIdentityQuery.data?.exists && (
+          {!sshIdentityQuery.isError && !sshIdentityQuery.isLoading && !sshIdentityQuery.data?.exists && (
             <Button
               size="sm"
               variant="outline"
@@ -411,6 +418,13 @@ export function GitDeployPage() {
         <CardContent className="space-y-3 text-xs">
           {sshIdentityQuery.isLoading ? (
             <Skeleton className="h-16 w-full" />
+          ) : sshIdentityQuery.isError ? (
+            <p className="text-rose-500">
+              Erro ao consultar chave SSH da VM:{' '}
+              {sshIdentityQuery.error instanceof ApiClientError
+                ? sshIdentityQuery.error.message
+                : 'falha de comunicação.'}
+            </p>
           ) : sshIdentityQuery.data?.publicKey ? (
             <div className="space-y-2">
               <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between">

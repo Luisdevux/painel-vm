@@ -33,7 +33,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     sessionQuery.error.status === 403;
 
   const localStatusQuery = useQuery({
-    queryKey: ['auth', 'local-status'] as const,
+    queryKey: queryKeys.auth.localStatus,
     queryFn: authApi.getLocalStatus,
     enabled: isUnauthorized,
     retry: false,
@@ -50,6 +50,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       toast.success('Conta de administrador local criada! Bem-vindo ao VM Control.');
       setPassword('');
       setConfirmPassword('');
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.localStatus });
       await qc.resetQueries({ queryKey: queryKeys.auth.session });
       void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
     },

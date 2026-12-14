@@ -1,12 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { javascript } from '@codemirror/lang-javascript';
-import { json } from '@codemirror/lang-json';
-import { markdown } from '@codemirror/lang-markdown';
-import { python } from '@codemirror/lang-python';
-import { yaml } from '@codemirror/lang-yaml';
-import { oneDark } from '@codemirror/theme-one-dark';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import CodeMirror from '@uiw/react-codemirror';
 import {
   Activity,
   Archive,
@@ -39,6 +32,7 @@ import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
+import { LazyCodeEditor, type CodeEditorLanguage } from '@/components/shared/LazyCodeEditor';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -71,19 +65,28 @@ import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { filesApi } from '../api/files.api';
 import { FileTailDialog } from '../components/FileTailDialog';
-import { InlineTerminalDrawer } from '../components/InlineTerminalDrawer';
 
-function getLanguageExtension(fileName: string) {
+const InlineTerminalDrawer = lazy(() =>
+  import('../components/InlineTerminalDrawer').then((m) => ({ default: m.InlineTerminalDrawer })),
+);
+
+function detectEditorLanguage(fileName: string): CodeEditorLanguage {
   const lower = fileName.toLowerCase();
-  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return [yaml()];
-  if (lower.endsWith('.json')) return [json()];
-  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return [javascript({ typescript: true, jsx: true })];
-  if (lower.endsWith('.js') || lower.endsWith('.jsx') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
-    return [javascript({ jsx: true })];
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'yaml';
+  if (lower.endsWith('.json')) return 'json';
+  if (
+    lower.endsWith('.ts') ||
+    lower.endsWith('.tsx') ||
+    lower.endsWith('.js') ||
+    lower.endsWith('.jsx') ||
+    lower.endsWith('.mjs') ||
+    lower.endsWith('.cjs')
+  ) {
+    return 'javascript';
   }
-  if (lower.endsWith('.md')) return [markdown()];
-  if (lower.endsWith('.py')) return [python()];
-  return [];
+  if (lower.endsWith('.md')) return 'markdown';
+  if (lower.endsWith('.py')) return 'python';
+  return 'plain';
 }
 
 function isArchiveName(name: string): boolean {
@@ -331,7 +334,7 @@ export function FilesPage() {
       setCreateDialog(null);
       setNewName('');
       invalidateDir();
-      if (res.kind === 'file') setSelectedFile(res.path);
+      if (res.kind === 'file' && !dirtyStateRef.current.isDirty) setSelectedFile(res.path);
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar item.'),
   });
@@ -347,7 +350,9 @@ export function FilesPage() {
     },
     onSuccess: (res) => {
       toast.success(`Renomeado para ${res.toPath}.`);
-      if (selectedFile === renameTarget?.path) setSelectedFile(res.toPath);
+      if (selectedFile === renameTarget?.path && !dirtyStateRef.current.isDirty) {
+        setSelectedFile(res.toPath);
+      }
       setRenameTarget(null);
       invalidateDir();
     },
@@ -372,12 +377,19 @@ export function FilesPage() {
         destinationDir: vars.destinationDir,
         rootMode,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       toast.success(
         `Lote (${res.action}): ${res.processed} item(ns) processado(s)${res.errors.length ? `, ${res.errors.length} erro(s)` : ''}.`,
       );
       if (res.errors.length > 0) {
         toast.error(res.errors[0]);
+      }
+      if (
+        (vars.action === 'delete' || vars.action === 'move') &&
+        selectedFile &&
+        checkedPaths.has(selectedFile)
+      ) {
+        setSelectedFile(null);
       }
       setCheckedPaths(new Set());
       setBatchMoveCopy(null);
@@ -494,8 +506,8 @@ export function FilesPage() {
   );
   const sideBySideRows = useMemo(() => buildSideBySideRows(diffLines), [diffLines]);
 
-  const extensions = useMemo(
-    () => (selectedFile ? getLanguageExtension(selectedFile) : []),
+  const editorLanguage = useMemo<CodeEditorLanguage>(
+    () => (selectedFile ? detectEditorLanguage(selectedFile) : 'plain'),
     [selectedFile],
   );
 
@@ -1115,19 +1127,13 @@ export function FilesPage() {
                     Arquivo maior que 2 MiB (visualização parcial somente leitura). Use Tail -F ou Download.
                   </div>
                 )}
-                <CodeMirror
+                <LazyCodeEditor
                   value={editorContent}
+                  language={editorLanguage}
                   height="540px"
-                  theme={theme === 'dark' ? oneDark : 'light'}
-                  extensions={extensions}
+                  themeMode={theme}
                   readOnly={Boolean(fileQuery.data?.truncated)}
                   onChange={(val) => setEditorContent(val)}
-                  basicSetup={{
-                    lineNumbers: true,
-                    foldGutter: true,
-                    highlightActiveLine: true,
-                    tabSize: 2,
-                  }}
                   className="text-xs"
                 />
               </div>
@@ -1138,11 +1144,13 @@ export function FilesPage() {
 
       {/* Terminal Acoplado na Pasta Atual */}
       {showTerminal && (
-        <InlineTerminalDrawer
-          cwd={currentPath}
-          rootMode={rootMode}
-          onClose={() => setShowTerminal(false)}
-        />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <InlineTerminalDrawer
+            cwd={currentPath}
+            rootMode={rootMode}
+            onClose={() => setShowTerminal(false)}
+          />
+        </Suspense>
       )}
 
       {/* Tail -F Ao Vivo */}

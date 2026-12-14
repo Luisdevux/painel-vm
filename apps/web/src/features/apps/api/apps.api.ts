@@ -79,8 +79,11 @@ export const appsApi = {
 
   // Properties & JSON configs
   getProperties: () => apiClient.get<MinecraftPropertiesResponse>('/api/apps/minecraft/properties'),
-  updateProperties: (entries: Array<{ key: string; value: string }>) =>
-    apiClient.put<MinecraftPropertiesResponse>('/api/apps/minecraft/properties', { entries }),
+  updateProperties: (entries: Array<{ key: string; value: string }>, opts?: { merge?: boolean }) =>
+    apiClient.put<MinecraftPropertiesResponse>('/api/apps/minecraft/properties', {
+      entries,
+      ...(opts?.merge ? { merge: true } : {}),
+    }),
 
   getJsonConfig: (fileName: MinecraftJsonConfigName) =>
     apiClient.get<MinecraftJsonConfigResponse>(

@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { triggerBlobDownload } from '@/core/utils/download';
 
 interface Props {
   container: DockerContainer | null;
@@ -94,12 +95,7 @@ export function DockerLogsDialog({ container, onClose }: Props) {
   const handleDownload = () => {
     if (!container) return;
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${container.name}.log`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `${container.name}.log`);
   };
 
   return (

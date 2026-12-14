@@ -60,26 +60,33 @@ export function DatabaseExplorerPanel({ inspect }: { inspect: DatabaseInspect })
     setRedisCursor('0');
   }, [instance.id, defaultDb]);
 
+  const [debouncedRedisPattern, setDebouncedRedisPattern] = useState(redisPattern);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedRedisPattern(redisPattern), 300);
+    return () => window.clearTimeout(t);
+  }, [redisPattern]);
+
   const schemaQuery = useQuery({
-    queryKey: ['databases', 'schema', instance.id, selectedDb, redisPattern, redisCursor] as const,
+    queryKey: ['databases', 'schema', instance.id, selectedDb, debouncedRedisPattern, redisCursor] as const,
     queryFn: () =>
       databasesApi.browseSchema(instance.id, {
         db: selectedDb,
-        pattern: instance.engine === 'redis' ? redisPattern : undefined,
+        pattern: instance.engine === 'redis' ? debouncedRedisPattern : undefined,
         cursor: instance.engine === 'redis' ? redisCursor : undefined,
       }),
     retry: false,
   });
 
   const queryMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (override?: Partial<{ sql: string; collection: string; redisKey: string }>) =>
       databasesApi.runReadOnlyQuery(instance.id, {
         database: selectedDb,
-        sql: instance.engine === 'postgres' ? sql : undefined,
-        collection: instance.engine === 'mongodb' ? mongoCollection : undefined,
+        sql: instance.engine === 'postgres' ? (override?.sql ?? sql) : undefined,
+        collection: instance.engine === 'mongodb' ? (override?.collection ?? mongoCollection) : undefined,
         filterJson: instance.engine === 'mongodb' ? mongoFilter : undefined,
         sortJson: instance.engine === 'mongodb' ? mongoSort : undefined,
-        redisKey: instance.engine === 'redis' ? redisKey : undefined,
+        redisKey: instance.engine === 'redis' ? (override?.redisKey ?? redisKey) : undefined,
         limit: Math.min(200, Math.max(1, Number(limit) || 50)),
         skip: 0,
       }),
@@ -92,33 +99,15 @@ export function DatabaseExplorerPanel({ inspect }: { inspect: DatabaseInspect })
   });
 
   const runDirect = (override: Partial<{ sql: string; collection: string; redisKey: string }>) => {
-    const nextSql = override.sql ?? sql;
-    const nextCol = override.collection ?? mongoCollection;
-    const nextKey = override.redisKey ?? redisKey;
     if (override.sql !== undefined) setSql(override.sql);
     if (override.collection !== undefined) setMongoCollection(override.collection);
     if (override.redisKey !== undefined) setRedisKey(override.redisKey);
-
-    databasesApi
-      .runReadOnlyQuery(instance.id, {
-        database: selectedDb,
-        sql: instance.engine === 'postgres' ? nextSql : undefined,
-        collection: instance.engine === 'mongodb' ? nextCol : undefined,
-        filterJson: instance.engine === 'mongodb' ? mongoFilter : undefined,
-        sortJson: instance.engine === 'mongodb' ? mongoSort : undefined,
-        redisKey: instance.engine === 'redis' ? nextKey : undefined,
-        limit: Math.min(200, Math.max(1, Number(limit) || 50)),
-        skip: 0,
-      })
-      .then((res) => setResult(res))
-      .catch((err) =>
-        toast.error(err instanceof ApiClientError ? err.message : 'Erro ao consultar dados.'),
-      );
+    queryMutation.mutate(override);
   };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    queryMutation.mutate();
+    queryMutation.mutate(undefined);
   };
 
   const copyJson = async () => {

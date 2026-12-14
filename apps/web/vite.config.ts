@@ -28,19 +28,30 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-          'vendor-query': ['@tanstack/react-query', 'lucide-react', 'sonner'],
-          'vendor-charts': ['recharts'],
-          'vendor-terminal': ['@xterm/xterm', '@xterm/addon-fit'],
-          'vendor-radix': [
-            '@radix-ui/react-dialog',
-            '@radix-ui/react-separator',
-            '@radix-ui/react-slot',
-            '@radix-ui/react-switch',
-            '@radix-ui/react-tabs',
-            '@radix-ui/react-tooltip',
-          ],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (/[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom)[\\/]/.test(id)) {
+            return 'vendor-react';
+          }
+          if (/[\\/]node_modules[\\/](@tanstack[\\/]react-query|sonner)[\\/]/.test(id)) {
+            return 'vendor-query';
+          }
+          if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) {
+            return 'vendor-icons';
+          }
+          if (/[\\/]node_modules[\\/](recharts|d3-|victory-vendor)[\\/]/.test(id)) {
+            return 'vendor-charts';
+          }
+          if (/[\\/]node_modules[\\/]@xterm[\\/]/.test(id)) {
+            return 'vendor-terminal';
+          }
+          if (/[\\/]node_modules[\\/](@codemirror|@lezer|@uiw)[\\/]/.test(id)) {
+            return 'vendor-editor';
+          }
+          if (/[\\/]node_modules[\\/]@radix-ui[\\/]/.test(id)) {
+            return 'vendor-radix';
+          }
+          return undefined;
         },
       },
     },

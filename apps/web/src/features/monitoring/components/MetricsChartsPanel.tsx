@@ -78,17 +78,24 @@ export function MetricsChartsPanel() {
       ws.onmessage = (ev) => {
         if (!active) return;
         try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string; data?: HostMetricSnapshot };
+          const msg = JSON.parse(String(ev.data)) as {
+            type?: string;
+            data?: HostMetricSnapshot;
+            message?: string;
+          };
           if (msg.type === 'snapshot' && msg.data) {
             setLivePoints((prev) => [...prev, msg.data!].slice(-120));
+          } else if (msg.type === 'error') {
+            setLiveConnected(false);
           }
         } catch {
           // noop
         }
       };
-      const scheduleReconnect = () => {
+      const scheduleReconnect = (ev?: CloseEvent) => {
         if (!active) return;
         setLiveConnected(false);
+        if (ev?.code === 1008) return; // limite de assinantes ou não autorizado — não reconectar em loop
         const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt, 4));
         attempt += 1;
         if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);

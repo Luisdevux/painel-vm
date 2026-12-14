@@ -31,6 +31,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { formatDateTime } from '@/core/utils/format';
@@ -50,7 +51,7 @@ export function OracleCloudPage() {
 
   const [range, setRange] = useState<OciCostRange>('mtd');
   const [activeTab, setActiveTab] = useState('costs');
-  const [forceTick, setForceTick] = useState(0);
+  const [forceRefreshOnce, setForceRefreshOnce] = useState(false);
 
   const configQuery = useQuery({
     queryKey: queryKeys.oci.config,
@@ -61,8 +62,12 @@ export function OracleCloudPage() {
   const configured = Boolean(configQuery.data?.configured);
 
   const costsQuery = useQuery({
-    queryKey: [...queryKeys.oci.costs(range), forceTick],
-    queryFn: () => ociApi.getCosts(range, forceTick > 0),
+    queryKey: queryKeys.oci.costs(range),
+    queryFn: async () => {
+      const shouldForce = forceRefreshOnce;
+      if (shouldForce) setForceRefreshOnce(false);
+      return ociApi.getCosts(range, shouldForce);
+    },
     enabled: configured,
     staleTime: 60_000,
   });
@@ -71,7 +76,8 @@ export function OracleCloudPage() {
   const currency = ov?.currency || configQuery.data?.currencyHint || 'BRL';
 
   const handleManualRefresh = () => {
-    setForceTick((t) => t + 1);
+    setForceRefreshOnce(true);
+    void costsQuery.refetch();
   };
 
   return (
@@ -118,6 +124,25 @@ export function OracleCloudPage() {
 
       {configQuery.isLoading ? (
         <Skeleton className="h-48 w-full" />
+      ) : configQuery.isError ? (
+        <Card className="border-rose-500/40 bg-rose-500/5">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-5 text-xs">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+              <div>
+                <p className="font-semibold text-rose-500">Falha ao carregar configuração Oracle Cloud</p>
+                <p className="mt-0.5 text-muted-foreground">
+                  {configQuery.error instanceof ApiClientError
+                    ? configQuery.error.message
+                    : 'Erro de comunicação com a API do painel.'}
+                </p>
+              </div>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => void configQuery.refetch()}>
+              <RefreshCw className="h-3.5 w-3.5" /> Tentar novamente
+            </Button>
+          </CardContent>
+        </Card>
       ) : !configured ? (
         <OciSetupCard
           config={configQuery.data}
@@ -284,15 +309,15 @@ export function OracleCloudPage() {
                         <div className="h-64 w-full">
                           <ResponsiveContainer width="100%" height="100%">
                             <BarChart data={ov.dailyPoints} margin={{ top: 8, right: 12, left: 4, bottom: 4 }}>
-                              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" opacity={0.5} />
+                              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.5} />
                               <XAxis
                                 dataKey="date"
                                 tickFormatter={(d: string) => d.slice(5)}
-                                tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }}
+                                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
                               />
                               <YAxis
                                 tickFormatter={(v: number) => `${v.toFixed(2)}`}
-                                tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }}
+                                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
                                 width={54}
                               />
                               <Tooltip
@@ -302,13 +327,14 @@ export function OracleCloudPage() {
                                 ]}
                                 labelFormatter={(label) => `Dia ${String(label ?? '')}`}
                                 contentStyle={{
-                                  backgroundColor: 'hsl(var(--card))',
-                                  borderColor: 'hsl(var(--border))',
+                                  backgroundColor: 'var(--card)',
+                                  borderColor: 'var(--border)',
+                                  color: 'var(--foreground)',
                                   borderRadius: '8px',
                                   fontSize: '12px',
                                 }}
                               />
-                              <Bar dataKey="amount" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
+                              <Bar dataKey="amount" fill="var(--primary)" radius={[4, 4, 0, 0]} />
                             </BarChart>
                           </ResponsiveContainer>
                         </div>
@@ -475,7 +501,26 @@ export function OracleCloudPage() {
 
           {/* ABA 2: GUARDIÃO ALWAYS FREE & RECURSOS */}
           <TabsContent value="always-free" className="space-y-4">
-            {costsQuery.isLoading || !ov ? (
+            {costsQuery.isError ? (
+              <Card className="border-rose-500/40 bg-rose-500/5">
+                <CardContent className="flex flex-wrap items-center justify-between gap-3 py-5 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+                    <div>
+                      <p className="font-semibold text-rose-500">Falha ao carregar cotas Always Free</p>
+                      <p className="mt-0.5 text-muted-foreground">
+                        {costsQuery.error instanceof ApiClientError
+                          ? costsQuery.error.message
+                          : 'Erro ao consultar a Oracle Cloud.'}
+                      </p>
+                    </div>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={handleManualRefresh}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Tentar novamente
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : costsQuery.isLoading || !ov ? (
               <Skeleton className="h-64 w-full" />
             ) : (
               <>

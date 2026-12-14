@@ -151,7 +151,7 @@ export function ClusterPage() {
         description="Visão geral do nó, alocação Requests/Limits, Helm releases, certificados TLS, backup do datastore e eventos."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {ov?.connected && (
+            {ov?.connected && session?.isOwner && (
               <>
                 <Button
                   size="sm"

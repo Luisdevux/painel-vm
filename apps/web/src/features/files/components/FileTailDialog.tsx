@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Search, Trash2 } from 'lucide-react';
 import { useSudo } from '@/app/providers/SudoProvider';
+import { triggerBlobDownload } from '@/core/utils/download';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -109,12 +110,7 @@ export function FileTailDialog({ filePath, rootMode, onClose }: FileTailDialogPr
   const downloadLog = () => {
     if (!filePath) return;
     const blob = new Blob([filtered.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${filePath.split('/').pop() || 'tail'}.log`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `${filePath.split('/').pop() || 'tail'}.log`);
   };
 
   return (

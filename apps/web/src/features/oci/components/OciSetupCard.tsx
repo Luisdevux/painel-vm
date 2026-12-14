@@ -99,17 +99,27 @@ export function OciSetupCard({ config, isOwner, onConfigured }: OciSetupCardProp
   });
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      ociApi.saveConfig({
+    mutationFn: () => {
+      const normalizedFp = fingerprint.trim().toLowerCase();
+      const pendingFp = (generatedKey?.fingerprint || config?.pendingKeyFingerprint || '').toLowerCase();
+      // Só ativa a chave pendente se não há chave PEM colada e (a conta ainda não possui chave ativa OU o usuário escolheu/gerou o fingerprint pendente)
+      const shouldUsePending = Boolean(
+        !privateKeyPem.trim() &&
+          (generatedKey ||
+            (config?.hasPendingKeypair &&
+              (!config?.hasPrivateKey || (pendingFp && normalizedFp === pendingFp)))),
+      );
+      return ociApi.saveConfig({
         tenancyOcid: tenancyOcid.trim(),
         userOcid: userOcid.trim(),
         region: region.trim().toLowerCase(),
-        fingerprint: fingerprint.trim().toLowerCase() || undefined,
+        fingerprint: normalizedFp || undefined,
         compartmentOcid: compartmentOcid.trim() || undefined,
         privateKeyPem: privateKeyPem.trim() || undefined,
-        usePendingKey: Boolean(!privateKeyPem.trim() && (generatedKey || config?.hasPendingKeypair)),
+        usePendingKey: shouldUsePending,
         currencyHint: currencyHint.trim().toUpperCase() || 'BRL',
-      }),
+      });
+    },
     onSuccess: () => {
       setDirty(false);
       setPrivateKeyPem('');

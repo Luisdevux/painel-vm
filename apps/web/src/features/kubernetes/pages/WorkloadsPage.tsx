@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Box,
@@ -57,8 +57,11 @@ import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { k8sApi } from '../api/k8s.api';
 import { DeployWizardDialog } from '../components/DeployWizardDialog';
 import { PodDescribeDialog } from '../components/PodDescribeDialog';
-import { PodExecDialog } from '../components/PodExecDialog';
 import { PodLogsDialog, type WorkloadLogsTarget } from '../components/PodLogsDialog';
+
+const PodExecDialog = lazy(() =>
+  import('../components/PodExecDialog').then((m) => ({ default: m.PodExecDialog })),
+);
 
 const YAML_KIND_MAP: Record<K8sWorkload['kind'], string> = {
   deployment: 'Deployment',
@@ -806,7 +809,11 @@ export function WorkloadsPage() {
           setLogsWorkload(null);
         }}
       />
-      <PodExecDialog pod={execPod} onClose={() => setExecPod(null)} />
+      {execPod && (
+        <Suspense fallback={null}>
+          <PodExecDialog pod={execPod} onClose={() => setExecPod(null)} />
+        </Suspense>
+      )}
       <PodDescribeDialog pod={describePod} onClose={() => setDescribePod(null)} />
       <DeployWizardDialog
         open={deployOpen}

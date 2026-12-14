@@ -114,6 +114,9 @@ export function CloudflareTunnelPanel() {
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareApiConfig });
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareRoutes });
       void qc.invalidateQueries({ queryKey: queryKeys.monitoring.cloudflareDns });
+      void qc.invalidateQueries({ queryKey: queryKeys.monitoring.statusPageContext });
+      void qc.invalidateQueries({ queryKey: queryKeys.auth.allowedEmails });
+      void qc.invalidateQueries({ queryKey: queryKeys.deploy.catalog });
       void qc.invalidateQueries({ queryKey: ['monitoring', 'cloudflare'] });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar Cloudflare API.'),

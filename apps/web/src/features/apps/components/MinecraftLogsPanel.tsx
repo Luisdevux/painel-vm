@@ -84,7 +84,7 @@ export function MinecraftLogsPanel({ podNs, podName, containerName }: MinecraftL
           // noop
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (!active) return;
         if (partialLine.length > 0) {
           const tail = stripAnsi(partialLine);
@@ -93,6 +93,8 @@ export function MinecraftLogsPanel({ podNs, podName, containerName }: MinecraftL
           setLogSeq((s) => s + 1);
         }
         setLogsConnected(false);
+        // Não reconecta em loop infinito após fechamento limpo (1000) ou erro de política/autorização (1008)
+        if (ev.code === 1000 || ev.code === 1008) return;
         attempt += 1;
         const delayMs = Math.min(15_000, 2_000 * Math.pow(2, Math.min(attempt - 1, 3)));
         retryTimer = window.setTimeout(() => {

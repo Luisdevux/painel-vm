@@ -290,7 +290,11 @@ export function DatabasesPage() {
                                   {db.sizeBytes !== null ? formatBytes(db.sizeBytes) : ''}
                                   {db.collectionsOrTables !== null
                                     ? ` · ${db.collectionsOrTables} ${
-                                        inspectQuery.data.instance.engine === 'redis' ? 'chaves' : 'coleções'
+                                        inspectQuery.data.instance.engine === 'redis'
+                                          ? 'chaves'
+                                          : inspectQuery.data.instance.engine === 'postgres'
+                                            ? 'tabelas'
+                                            : 'coleções'
                                       }`
                                     : ''}
                                 </span>

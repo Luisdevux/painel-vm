@@ -29,12 +29,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
+import { useAuthSession } from '@/features/auth/hooks/use-session';
 import { useSystemStatus } from '@/features/overview/hooks/use-overview';
 import { hostApi } from '../api/host.api';
 
 export function SystemMaintenancePage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const { data: session } = useAuthSession();
   const { data: sysStatus } = useSystemStatus();
 
   const [newHostname, setNewHostname] = useState('');
@@ -468,30 +470,36 @@ export function SystemMaintenancePage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleReboot} className="flex flex-wrap items-center gap-2">
-                <Input
-                  placeholder={
-                    resolvedHostname
-                      ? `Digite "${resolvedHostname}" para confirmar`
-                      : 'Aguardando hostname da VM...'
-                  }
-                  value={confirmHost}
-                  onChange={(e) => setConfirmHost(e.target.value)}
-                  className="max-w-xs font-mono text-xs"
-                />
-                <Button
-                  type="submit"
-                  variant="destructive"
-                  disabled={
-                    rebootMutation.isPending ||
-                    !resolvedHostname ||
-                    confirmHost.trim() !== resolvedHostname
-                  }
-                >
-                  <ShieldAlert className="h-4 w-4" />
-                  Reiniciar VM Agora
-                </Button>
-              </form>
+              {!session?.isOwner ? (
+                <p className="text-xs text-muted-foreground">
+                  Apenas o administrador principal (Owner) pode reiniciar a máquina virtual.
+                </p>
+              ) : (
+                <form onSubmit={handleReboot} className="flex flex-wrap items-center gap-2">
+                  <Input
+                    placeholder={
+                      resolvedHostname
+                        ? `Digite "${resolvedHostname}" para confirmar`
+                        : 'Aguardando hostname da VM...'
+                    }
+                    value={confirmHost}
+                    onChange={(e) => setConfirmHost(e.target.value)}
+                    className="max-w-xs font-mono text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    variant="destructive"
+                    disabled={
+                      rebootMutation.isPending ||
+                      !resolvedHostname ||
+                      confirmHost.trim() !== resolvedHostname
+                    }
+                  >
+                    <ShieldAlert className="h-4 w-4" />
+                    Reiniciar VM Agora
+                  </Button>
+                </form>
+              )}
             </CardContent>
           </Card>
         </TabsContent>

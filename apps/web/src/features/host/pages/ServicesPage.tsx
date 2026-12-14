@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { oneDark } from '@codemirror/theme-one-dark';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import CodeMirror from '@uiw/react-codemirror';
 import {
   FileCode2,
   FileText,
@@ -23,6 +21,7 @@ import type { JournalEntry, SystemdAction, SystemdUnitDetails } from '@vmcontrol
 import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
+import { LazyCodeEditor } from '@/components/shared/LazyCodeEditor';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -701,16 +700,16 @@ export function ServicesPage() {
             <Input
               value={unitFileName}
               onChange={(e) => setUnitFileName(e.target.value)}
-              disabled={!unitFileEditable}
+              disabled={!unitFileEditable || unitFileIsCustom}
               placeholder="nome-do-servico.service"
               className="font-mono text-xs"
             />
             <div className="overflow-hidden rounded-md border border-input">
-              <CodeMirror
+              <LazyCodeEditor
                 value={unitFileContent}
                 height="320px"
-                theme={theme === 'dark' ? oneDark : 'light'}
-                editable={unitFileEditable}
+                themeMode={theme}
+                readOnly={!unitFileEditable}
                 onChange={setUnitFileContent}
                 className="text-xs"
               />

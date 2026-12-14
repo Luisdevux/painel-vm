@@ -305,16 +305,26 @@ export function BackupsPage() {
 
         {/* POLÍTICAS E HISTÓRICO */}
         <TabsContent value="policies" className="space-y-4">
-          {!overviewQuery.isLoading && !ov?.s3.configured && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>Configure um bucket S3 / Cloudflare R2 / B2 antes de executar as políticas de backup.</span>
+          {overviewQuery.isError ? (
+            <QueryErrorCard
+              error={overviewQuery.error}
+              title="Falha ao carregar políticas de backup"
+              onRetry={() => void overviewQuery.refetch()}
+              isRetrying={overviewQuery.isFetching}
+            />
+          ) : (
+            !overviewQuery.isLoading &&
+            !ov?.s3.configured && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>Configure um bucket S3 / Cloudflare R2 / B2 antes de executar as políticas de backup.</span>
+                </div>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setActiveTab('config')}>
+                  <KeyRound className="h-3 w-3" /> Configurar S3
+                </Button>
               </div>
-              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setActiveTab('config')}>
-                <KeyRound className="h-3 w-3" /> Configurar S3
-              </Button>
-            </div>
+            )
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">

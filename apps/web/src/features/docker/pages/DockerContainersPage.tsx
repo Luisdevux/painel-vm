@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Container,
@@ -50,10 +50,13 @@ import { queryKeys } from '@/core/query/query-client';
 import { formatBytes } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { dockerApi } from '../api/docker.api';
-import { DockerExecDialog } from '../components/DockerExecDialog';
 import { DockerInspectDialog } from '../components/DockerInspectDialog';
 import { DockerLogsDialog } from '../components/DockerLogsDialog';
 import { DockerUnavailableCard } from '../components/DockerUnavailableCard';
+
+const DockerExecDialog = lazy(() =>
+  import('../components/DockerExecDialog').then((m) => ({ default: m.DockerExecDialog })),
+);
 
 export function DockerContainersPage() {
   const qc = useQueryClient();
@@ -139,7 +142,15 @@ export function DockerContainersPage() {
             protocol: (protoRaw === 'udp' ? 'udp' : 'tcp') as 'tcp' | 'udp',
           };
         })
-        .filter((p) => Number.isFinite(p.hostPort) && p.hostPort > 0 && Number.isFinite(p.containerPort) && p.containerPort > 0);
+        .filter(
+          (p) =>
+            Number.isInteger(p.hostPort) &&
+            p.hostPort > 0 &&
+            p.hostPort <= 65535 &&
+            Number.isInteger(p.containerPort) &&
+            p.containerPort > 0 &&
+            p.containerPort <= 65535,
+        );
 
       const env = cEnvText
         .split(/\r?\n/)
@@ -148,7 +159,8 @@ export function DockerContainersPage() {
         .map((line) => {
           const idx = line.indexOf('=');
           return { key: line.slice(0, idx).trim(), value: line.slice(idx + 1) };
-        });
+        })
+        .filter((e) => e.key.length > 0);
 
       const volumes = cVolumesText
         .split(/\r?\n/)
@@ -157,7 +169,8 @@ export function DockerContainersPage() {
         .map((line) => {
           const idx = line.indexOf(':');
           return { source: line.slice(0, idx).trim(), target: line.slice(idx + 1).trim() };
-        });
+        })
+        .filter((v) => v.source.length > 0 && v.target.length > 0);
 
       return dockerApi.createContainer({
         name: cName.trim(),
@@ -513,7 +526,11 @@ export function DockerContainersPage() {
       )}
 
       <DockerLogsDialog container={logsTarget} onClose={() => setLogsTarget(null)} />
-      <DockerExecDialog container={execTarget} onClose={() => setExecTarget(null)} />
+      {execTarget && (
+        <Suspense fallback={null}>
+          <DockerExecDialog container={execTarget} onClose={() => setExecTarget(null)} />
+        </Suspense>
+      )}
       <DockerInspectDialog container={inspectTarget} onClose={() => setInspectTarget(null)} />
 
       {/* Dialog Novo Container */}

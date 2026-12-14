@@ -132,6 +132,7 @@ export function DeployWebhooksSection({
     mutationFn: hostApi.triggerGitWebhook,
     onSuccess: (run) => {
       invalidate();
+      void qc.invalidateQueries({ queryKey: queryKeys.host.gitRepos });
       setExpandedRunId(run.id);
       if (run.status === 'success') {
         toast.success(`Deploy "${run.webhookName}" concluído em ${run.durationMs ?? 0}ms.`);

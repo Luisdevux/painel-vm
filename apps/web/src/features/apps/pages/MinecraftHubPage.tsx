@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { json as jsonLang } from '@codemirror/lang-json';
-import { oneDark } from '@codemirror/theme-one-dark';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import CodeMirror from '@uiw/react-codemirror';
 import {
   Archive,
   Clock,
@@ -32,6 +29,7 @@ import { useConfirm } from '@/app/providers/ConfirmProvider';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
+import { LazyCodeEditor } from '@/components/shared/LazyCodeEditor';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -85,7 +83,6 @@ const JSON_FILES: MinecraftJsonConfigName[] = [
   'banned-players.json',
   'banned-ips.json',
 ];
-const JSON_EDITOR_EXTENSIONS = [jsonLang()];
 
 export function MinecraftHubPage() {
   const qc = useQueryClient();
@@ -352,6 +349,8 @@ export function MinecraftHubPage() {
       setPropsDirty(false);
       toast.success('server.properties salvo com sucesso.');
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPlayers });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPing });
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao salvar server.properties.'),
   });
@@ -363,6 +362,7 @@ export function MinecraftHubPage() {
       setJsonDirty(false);
       toast.success(`${vars.fileName} salvo com sucesso.`);
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(vars.fileName) });
+      void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPlayers });
     },
     onError: (err, vars) =>
       toast.error(err instanceof ApiClientError ? err.message : `Erro ao salvar ${vars.fileName}.`),
@@ -983,7 +983,13 @@ export function MinecraftHubPage() {
                         </Button>
                         <Button
                           size="sm"
-                          disabled={savePropertiesMutation.isPending}
+                          disabled={
+                            savePropertiesMutation.isPending ||
+                            propertiesQuery.isLoading ||
+                            propertiesQuery.isError ||
+                            !propertiesQuery.data ||
+                            propEntries.filter((e) => e.key.trim().length > 0).length === 0
+                          }
                           onClick={() => savePropertiesMutation.mutate()}
                         >
                           <Save className="h-3.5 w-3.5" /> Salvar
@@ -992,6 +998,14 @@ export function MinecraftHubPage() {
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-3">
+                    {propertiesQuery.isError ? (
+                      <div className="rounded-md border border-rose-500/30 bg-rose-500/5 p-3 text-xs text-rose-500">
+                        Erro ao carregar <code>server.properties</code>. Recarregue antes de editar para evitar perda de dados.
+                      </div>
+                    ) : propertiesQuery.isLoading ? (
+                      <Skeleton className="h-48 w-full" />
+                    ) : (
+                      <>
                     <Input
                       value={propFilter}
                       onChange={(e) => setPropFilter(e.target.value)}
@@ -1039,6 +1053,8 @@ export function MinecraftHubPage() {
                         </div>
                       ))}
                     </div>
+                      </>
+                    )}
                   </CardContent>
                 </Card>
 
@@ -1082,16 +1098,23 @@ export function MinecraftHubPage() {
                     </div>
                   </CardHeader>
                   <CardContent className="p-0">
-                    {!jsonReady ? (
+                    {jsonQuery.isError ? (
+                      <div className="p-4 text-xs text-rose-500">
+                        Erro ao carregar <code>{selectedJsonFile}</code>:{' '}
+                        {jsonQuery.error instanceof ApiClientError
+                          ? jsonQuery.error.message
+                          : 'falha na requisição.'}
+                      </div>
+                    ) : !jsonReady ? (
                       <div className="p-4">
                         <Skeleton className="h-[380px] w-full" />
                       </div>
                     ) : (
-                      <CodeMirror
+                      <LazyCodeEditor
                         value={jsonText}
+                        language="json"
                         height="415px"
-                        theme={theme === 'dark' ? oneDark : 'light'}
-                        extensions={JSON_EDITOR_EXTENSIONS}
+                        themeMode={theme}
                         onChange={(val) => {
                           setJsonDirty(true);
                           setJsonText(val);

@@ -158,11 +158,19 @@ export function OverviewPage() {
               <Bell className="h-3.5 w-3.5" /> Alertas Ativos
             </div>
             <div className="mt-1 font-mono text-lg font-bold tabular-nums">
-              {alertsQuery.isLoading ? '—' : firingCount}
+              {alertsQuery.isLoading || alertsQuery.isError ? '—' : firingCount}
             </div>
           </div>
-          <Badge variant={firingCount > 0 ? 'destructive' : 'success'}>
-            {firingCount > 0 ? 'Atenção' : 'Normal'}
+          <Badge
+            variant={
+              alertsQuery.isError
+                ? 'secondary'
+                : firingCount > 0
+                  ? 'destructive'
+                  : 'success'
+            }
+          >
+            {alertsQuery.isError ? 'Erro' : firingCount > 0 ? 'Atenção' : 'Normal'}
           </Badge>
         </Link>
 
@@ -175,23 +183,25 @@ export function OverviewPage() {
               <Box className="h-3.5 w-3.5" /> Pods K3s
             </div>
             <div className="mt-1 font-mono text-lg font-bold tabular-nums">
-              {k8sSummary ? `${k8sSummary.runningPods}/${k8sSummary.totalPods}` : '—'}
+              {k8sQuery.isError ? '—' : k8sSummary ? `${k8sSummary.runningPods}/${k8sSummary.totalPods}` : '—'}
             </div>
           </div>
           <Badge
             variant={
-              !k8sSummary
+              k8sQuery.isError || !k8sSummary
                 ? 'secondary'
                 : k8sSummary.failedPods > 0
                   ? 'destructive'
                   : 'success'
             }
           >
-            {!k8sSummary
-              ? 'Offline'
-              : k8sSummary.failedPods > 0
-                ? `${k8sSummary.failedPods} falha(s)`
-                : 'Saudável'}
+            {k8sQuery.isError
+              ? 'Erro'
+              : !k8sSummary
+                ? 'Offline'
+                : k8sSummary.failedPods > 0
+                  ? `${k8sSummary.failedPods} falha(s)`
+                  : 'Saudável'}
           </Badge>
         </Link>
 
@@ -204,11 +214,11 @@ export function OverviewPage() {
               <Package className="h-3.5 w-3.5" /> Pacotes APT
             </div>
             <div className="mt-1 font-mono text-lg font-bold tabular-nums">
-              {packagesQuery.isLoading ? '—' : `${upgradableCount} pend.`}
+              {packagesQuery.isLoading || packagesQuery.isError ? '—' : `${upgradableCount} pend.`}
             </div>
           </div>
-          <Badge variant={securityUpdates > 0 ? 'warning' : 'secondary'}>
-            {securityUpdates > 0 ? `${securityUpdates} seg.` : 'Em dia'}
+          <Badge variant={packagesQuery.isError ? 'secondary' : securityUpdates > 0 ? 'warning' : 'secondary'}>
+            {packagesQuery.isError ? 'Erro' : securityUpdates > 0 ? `${securityUpdates} seg.` : 'Em dia'}
           </Badge>
         </Link>
 
@@ -223,31 +233,37 @@ export function OverviewPage() {
             <div className="mt-1 truncate font-mono text-sm font-semibold">
               {backupsQuery.isLoading
                 ? '—'
-                : lastBackupRun
-                  ? lastBackupRun.policyName
-                  : backupsQuery.data?.s3.configured
-                    ? 'Sem execuções'
-                    : 'Não configurado'}
+                : backupsQuery.isError
+                  ? 'Indisponível'
+                  : lastBackupRun
+                    ? lastBackupRun.policyName
+                    : backupsQuery.data?.s3.configured
+                      ? 'Sem execuções'
+                      : 'Não configurado'}
             </div>
           </div>
           <Badge
             variant={
-              lastBackupRun?.status === 'success'
-                ? 'success'
-                : lastBackupRun?.status === 'error'
-                  ? 'destructive'
-                  : 'secondary'
+              backupsQuery.isError
+                ? 'secondary'
+                : lastBackupRun?.status === 'success'
+                  ? 'success'
+                  : lastBackupRun?.status === 'error'
+                    ? 'destructive'
+                    : 'secondary'
             }
           >
-            {lastBackupRun
-              ? lastBackupRun.status === 'success'
-                ? 'Sucesso'
-                : lastBackupRun.status === 'error'
-                  ? 'Erro'
-                  : 'Rodando'
-              : backupsQuery.data?.s3.configured
-                ? 'Pronto'
-                : 'Config'}
+            {backupsQuery.isError
+              ? 'Erro'
+              : lastBackupRun
+                ? lastBackupRun.status === 'success'
+                  ? 'Sucesso'
+                  : lastBackupRun.status === 'error'
+                    ? 'Erro'
+                    : 'Rodando'
+                : backupsQuery.data?.s3.configured
+                  ? 'Pronto'
+                  : 'Config'}
           </Badge>
         </Link>
       </div>

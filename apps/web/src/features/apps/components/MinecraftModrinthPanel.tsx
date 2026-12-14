@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Download, Loader2, PackagePlus, Search, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
@@ -33,6 +33,14 @@ export function MinecraftModrinthPanel({
   const [loader, setLoader] = useState(detectedLoader ?? '');
   const [results, setResults] = useState<MinecraftModrinthSearchResponse | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (detectedMcVersion) setGameVersion((prev) => prev || detectedMcVersion);
+  }, [detectedMcVersion]);
+
+  useEffect(() => {
+    if (detectedLoader) setLoader((prev) => prev || detectedLoader);
+  }, [detectedLoader]);
 
   const searchMutation = useMutation({
     mutationFn: () =>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   Box,
@@ -29,6 +29,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
 import { queryKeys } from '@/core/query/query-client';
+import { triggerBlobDownload } from '@/core/utils/download';
 import { cn } from '@/core/utils/cn';
 import { formatDateTime } from '@/core/utils/format';
 import { monitoringApi } from '../api/monitoring.api';
@@ -109,10 +110,15 @@ export function LogExplorerPage() {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao consultar logs unificados.'),
   });
 
-  // Auto-seleciona a primeira fonte disponível (ex: vmcontrol.service ou primeiro pod) ao carregar
+  const autoInitializedRef = useRef(false);
+  const queryPendingRef = useRef(false);
+  queryPendingRef.current = queryMutation.isPending;
+
+  // Auto-seleciona as 2 primeiras fontes apenas na carga inicial (nunca desfaz clique manual em "Limpar")
   useEffect(() => {
     const list = sourcesQuery.data?.sources ?? [];
-    if (list.length > 0 && selectedIds.length === 0) {
+    if (!autoInitializedRef.current && list.length > 0 && selectedIds.length === 0) {
+      autoInitializedRef.current = true;
       const initial = list.slice(0, 2).map((s) => s.id);
       setSelectedIds(initial);
       queryMutation.mutate({ sourceIds: initial });
@@ -120,11 +126,11 @@ export function LogExplorerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourcesQuery.data]);
 
-  // Auto-refresh opcional (10s)
+  // Auto-refresh opcional (10s) usando ref atual para evitar closure obsoleta de isPending
   useEffect(() => {
     if (!autoRefresh || selectedIds.length === 0) return;
     const id = window.setInterval(() => {
-      if (!queryMutation.isPending) {
+      if (!queryPendingRef.current) {
         queryMutation.mutate(undefined);
       }
     }, 10_000);
@@ -226,12 +232,10 @@ export function LogExplorerPage() {
     const blob = new Blob([content], {
       type: format === 'json' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `vmcontrol-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.${format}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(
+      blob,
+      `vmcontrol-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.${format}`,
+    );
   };
 
   return (

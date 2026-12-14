@@ -24,6 +24,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
+import { triggerBlobDownload } from '@/core/utils/download';
 import { formatDateTime } from '@/core/utils/format';
 import { overviewApi } from '@/features/overview/api/overview.api';
 
@@ -37,6 +38,7 @@ const SECTION_LABELS: Record<ConfigBundleSection, string> = {
   buckets: 'Conexões de Buckets S3',
   backups: 'Configurações & políticas de Backup S3/R2',
   cloudflare: 'Credenciais da API Cloudflare',
+  oci: 'Credenciais Oracle Cloud (OCI)',
 };
 
 function generatePassphrase(): string {
@@ -72,12 +74,7 @@ export function PanelConfigTransferTab({ isOwner }: { isOwner: boolean }) {
       const blob = new Blob([JSON.stringify(res.bundle, null, 2)], {
         type: 'application/json;charset=utf-8',
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = res.fileName;
-      a.click();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, res.fileName);
       toast.success(`Backup criptografado gerado: ${res.fileName}`);
     },
     onError: (err) =>
@@ -103,6 +100,7 @@ export function PanelConfigTransferTab({ isOwner }: { isOwner: boolean }) {
       if (summary.counts.buckets > 0) available.push('buckets');
       if (summary.counts.backupPolicies > 0 || summary.counts.hasBackupS3) available.push('backups');
       if (summary.counts.hasCloudflareApi) available.push('cloudflare');
+      if (summary.counts.hasOciConfig) available.push('oci');
       setSelectedSections(available);
       toast.success('Bundle descriptografado e validado! Selecione as seções abaixo para aplicar.');
     },
