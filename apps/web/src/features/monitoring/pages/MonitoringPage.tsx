@@ -1,4 +1,4 @@
-import { Activity, Bell, Globe, HardDrive, HeartPulse } from 'lucide-react';
+import { Activity, Bell, Globe, HardDrive, HeartPulse, PackageCheck } from 'lucide-react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Badge } from '@/components/ui/badge';
@@ -7,10 +7,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AlertsPanel } from '../components/AlertsPanel';
 import { DiskStoragePanel } from '../components/DiskStoragePanel';
 import { HealthChecksPanel } from '../components/HealthChecksPanel';
+import { ImageUpdatesPanel } from '../components/ImageUpdatesPanel';
 import { MetricsChartsPanel } from '../components/MetricsChartsPanel';
 import { useAlertsOverview } from '../hooks/use-monitoring';
 
-const VALID_TABS = new Set(['metrics', 'alerts', 'disk', 'network']);
+const VALID_TABS = new Set(['metrics', 'alerts', 'disk', 'network', 'images']);
 
 export function MonitoringPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -33,7 +34,7 @@ export function MonitoringPage() {
     <div>
       <PageHeader
         title="Monitoramento & Observabilidade"
-        description="Séries temporais, Disco I/O, CPU por núcleo, alertas proativos (Discord/Telegram/Webhook) e SLA HTTP."
+        description="Séries temporais, Disco I/O, alertas proativos (Discord/Slack/Telegram/ntfy/SMTP), SLA HTTP/TLS e Radar de Imagens."
         actions={
           <Button size="sm" variant="outline" asChild>
             <Link to="/domains">
@@ -67,6 +68,10 @@ export function MonitoringPage() {
             <HeartPulse className="h-3.5 w-3.5" />
             Health-Checks &amp; SLA
           </TabsTrigger>
+          <TabsTrigger value="images" className="gap-1.5">
+            <PackageCheck className="h-3.5 w-3.5" />
+            Radar de Imagens
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="metrics">
@@ -83,6 +88,10 @@ export function MonitoringPage() {
 
         <TabsContent value="network" className="space-y-4">
           <HealthChecksPanel />
+        </TabsContent>
+
+        <TabsContent value="images">
+          <ImageUpdatesPanel />
         </TabsContent>
       </Tabs>
     </div>
