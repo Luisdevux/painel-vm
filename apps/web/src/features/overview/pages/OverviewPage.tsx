@@ -4,6 +4,7 @@ import {
   ArchiveRestore,
   Bell,
   Box,
+  Coins,
   Cpu,
   Database,
   HardDrive,
@@ -33,6 +34,7 @@ import { backupsApi } from '@/features/backups/api/backups.api';
 import { hostApi } from '@/features/host/api/host.api';
 import { k8sApi } from '@/features/kubernetes/api/k8s.api';
 import { useAlertsOverview } from '@/features/monitoring/hooks/use-monitoring';
+import { formatOciCurrency, ociApi } from '@/features/oci/api/oci.api';
 import { useLatestMetrics, useSystemStatus } from '../hooks/use-overview';
 
 function MeterBar({ percent, tone = 'default' }: { percent: number; tone?: 'default' | 'auto' }) {
@@ -89,6 +91,11 @@ export function OverviewPage() {
     queryFn: backupsApi.getOverview,
     staleTime: 60_000,
   });
+  const ociSummaryQuery = useQuery({
+    queryKey: queryKeys.oci.summary,
+    queryFn: ociApi.getSummary,
+    staleTime: 300_000,
+  });
 
   const mongo = status?.services.mongodb;
   const firingCount = alertsQuery.data?.activeFiringCount ?? 0;
@@ -96,6 +103,7 @@ export function OverviewPage() {
   const securityUpdates = packagesQuery.data?.securityCount ?? 0;
   const upgradableCount = packagesQuery.data?.upgradableCount ?? 0;
   const lastBackupRun = backupsQuery.data?.runs[0] ?? null;
+  const ociSummary = ociSummaryQuery.data;
 
   return (
     <div className="space-y-6">
@@ -243,6 +251,48 @@ export function OverviewPage() {
           </Badge>
         </Link>
       </div>
+
+      {/* Banner discreto Oracle Cloud & Custos (exibido apenas quando OCI está integrado) */}
+      {ociSummary?.configured && (
+        <Link
+          to="/oracle"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-xs transition-colors hover:border-primary/40 hover:bg-accent/30"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <Coins className="h-4 w-4 shrink-0 text-primary" />
+            <div className="min-w-0">
+              <div className="font-medium text-foreground">
+                Oracle Cloud ({ociSummary.tenancyName || ociSummary.region || 'OCI'}) — Mês Atual
+              </div>
+              <div className="truncate font-mono text-[11px] text-muted-foreground">
+                {ociSummary.error
+                  ? ociSummary.error
+                  : `Projeção do mês: ${formatOciCurrency(ociSummary.projectedMonthCost, ociSummary.currency)}${ociSummary.topService ? ` · Maior uso: ${ociSummary.topService}` : ''}`}
+              </div>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="font-mono text-sm font-bold tabular-nums">
+              {ociSummary.error ? '—' : formatOciCurrency(ociSummary.currentMonthCost, ociSummary.currency)}
+            </span>
+            <Badge
+              variant={
+                ociSummary.error
+                  ? 'destructive'
+                  : ociSummary.isAlwaysFreeZero
+                    ? 'success'
+                    : 'warning'
+              }
+            >
+              {ociSummary.error
+                ? 'Erro OCI'
+                : ociSummary.isAlwaysFreeZero
+                  ? 'Always Free'
+                  : 'Cobrança PAYG'}
+            </Badge>
+          </div>
+        </Link>
+      )}
 
       {/* Métricas Principais */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">

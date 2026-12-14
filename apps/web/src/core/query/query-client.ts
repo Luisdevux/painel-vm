@@ -129,4 +129,9 @@ export const queryKeys = {
   snippets: {
     list: ['snippets', 'list'] as const,
   },
+  oci: {
+    config: ['oci', 'config'] as const,
+    summary: ['oci', 'summary'] as const,
+    costs: (range: string) => ['oci', 'costs', range] as const,
+  },
 };

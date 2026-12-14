@@ -48,6 +48,7 @@ const METRIC_LABELS: Record<AlertMetricType, string> = {
   systemd_unit_failed: 'Serviço Systemd Falho',
   cloudflare_down: 'Cloudflare Tunnel Offline',
   ssh_login: 'Novo Login SSH na VM',
+  oci_cost_threshold: 'Oracle Cloud: Custo Mensal (valor)',
 };
 
 const CHANNEL_LABELS: Record<AlertChannelType, string> = {

@@ -25,6 +25,11 @@ const DomainsCloudflarePage = lazy(() =>
     default: m.DomainsCloudflarePage,
   })),
 );
+const OracleCloudPage = lazy(() =>
+  import('@/features/oci/pages/OracleCloudPage').then((m) => ({
+    default: m.OracleCloudPage,
+  })),
+);
 const TerminalPage = lazy(() =>
   import('@/features/host/pages/TerminalPage').then((m) => ({ default: m.TerminalPage })),
 );
@@ -134,6 +139,7 @@ function RoutedContent() {
           <Route path="/monitoring" element={<MonitoringPage />} />
           <Route path="/logs" element={<LogExplorerPage />} />
           <Route path="/domains" element={<DomainsCloudflarePage />} />
+          <Route path="/oracle" element={<OracleCloudPage />} />
           <Route path="/host/terminal" element={<TerminalPage />} />
           <Route path="/host/processes" element={<ProcessesPage />} />
           <Route path="/host/services" element={<ServicesPage />} />
