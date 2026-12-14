@@ -1472,4 +1472,95 @@ describe('API Integration (Fase 1)', () => {
     expect(del.statusCode).toBe(200);
     expect(del.json()).toEqual({ ok: true });
   });
+
+  it('expõe Manutenção de Alertas, Radar de Imagens e Proxy Reverso protegendo mutações com PIN', async () => {
+    // Leitura sem PIN funciona com degradação graciosa
+    const imgOverview = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/monitoring/image-updates',
+    });
+    expect(imgOverview.statusCode).toBe(200);
+    expect(imgOverview.json()).toMatchObject({
+      summary: { total: 0, updatesAvailable: 0 },
+      items: [],
+    });
+
+    const proxyOverview = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/host/proxy/overview',
+    });
+    expect(proxyOverview.statusCode).toBe(200);
+    expect(proxyOverview.json()).toHaveProperty('available');
+    expect(Array.isArray(proxyOverview.json().engines)).toBe(true);
+
+    // Mutações exigem PIN
+    const blockedMaint = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/alerts/maintenance',
+      payload: { reason: 'Deploy teste', durationMinutes: 30, showOnStatusPage: true },
+    });
+    expect(blockedMaint.statusCode).toBe(403);
+    expect(blockedMaint.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedApply = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/image-updates/apply',
+      payload: {
+        source: 'k3s',
+        namespace: 'apps',
+        workloadKind: 'deployment',
+        workloadName: 'demo',
+        image: 'nginx:latest',
+      },
+    });
+    expect(blockedApply.statusCode).toBe(403);
+    expect(blockedApply.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedReload = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/proxy/reload',
+      payload: { engine: 'caddy' },
+    });
+    expect(blockedReload.statusCode).toBe(403);
+    expect(blockedReload.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    // Desbloqueia PIN e cria + remove janela de manutenção
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    const createdMaint = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/alerts/maintenance',
+      headers: { cookie: cookiePair },
+      payload: { reason: 'Janela de teste E2E', durationMinutes: 30, showOnStatusPage: true },
+    });
+    expect(createdMaint.statusCode).toBe(201);
+    const mwId = createdMaint.json().id as string;
+    expect(mwId).toBeTruthy();
+
+    const overviewWithMaint = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/monitoring/alerts',
+    });
+    expect(overviewWithMaint.statusCode).toBe(200);
+    expect(overviewWithMaint.json().activeMaintenance?.id).toBe(mwId);
+
+    const deletedMaint = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/monitoring/alerts/maintenance/${mwId}`,
+      headers: { cookie: cookiePair },
+    });
+    expect(deletedMaint.statusCode).toBe(200);
+    expect(deletedMaint.json()).toEqual({ ok: true });
+  });
 });

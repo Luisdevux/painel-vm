@@ -30,6 +30,7 @@ import { HostSystemService } from './application/host/host-system.service.js';
 import { NetworkSecurityService } from './application/host/network-security.service.js';
 import { PackagesPowerService } from './application/host/packages-power.service.js';
 import { ProcessService } from './application/host/process.service.js';
+import { ReverseProxyService } from './application/host/reverse-proxy.service.js';
 import { SystemdService } from './application/host/systemd.service.js';
 import { K8sClusterService } from './application/k8s/k8s-cluster.service.js';
 import { K8sConfigNetworkService } from './application/k8s/k8s-config-network.service.js';
@@ -44,6 +45,7 @@ import {
   extractOriginHost,
   HealthCheckService,
 } from './application/monitoring/health-check.service.js';
+import { ImageUpdatesService } from './application/monitoring/image-updates.service.js';
 import { LogExplorerService } from './application/monitoring/log-explorer.service.js';
 import { OciCostService } from './application/monitoring/oci-cost.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
@@ -83,10 +85,12 @@ import { registerFilesRoutes } from './presentation/routes/files.routes.js';
 import { registerGitRoutes, registerPublicWebhookRoutes } from './presentation/routes/git.routes.js';
 import { registerHealthRoutes } from './presentation/routes/health.routes.js';
 import { registerHostRoutes } from './presentation/routes/host.routes.js';
+import { registerImageUpdatesRoutes } from './presentation/routes/image-updates.routes.js';
 import { registerK8sRoutes } from './presentation/routes/k8s.routes.js';
 import { registerLogsRoutes } from './presentation/routes/logs.routes.js';
 import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
 import { registerOciRoutes } from './presentation/routes/oci.routes.js';
+import { registerProxyRoutes } from './presentation/routes/proxy.routes.js';
 import {
   registerMonitoringRoutes,
   registerPublicStatusRoutes,
@@ -144,6 +148,14 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   // Referência preenchida logo após instanciar HealthCheckService para o guard hermético de host
   let statusHostService: HealthCheckService | null = null;
   const adminOriginHost = extractOriginHost(env.PUBLIC_ORIGIN);
+  const adminOriginHostWithPort = (() => {
+    try {
+      return new URL(env.PUBLIC_ORIGIN).host.toLowerCase();
+    } catch {
+      return adminOriginHost;
+    }
+  })();
+  const isProdHttps = env.NODE_ENV === 'production' && isHttpsOrigin;
   const isolatedStatusRequests = new WeakSet<object>();
 
   /**
@@ -248,8 +260,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   await app.register(helmet, {
     frameguard: { action: 'deny' },
     referrerPolicy: { policy: 'no-referrer' },
-    hsts: isHttpsOrigin ? undefined : false,
-    crossOriginOpenerPolicy: isHttpsOrigin ? undefined : false,
+    hsts: isProdHttps ? undefined : false,
+    crossOriginOpenerPolicy: isProdHttps ? undefined : false,
     contentSecurityPolicy:
       env.NODE_ENV === 'production'
         ? {
@@ -259,8 +271,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
               styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
               fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
               imgSrc: ["'self'", 'data:', 'blob:'],
-              connectSrc: adminOriginHost
-                ? ["'self'", `${isHttpsOrigin ? 'wss' : 'ws'}://${adminOriginHost}`]
+              connectSrc: adminOriginHostWithPort
+                ? ["'self'", `${isHttpsOrigin ? 'wss' : 'ws'}://${adminOriginHostWithPort}`]
                 : ["'self'"],
               frameSrc: ["'self'", 'blob:'],
               workerSrc: ["'self'"],
@@ -280,9 +292,15 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     const pathname = request.url.split('?')[0] ?? '';
     if (pathname === '/api/public/status') {
       reply.header('Cache-Control', 'public, max-age=15');
+    } else if (/^\/api\/apps\/minecraft\/players\/[^/]+\/avatar$/.test(pathname)) {
+      if (!reply.getHeader('cache-control')) {
+        reply.header('Cache-Control', 'private, max-age=3600');
+      }
     } else if (pathname.startsWith('/api/')) {
       reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       reply.header('Pragma', 'no-cache');
+    } else if (pathname.startsWith('/assets/')) {
+      reply.header('Cache-Control', 'public, max-age=31536000, immutable');
     } else if (
       pathname === '/' ||
       pathname === '/index.html' ||
@@ -384,6 +402,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const cloudflareApiService = new CloudflareApiService(encryptedSettings);
   const ptyManager = new PtyManager(env.repoRoot);
   const processService = new ProcessService(runner);
+  const reverseProxyService = new ReverseProxyService(runner);
   const systemdService = new SystemdService(runner, env.PANEL_SERVICE_NAME);
   const cronService = new CronService(runner);
   const packagesPowerService = new PackagesPowerService(runner);
@@ -410,6 +429,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   });
   await healthCheckService.hydrateStatusPageConfig();
   statusHostService = healthCheckService;
+  let resetOciOnDbChange: (() => void) | null = null;
+  let resetMinecraftOnDbChange: (() => void) | null = null;
   const panelDatabase = new PanelDatabaseService(
     mongo,
     cryptoVault,
@@ -425,6 +446,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
         panelPreferences.reloadFromMongo(),
       ]);
       healthCheckService.resetAfterDatabaseChange();
+      resetOciOnDbChange?.();
+      resetMinecraftOnDbChange?.();
     },
   );
   const dockerClient = new DockerEngineClient(env.DOCKER_SOCKET_PATH);
@@ -481,6 +504,14 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     panelServiceName: env.PANEL_SERVICE_NAME,
   });
   const ociCostService = new OciCostService(encryptedSettings);
+  const imageUpdatesService = new ImageUpdatesService(
+    k8sProvider,
+    k8sWorkloads,
+    dockerClient,
+    dockerService,
+  );
+  resetOciOnDbChange = () => ociCostService.clearCache();
+  resetMinecraftOnDbChange = () => minecraftService.clearCache();
   const alertsService = new AlertsService({
     mongo,
     vault: encryptedSettings,
@@ -490,11 +521,13 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     systemd: systemdService,
     k8sWorkloads,
     networkSecurity: networkSecurityService,
+    hostSystem: hostSystemService,
     disk: diskService,
     docker: dockerService,
     oci: ociCostService,
     audit,
   });
+  healthCheckService.setMaintenanceProvider(() => alertsService.getActivePublicMaintenance());
   const panelConfigTransfer = new PanelConfigTransferService({
     vault: encryptedSettings,
     preferences: panelPreferences,
@@ -561,6 +594,10 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       alerts: alertsService,
       audit,
     });
+    await registerImageUpdatesRoutes(protectedApp, {
+      imageUpdates: imageUpdatesService,
+      audit,
+    });
     await registerOciRoutes(protectedApp, {
       oci: ociCostService,
       audit,
@@ -587,6 +624,10 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       packagesPower: packagesPowerService,
       networkSecurity: networkSecurityService,
       hostSystem: hostSystemService,
+      audit,
+    });
+    await registerProxyRoutes(protectedApp, {
+      reverseProxy: reverseProxyService,
       audit,
     });
     await registerGitRoutes(protectedApp, {
@@ -650,9 +691,13 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
 
     app.setNotFoundHandler((request, reply) => {
       const pathname = request.url.split('?')[0] ?? '';
+      const isStaticAssetPath =
+        pathname.startsWith('/assets/') ||
+        /\.(?:js|mjs|css|map|png|jpg|jpeg|svg|ico|webp|woff2?|json|webmanifest)$/i.test(pathname);
       if (
         pathname === '/api' ||
         pathname.startsWith('/api/') ||
+        isStaticAssetPath ||
         (request.method !== 'GET' && request.method !== 'HEAD')
       ) {
         void reply.status(404).send({ code: 'NOT_FOUND', message: 'Endpoint não encontrado.' });

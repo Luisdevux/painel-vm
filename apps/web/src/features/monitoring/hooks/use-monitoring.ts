@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type {
+  ApplyImageUpdateBody,
   CreateAlertChannelBody,
+  CreateAlertMaintenanceBody,
   CreateAlertRuleBody,
   CreateHealthCheckBody,
   DiskCleanupTarget,
@@ -47,6 +49,29 @@ export function useAlertsOverview() {
     queryKey: queryKeys.monitoring.alerts,
     queryFn: monitoringApi.getAlerts,
     refetchInterval: 20_000,
+  });
+}
+
+export function useImageUpdates(includeSystem = false) {
+  return useQuery({
+    queryKey: queryKeys.monitoring.imageUpdates(includeSystem),
+    queryFn: () => monitoringApi.getImageUpdates({ includeSystem }),
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useApplyImageUpdateMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ApplyImageUpdateBody) => monitoringApi.applyImageUpdate(body),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['monitoring', 'image-updates'] });
+      void qc.invalidateQueries({ queryKey: ['k8s'] });
+      void qc.invalidateQueries({ queryKey: ['docker'] });
+      toast.success(res.message);
+    },
+    onError: (err) =>
+      toast.error(err instanceof ApiClientError ? err.message : 'Falha ao aplicar atualização da imagem.'),
   });
 }
 
@@ -137,6 +162,30 @@ export function useAlertMutations() {
       toast.error(err instanceof ApiClientError ? err.message : 'Erro ao remover regra.'),
   });
 
+  const createMaintenance = useMutation({
+    mutationFn: (body: CreateAlertMaintenanceBody) => monitoringApi.createAlertMaintenance(body),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Janela de manutenção ativada — alertas silenciados no período.');
+    },
+    onError: (err) =>
+      toast.error(
+        err instanceof ApiClientError ? err.message : 'Erro ao ativar janela de manutenção.',
+      ),
+  });
+
+  const deleteMaintenance = useMutation({
+    mutationFn: (id: string) => monitoringApi.deleteAlertMaintenance(id),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Janela de manutenção encerrada.');
+    },
+    onError: (err) =>
+      toast.error(
+        err instanceof ApiClientError ? err.message : 'Erro ao encerrar janela de manutenção.',
+      ),
+  });
+
   return {
     evaluate,
     createChannel,
@@ -146,6 +195,8 @@ export function useAlertMutations() {
     createRule,
     updateRule,
     deleteRule,
+    createMaintenance,
+    deleteMaintenance,
   };
 }
 

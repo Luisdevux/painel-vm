@@ -1,8 +1,11 @@
 import type {
   AlertChannelTestResult,
   AlertChannelView,
+  AlertMaintenanceWindow,
   AlertRule,
   AlertsOverviewResponse,
+  ApplyImageUpdateBody,
+  ApplyImageUpdateResult,
   CloudflareAccessApp,
   CloudflareAccessAppsResponse,
   CloudflareAnalyticsRange,
@@ -15,6 +18,7 @@ import type {
   CloudflareTunnelStatus,
   CloudflareZoneSettings,
   CreateAlertChannelBody,
+  CreateAlertMaintenanceBody,
   CreateAlertRuleBody,
   CreateCloudflareDnsBody,
   CreateCloudflareFirewallRuleBody,
@@ -27,12 +31,18 @@ import type {
   HealthCheckHistoryResponse,
   HealthCheckListResponse,
   HealthCheckTargetView,
+  ImageUpdatesOverview,
   MetricsHistoryResponse,
   MetricsRange,
   PublishCloudflareAppBody,
   PublicStatusPageResponse,
   PurgeCloudflareCacheBody,
+  ReverseProxyActionResult,
+  ReverseProxyEngineName,
+  ReverseProxyFileResponse,
+  ReverseProxyOverview,
   SaveCloudflareApiConfigBody,
+  SaveReverseProxyFileBody,
   StatusPageConfig,
   StatusPageContext,
   StatusPagePublishBody,
@@ -135,7 +145,7 @@ export const monitoringApi = {
       body,
     ),
   deleteHealthCheck: (id: string) =>
-    apiClient.delete<{ ok: boolean }>(`/api/monitoring/health-checks/${id}`),
+    apiClient.delete<{ ok: boolean }>(`/api/monitoring/health-checks/${encodeURIComponent(id)}`),
   runHealthChecks: () => apiClient.post<HealthCheckListResponse>('/api/monitoring/health-checks/run'),
   getStatusPageConfig: () => apiClient.get<StatusPageConfig>('/api/monitoring/status-page/config'),
   getStatusPageContext: () =>
@@ -167,7 +177,36 @@ export const monitoringApi = {
     apiClient.patch<AlertRule>(`/api/monitoring/alerts/rules/${encodeURIComponent(id)}`, body),
   deleteAlertRule: (id: string) =>
     apiClient.delete<{ ok: boolean }>(`/api/monitoring/alerts/rules/${encodeURIComponent(id)}`),
+  createAlertMaintenance: (body: CreateAlertMaintenanceBody) =>
+    apiClient.post<AlertMaintenanceWindow>('/api/monitoring/alerts/maintenance', body),
+  deleteAlertMaintenance: (id: string) =>
+    apiClient.delete<{ ok: boolean }>(
+      `/api/monitoring/alerts/maintenance/${encodeURIComponent(id)}`,
+    ),
   getLogSources: () => apiClient.get<UnifiedLogSourcesResponse>('/api/logs/sources'),
   queryLogs: (body: UnifiedLogQueryBody) =>
     apiClient.post<UnifiedLogQueryResponse>('/api/logs/query', body),
+  getImageUpdates: (opts?: { force?: boolean; includeSystem?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (opts?.force) qs.set('force', 'true');
+    if (opts?.includeSystem) qs.set('includeSystem', 'true');
+    const query = qs.toString();
+    return apiClient.get<ImageUpdatesOverview>(
+      `/api/monitoring/image-updates${query ? `?${query}` : ''}`,
+    );
+  },
+  applyImageUpdate: (body: ApplyImageUpdateBody) =>
+    apiClient.post<ApplyImageUpdateResult>('/api/monitoring/image-updates/apply', body),
+  getReverseProxyOverview: () =>
+    apiClient.get<ReverseProxyOverview>('/api/host/proxy/overview'),
+  getReverseProxyFile: (engine: ReverseProxyEngineName, path: string) =>
+    apiClient.get<ReverseProxyFileResponse>(
+      `/api/host/proxy/file?engine=${encodeURIComponent(engine)}&path=${encodeURIComponent(path)}`,
+    ),
+  validateReverseProxy: (engine: ReverseProxyEngineName) =>
+    apiClient.post<ReverseProxyActionResult>('/api/host/proxy/validate', { engine }),
+  saveReverseProxyFile: (body: SaveReverseProxyFileBody) =>
+    apiClient.put<ReverseProxyActionResult>('/api/host/proxy/file', body),
+  reloadReverseProxy: (engine: ReverseProxyEngineName) =>
+    apiClient.post<ReverseProxyActionResult>('/api/host/proxy/reload', { engine }),
 };

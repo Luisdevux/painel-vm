@@ -1,9 +1,23 @@
 import { QueryClient } from '@tanstack/react-query';
+import { ApiClientError } from '@/core/api/api-client';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      retry: (failureCount, error) => {
+        if (failureCount >= 1) return false;
+        // Nunca repete erros determinísticos (4xx, PIN cancelado, upstream 502/503/504)
+        if (
+          error instanceof ApiClientError &&
+          ((error.status >= 400 && error.status < 500) ||
+            error.status === 502 ||
+            error.status === 503 ||
+            error.status === 504)
+        ) {
+          return false;
+        }
+        return true;
+      },
       refetchOnWindowFocus: false,
       staleTime: 4_000,
     },
@@ -13,6 +27,7 @@ export const queryClient = new QueryClient({
 export const queryKeys = {
   auth: {
     session: ['auth', 'session'] as const,
+    localStatus: ['auth', 'local-status'] as const,
     allowedEmails: ['auth', 'allowed-emails'] as const,
   },
   system: {
@@ -42,6 +57,8 @@ export const queryKeys = {
     statusPageConfig: ['monitoring', 'status-page', 'config'] as const,
     statusPageContext: ['monitoring', 'status-page', 'context'] as const,
     alerts: ['monitoring', 'alerts'] as const,
+    imageUpdates: (includeSystem: boolean) =>
+      ['monitoring', 'image-updates', includeSystem] as const,
     logSources: ['monitoring', 'logs', 'sources'] as const,
   },
   backups: {
@@ -72,6 +89,9 @@ export const queryKeys = {
     securityPosture: ['host', 'security-posture'] as const,
     systemInfo: ['host', 'system-info'] as const,
     dmesg: (onlyErrors: boolean) => ['host', 'dmesg', onlyErrors] as const,
+    proxyOverview: ['host', 'proxy', 'overview'] as const,
+    proxyFile: (engine: string, filePath: string) =>
+      ['host', 'proxy', 'file', engine, filePath] as const,
     gitRepos: ['host', 'git', 'repos'] as const,
     gitRepoDetails: (name: string) => ['host', 'git', 'repo', name] as const,
     gitWebhooks: ['host', 'git', 'webhooks'] as const,

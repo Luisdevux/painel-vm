@@ -17,3 +17,5 @@ export * from './schemas/deploy.schema.js';
 export * from './schemas/buckets.schema.js';
 export * from './schemas/logs.schema.js';
 export * from './schemas/oci.schema.js';
+export * from './schemas/image-updates.schema.js';
+export * from './schemas/proxy.schema.js';
