@@ -107,5 +107,55 @@ describe('oci-cost.service — agregação de custos e Guardião Always Free', (
     expect(isAlwaysFreeComputeShape('VM.Standard.A1.Flex')).toBe(true);
     expect(isAlwaysFreeComputeShape('VM.Standard.E2.1.Micro')).toBe(true);
     expect(isAlwaysFreeComputeShape('VM.Standard.E4.Flex')).toBe(false);
+    expect(isAlwaysFreeComputeShape('VM.GPU.A10.1')).toBe(false);
+    expect(isAlwaysFreeComputeShape('BM.GPU.A100-v2.8')).toBe(false);
+  });
+
+  it('arredonda totais de SKU após a soma e não soma Object Storage Requests na cota de GB', () => {
+    const agg = aggregateUsageItems({
+      defaultCurrency: 'USD',
+      dailyItems: [],
+      skuItems: [
+        {
+          service: 'Object Storage',
+          skuName: 'Object Storage - Requests',
+          unit: '10,000 Requests',
+          computedQuantity: 500,
+          computedAmount: 0.004,
+          currency: 'USD',
+        },
+        {
+          service: 'Object Storage',
+          skuName: 'Object Storage - Requests',
+          unit: '10,000 Requests',
+          computedQuantity: 500,
+          computedAmount: 0.004,
+          currency: 'USD',
+        },
+        {
+          service: 'Object Storage',
+          skuName: 'Object Storage - Storage',
+          unit: 'Gigabyte Storage Capacity Per Month',
+          computedQuantity: 5,
+          computedAmount: 0,
+          currency: 'USD',
+        },
+      ],
+    });
+
+    const reqSku = agg.bySku.find((s) => s.skuName === 'Object Storage - Requests');
+    expect(reqSku?.amount).toBe(0.01);
+
+    const quotas = buildAlwaysFreeQuotas(agg.bySku, {
+      instances: [],
+      volumes: [],
+      publicIps: [],
+      totalStorageGb: 0,
+      totalAmpereOcpus: 0,
+      totalAmpereMemoryGb: 0,
+      warnings: [],
+      permissionWarning: null,
+    });
+    expect(quotas.find((q) => q.id === 'object_storage')?.used).toBe(5);
   });
 });

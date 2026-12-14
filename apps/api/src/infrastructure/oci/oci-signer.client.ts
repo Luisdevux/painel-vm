@@ -167,7 +167,7 @@ export class OciRestClient {
     return this.credentials.tenancyOcid;
   }
 
-  async request<T>(params: {
+  async requestWithMeta<T>(params: {
     host: string;
     pathWithQuery: string;
     method?: 'GET' | 'POST';
@@ -175,7 +175,7 @@ export class OciRestClient {
     timeoutMs?: number;
     maxRetries?: number;
     retryBaseDelayMs?: number;
-  }): Promise<T> {
+  }): Promise<{ data: T; nextPage: string | null }> {
     const method = params.method ?? 'GET';
     const host = assertValidOciHost(params.host);
     const bodyStr = params.body !== undefined ? JSON.stringify(params.body) : undefined;
@@ -215,6 +215,7 @@ export class OciRestClient {
           body: method === 'POST' ? (bodyStr ?? '') : undefined,
           signal: AbortSignal.timeout(params.timeoutMs ?? 15_000),
         });
+        text = await res.text();
       } catch (err) {
         const cause =
           err instanceof Error && 'cause' in err
@@ -233,8 +234,6 @@ export class OciRestClient {
           `Falha de conexão com a Oracle Cloud (${host}): ${extra ? `${baseMsg} (${extra})` : baseMsg}`,
         );
       }
-
-      text = await res.text();
 
       if (res.status === 429 && attempt < maxRetries) {
         const retryAfterSec = Number(res.headers.get('retry-after') ?? '');
@@ -276,7 +275,29 @@ export class OciRestClient {
       throw new OciApiError(res.status, ociCode, `Oracle Cloud API HTTP ${res.status}: ${ociMsg}`);
     }
 
-    if (!text.trim()) return {} as T;
-    return JSON.parse(text) as T;
+    const nextPage = res.headers.get('opc-next-page')?.trim() || null;
+    if (!text.trim()) return { data: {} as T, nextPage };
+    try {
+      return { data: JSON.parse(text) as T, nextPage };
+    } catch {
+      throw new OciApiError(
+        502,
+        'INVALID_JSON',
+        `Resposta não-JSON recebida da Oracle Cloud (${host}): ${text.slice(0, 120)}`,
+      );
+    }
+  }
+
+  async request<T>(params: {
+    host: string;
+    pathWithQuery: string;
+    method?: 'GET' | 'POST';
+    body?: unknown;
+    timeoutMs?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
+  }): Promise<T> {
+    const { data } = await this.requestWithMeta<T>(params);
+    return data;
   }
 }

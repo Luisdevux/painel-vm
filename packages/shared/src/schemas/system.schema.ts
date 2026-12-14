@@ -147,6 +147,7 @@ export const ConfigBundleSectionSchema = z.enum([
   'buckets',
   'backups',
   'cloudflare',
+  'oci',
 ]);
 
 export const EncryptedConfigBundleSchema = z.object({
@@ -184,6 +185,7 @@ export const ConfigBundleSummarySchema = z.object({
     backupPolicies: z.number().int().nonnegative(),
     hasBackupS3: z.boolean(),
     hasCloudflareApi: z.boolean(),
+    hasOciConfig: z.boolean().optional(),
   }),
 });
 

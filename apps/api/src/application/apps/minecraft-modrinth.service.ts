@@ -68,6 +68,29 @@ export function assertAllowedModrinthCdnUrl(rawUrl: string): URL {
   return parsed;
 }
 
+const PLUGIN_LOADERS = new Set(['paper', 'spigot', 'purpur', 'bukkit', 'folia', 'velocity', 'waterfall', 'bungeecord']);
+const MOD_LOADERS = new Set(['forge', 'fabric', 'neoforge', 'quilt']);
+
+export function isModrinthPluginLoader(loader?: string | null): boolean {
+  return Boolean(loader && PLUGIN_LOADERS.has(loader.trim().toLowerCase()));
+}
+
+async function fetchModrinthSafe(
+  url: string,
+  init: RequestInit,
+  contextLabel: string,
+): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    throw new AppError(
+      502,
+      'COMMAND_FAILED',
+      `Falha de rede ao consultar ${contextLabel}: ${err instanceof Error ? err.message : 'timeout'}`,
+    );
+  }
+}
+
 export async function searchModrinthMods(params: {
   query: string;
   gameVersion?: string | null;
@@ -79,11 +102,12 @@ export async function searchModrinthMods(params: {
   const loader = params.loader?.trim().toLowerCase() || null;
   const limit = Math.max(1, Math.min(25, params.limit ?? 15));
 
-  const facets: string[][] = [['project_type:mod']];
+  const projectType = isModrinthPluginLoader(loader) ? 'plugin' : 'mod';
+  const facets: string[][] = [[`project_type:${projectType}`]];
   if (gameVersion && /^[0-9]+\.[0-9]+(\.[0-9]+)?$/.test(gameVersion)) {
     facets.push([`versions:${gameVersion}`]);
   }
-  if (loader && ['forge', 'fabric', 'neoforge', 'quilt', 'paper', 'spigot', 'purpur'].includes(loader)) {
+  if (loader && (MOD_LOADERS.has(loader) || PLUGIN_LOADERS.has(loader))) {
     facets.push([`categories:${loader}`]);
   }
 
@@ -93,11 +117,16 @@ export async function searchModrinthMods(params: {
     facets: JSON.stringify(facets),
   });
 
-  const res = await fetch(`${MODRINTH_API_BASE}/search?${qs.toString()}`, {
-    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
-    signal: AbortSignal.timeout(10_000),
-  });
+  const res = await fetchModrinthSafe(
+    `${MODRINTH_API_BASE}/search?${qs.toString()}`,
+    {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    },
+    'Modrinth API',
+  );
   if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
     throw new AppError(502, 'COMMAND_FAILED', `Modrinth API respondeu HTTP ${res.status}.`);
   }
   const data = (await res.json()) as ModrinthApiSearchResponse;
@@ -141,32 +170,44 @@ export async function downloadModrinthModJar(params: {
     throw new ValidationError('ID de projeto Modrinth inválido.');
   }
 
-  const projectRes = await fetch(`${MODRINTH_API_BASE}/project/${encodeURIComponent(projectId)}`, {
-    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
-    signal: AbortSignal.timeout(10_000),
-  });
+  const projectRes = await fetchModrinthSafe(
+    `${MODRINTH_API_BASE}/project/${encodeURIComponent(projectId)}`,
+    {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    },
+    'Modrinth API (projeto)',
+  );
   if (projectRes.status === 404) {
+    await projectRes.body?.cancel().catch(() => undefined);
     throw new NotFoundError('Projeto não encontrado no Modrinth.');
   }
   if (!projectRes.ok) {
+    await projectRes.body?.cancel().catch(() => undefined);
     throw new AppError(502, 'COMMAND_FAILED', `Falha ao consultar projeto Modrinth (HTTP ${projectRes.status}).`);
   }
   const projectData = (await projectRes.json()) as { title?: string; slug?: string };
 
   const qs = new URLSearchParams();
-  if (params.loader && ['forge', 'fabric', 'neoforge', 'quilt', 'paper', 'spigot', 'purpur'].includes(params.loader.toLowerCase())) {
-    qs.set('loaders', JSON.stringify([params.loader.toLowerCase()]));
+  const normalizedLoader = params.loader?.trim().toLowerCase() || '';
+  if (normalizedLoader && (MOD_LOADERS.has(normalizedLoader) || PLUGIN_LOADERS.has(normalizedLoader))) {
+    qs.set('loaders', JSON.stringify([normalizedLoader]));
   }
   if (params.gameVersion && /^[0-9]+\.[0-9]+(\.[0-9]+)?$/.test(params.gameVersion.trim())) {
     qs.set('game_versions', JSON.stringify([params.gameVersion.trim()]));
   }
 
   const versionsUrl = `${MODRINTH_API_BASE}/project/${encodeURIComponent(projectId)}/version${qs.toString() ? `?${qs.toString()}` : ''}`;
-  const versionsRes = await fetch(versionsUrl, {
-    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
-    signal: AbortSignal.timeout(10_000),
-  });
+  const versionsRes = await fetchModrinthSafe(
+    versionsUrl,
+    {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    },
+    'Modrinth API (versões)',
+  );
   if (!versionsRes.ok) {
+    await versionsRes.body?.cancel().catch(() => undefined);
     throw new AppError(502, 'COMMAND_FAILED', `Falha ao listar versões Modrinth (HTTP ${versionsRes.status}).`);
   }
   const versions = (await versionsRes.json()) as ModrinthVersion[];
@@ -191,19 +232,52 @@ export async function downloadModrinthModJar(params: {
   const downloadUrl = assertAllowedModrinthCdnUrl(chosenFile.url);
   const safeFileName = assertSafeModFileName(chosenFile.filename);
 
-  const fileRes = await fetch(downloadUrl.toString(), {
-    headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(60_000),
-  });
+  const fileRes = await fetchModrinthSafe(
+    downloadUrl.toString(),
+    {
+      headers: { 'User-Agent': USER_AGENT },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(60_000),
+    },
+    'CDN Modrinth',
+  );
+  if (fileRes.status >= 300 && fileRes.status < 400) {
+    await fileRes.body?.cancel().catch(() => undefined);
+    throw new AppError(502, 'COMMAND_FAILED', 'Redirecionamento fora do CDN oficial do Modrinth bloqueado por segurança.');
+  }
   if (!fileRes.ok) {
+    await fileRes.body?.cancel().catch(() => undefined);
     throw new AppError(502, 'COMMAND_FAILED', `Falha ao baixar arquivo do CDN Modrinth (HTTP ${fileRes.status}).`);
   }
 
-  const arrayBuf = await fileRes.arrayBuffer();
-  const buffer = Buffer.from(arrayBuf);
-  if (buffer.length > MAX_MOD_DOWNLOAD_BYTES) {
-    throw new ValidationError('Arquivo baixado excede o limite de segurança (256 MiB).');
+  const declaredLen = Number.parseInt(fileRes.headers.get('content-length') ?? '0', 10);
+  if (declaredLen > MAX_MOD_DOWNLOAD_BYTES) {
+    await fileRes.body?.cancel().catch(() => undefined);
+    throw new ValidationError('Arquivo excede o limite de segurança (256 MiB).');
   }
+
+  const chunks: Buffer[] = [];
+  let totalRead = 0;
+  if (fileRes.body) {
+    const reader = fileRes.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalRead += value.byteLength;
+          if (totalRead > MAX_MOD_DOWNLOAD_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            throw new ValidationError('Arquivo baixado excede o limite de segurança (256 MiB).');
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const buffer = Buffer.concat(chunks);
   if (buffer.length < 4 || !buffer.subarray(0, 4).equals(ZIP_MAGIC)) {
     throw new ValidationError('Arquivo baixado do Modrinth não possui assinatura ZIP/JAR válida.');
   }
@@ -294,7 +368,10 @@ export async function fetchMinecraftPlayerAvatarPng(nameOrUuid: string): Promise
         headers: { 'User-Agent': USER_AGENT },
         signal: AbortSignal.timeout(4_000),
       });
-      if (!res.ok) continue;
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        continue;
+      }
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length > 0 && buf.length <= 128 * 1024 && buf.subarray(0, 8).equals(PNG_MAGIC)) {
         if (avatarCache.size >= AVATAR_CACHE_MAX) {

@@ -61,7 +61,10 @@ async function fetchCloudflaredMetrics(host: string, port = 20241): Promise<Pars
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
     const res = await fetch(`http://${host}:${port}/metrics`, { signal: controller.signal });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
     const text = await res.text();
     return parseCloudflaredMetrics(text);
   } catch {

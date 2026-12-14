@@ -321,7 +321,7 @@ export class DockerComposeService {
         category: 'Cache / Fila',
         description: 'Redis 7 vinculado a 127.0.0.1, com persistência AOF, healthcheck e senha obrigatória.',
         defaultStackName: 'redis',
-        composeYaml: `services:\n  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    mem_limit: 256m\n    command: ["redis-server", "--appendonly", "yes", "--requirepass", "\${REDIS_PASSWORD:?Defina REDIS_PASSWORD no arquivo .env}"]\n    ports:\n      - "127.0.0.1:\${REDIS_PORT:-6379}:6379"\n    volumes:\n      - redisdata:/data\n    healthcheck:\n      test: ["CMD", "redis-cli", "ping"]\n      interval: 15s\n      timeout: 5s\n      retries: 5\nvolumes:\n  redisdata:\n`,
+        composeYaml: `services:\n  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    mem_limit: 256m\n    environment:\n      REDIS_PASSWORD: \${REDIS_PASSWORD:?Defina REDIS_PASSWORD no arquivo .env}\n    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \\"$$REDIS_PASSWORD\\""]\n    ports:\n      - "127.0.0.1:\${REDIS_PORT:-6379}:6379"\n    volumes:\n      - redisdata:/data\n    healthcheck:\n      test: ["CMD-SHELL", "REDISCLI_AUTH=\\"$$REDIS_PASSWORD\\" redis-cli ping | grep -q PONG"]\n      interval: 15s\n      timeout: 5s\n      retries: 5\nvolumes:\n  redisdata:\n`,
         defaultEnv: 'REDIS_PASSWORD=\nREDIS_PORT=6379\n',
       },
       {

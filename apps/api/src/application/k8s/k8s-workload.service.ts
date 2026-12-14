@@ -45,6 +45,10 @@ function sumPodUsage(containers: Array<{ usage: { cpu: string; memory: string } 
     if (memStr.endsWith('Ki')) memKi += Number.parseInt(memStr, 10) || 0;
     else if (memStr.endsWith('Mi')) memKi += (Number.parseInt(memStr, 10) || 0) * 1024;
     else if (memStr.endsWith('Gi')) memKi += Math.round((Number.parseFloat(memStr) || 0) * 1024 * 1024);
+    else if (memStr.endsWith('Ti')) memKi += Math.round((Number.parseFloat(memStr) || 0) * 1024 * 1024 * 1024);
+    else if (memStr.endsWith('K') || memStr.endsWith('k')) memKi += Math.round(((Number.parseFloat(memStr) || 0) * 1000) / 1024);
+    else if (memStr.endsWith('M')) memKi += Math.round(((Number.parseFloat(memStr) || 0) * 1_000_000) / 1024);
+    else if (memStr.endsWith('G')) memKi += Math.round(((Number.parseFloat(memStr) || 0) * 1_000_000_000) / 1024);
     else memKi += Math.round((Number.parseInt(memStr, 10) || 0) / 1024);
   }
 

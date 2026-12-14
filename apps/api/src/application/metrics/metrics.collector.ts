@@ -38,7 +38,7 @@ export class MetricsCollector {
   private liveTimer: NodeJS.Timeout | null = null;
   private flushTimer: NodeJS.Timeout | null = null;
   private latest: HostMetricSnapshot | null = null;
-  private collecting = false;
+  private collectingPromise: Promise<HostMetricSnapshot> | null = null;
   private readonly hostname = os.hostname();
 
   constructor(
@@ -49,6 +49,7 @@ export class MetricsCollector {
   ) {}
 
   async start(): Promise<void> {
+    if (this.collectTimer) return;
     await this.collectOnce().catch(() => undefined);
     this.collectTimer = setInterval(() => {
       // Quando há clientes no WebSocket ao vivo, liveTimer já coleta em alta frequência
@@ -101,11 +102,10 @@ export class MetricsCollector {
   }
 
   async collectOnce(): Promise<HostMetricSnapshot> {
-    if (this.collecting && this.latest) {
-      return this.latest;
+    if (this.collectingPromise) {
+      return this.latest ?? this.collectingPromise;
     }
-    this.collecting = true;
-    try {
+    this.collectingPromise = (async () => {
       const snapshot = await this.procReader.readSnapshot();
       this.latest = snapshot;
       this.ring.push(snapshot);
@@ -120,9 +120,10 @@ export class MetricsCollector {
         }
       }
       return snapshot;
-    } finally {
-      this.collecting = false;
-    }
+    })().finally(() => {
+      this.collectingPromise = null;
+    });
+    return this.collectingPromise;
   }
 
   async getLatest(): Promise<HostMetricSnapshot> {

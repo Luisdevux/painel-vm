@@ -156,32 +156,38 @@ export async function pingMinecraftServer(
 
     socket.setTimeout(timeoutMs);
 
-    socket.on('timeout', () => fail('Timeout ao consultar servidor Minecraft (SLP).'));
+    const finishFromParsedStatus = () => {
+      if (!parsedStatus) return false;
+      const motd = extractMotdFromDescription(parsedStatus.description);
+      finish({
+        online: true,
+        host,
+        port,
+        latencyMs: null,
+        versionName: parsedStatus.version?.name ?? null,
+        protocol: typeof parsedStatus.version?.protocol === 'number' ? parsedStatus.version.protocol : null,
+        motdRaw: motd.motdRaw,
+        motdPlain: motd.motdPlain,
+        playersOnline: parsedStatus.players?.online ?? 0,
+        playersMax: parsedStatus.players?.max ?? 0,
+        playersSample: (parsedStatus.players?.sample ?? [])
+          .filter((p): p is { name: string; id: string } => typeof p?.name === 'string')
+          .map((p) => ({ name: p.name, id: typeof p.id === 'string' ? p.id : '' })),
+        hasFavicon: typeof parsedStatus.favicon === 'string' && parsedStatus.favicon.startsWith('data:image/png'),
+        error: null,
+      });
+      return true;
+    };
+
+    socket.on('timeout', () => {
+      if (!finishFromParsedStatus()) {
+        fail('Timeout ao consultar servidor Minecraft (SLP).');
+      }
+    });
     socket.on('error', (err) => fail(err.message || 'Falha de conexão TCP com o servidor Minecraft.'));
     socket.on('close', () => {
-      if (!settled) {
-        if (parsedStatus) {
-          const motd = extractMotdFromDescription(parsedStatus.description);
-          finish({
-            online: true,
-            host,
-            port,
-            latencyMs: null,
-            versionName: parsedStatus.version?.name ?? null,
-            protocol: typeof parsedStatus.version?.protocol === 'number' ? parsedStatus.version.protocol : null,
-            motdRaw: motd.motdRaw,
-            motdPlain: motd.motdPlain,
-            playersOnline: parsedStatus.players?.online ?? 0,
-            playersMax: parsedStatus.players?.max ?? 0,
-            playersSample: (parsedStatus.players?.sample ?? [])
-              .filter((p): p is { name: string; id: string } => typeof p?.name === 'string')
-              .map((p) => ({ name: p.name, id: typeof p.id === 'string' ? p.id : '' })),
-            hasFavicon: typeof parsedStatus.favicon === 'string' && parsedStatus.favicon.startsWith('data:image/png'),
-            error: null,
-          });
-        } else {
-          fail('Conexão encerrada antes da resposta SLP.');
-        }
+      if (!settled && !finishFromParsedStatus()) {
+        fail('Conexão encerrada antes da resposta SLP.');
       }
     });
 

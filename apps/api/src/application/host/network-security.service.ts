@@ -27,7 +27,7 @@ import {
   assertSafeSshPublicKey,
   assertSafeUfwPort,
 } from '../../domain/policies/host-validators.js';
-import { isBlockedIpAddress } from '../../domain/policies/url-policy.js';
+import { assertSafeResolvedUrl, isBlockedIpAddress } from '../../domain/policies/url-policy.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
 export function parseSsOutput(stdout: string): ListeningPort[] {
@@ -764,6 +764,10 @@ export class NetworkSecurityService {
       throw new ValidationError(
         `Alvo bloqueado pela política anti-SSRF (loopback/metadados cloud): ${safeTarget}`,
       );
+    }
+    if (tool !== 'dig') {
+      const hostBracketed = safeTarget.includes(':') ? `[${safeTarget}]` : safeTarget;
+      await assertSafeResolvedUrl(`https://${hostBracketed}:${port ?? 443}`);
     }
     const started = performance.now();
 

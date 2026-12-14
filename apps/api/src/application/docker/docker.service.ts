@@ -464,17 +464,34 @@ export class DockerService {
 
     if (process.platform === 'linux') {
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
         const child = spawn('docker', ['login', server, '-u', body.username, '--password-stdin'], {
-          stdio: ['pipe', 'pipe', 'pipe'],
+          stdio: ['pipe', 'ignore', 'pipe'],
           env: buildSafeSubprocessEnv(),
         });
         let stderr = '';
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          child.kill('SIGTERM');
+          reject(new CommandFailedError('Timeout ao executar docker login (20s).'));
+        }, 20_000);
+        timer.unref?.();
+
         child.stderr?.on('data', (c: Buffer) => {
           stderr += c.toString('utf8');
         });
-        child.on('error', () => resolve()); // best-effort se CLI docker não existir
+        child.on('error', () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(); // best-effort se CLI docker não existir
+        });
         child.stdin?.on('error', () => undefined);
-        child.on('exit', (code) => {
+        child.on('close', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           if (code === 0) resolve();
           else reject(new CommandFailedError(stderr.trim() || `docker login falhou (exit ${code})`));
         });

@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import type { FastifyInstance } from 'fastify';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import { assertSafeAptPackageName } from '../../domain/policies/host-validators.js';
+import { buildSafeSubprocessEnv } from '../../infrastructure/os/command-runner.js';
 
 export interface HostPackagesWsDeps {
   audit: AuditService;
@@ -198,6 +199,14 @@ export async function registerHostPackagesWs(
         });
         currentChild = child;
         const timeoutHandle = setTimeout(() => {
+          if (child.pid) {
+            execFile(
+              'sudo',
+              ['-n', '--', 'kill', '-TERM', String(child.pid)],
+              { timeout: 3000, env: buildSafeSubprocessEnv() },
+              () => undefined,
+            );
+          }
           try {
             child.kill('SIGTERM');
           } catch {

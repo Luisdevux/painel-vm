@@ -189,8 +189,18 @@ export function extractPushMetadata(
 
 export class DeployWebhooksService {
   private readonly runningIds = new Set<string>();
+  private vaultWriteChain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: DeployWebhooksDeps) {}
+
+  private withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.vaultWriteChain.then(fn, fn);
+    this.vaultWriteChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
 
   private async loadWebhooks(): Promise<StoredDeployWebhook[]> {
     return this.deps.vault.getSecret<StoredDeployWebhook[]>(VAULT_WEBHOOKS_KEY, []);
@@ -205,12 +215,14 @@ export class DeployWebhooksService {
   }
 
   private async appendRun(run: DeployWebhookRun): Promise<void> {
-    const runs = await this.loadRuns();
-    runs.unshift(run);
-    if (runs.length > MAX_RUNS) {
-      runs.length = MAX_RUNS;
-    }
-    await this.deps.vault.setSecret(VAULT_RUNS_KEY, runs);
+    await this.withVaultLock(async () => {
+      const runs = await this.loadRuns();
+      runs.unshift(run);
+      if (runs.length > MAX_RUNS) {
+        runs.length = MAX_RUNS;
+      }
+      await this.deps.vault.setSecret(VAULT_RUNS_KEY, runs);
+    });
   }
 
   private toView(wh: StoredDeployWebhook): DeployWebhookView {
@@ -335,46 +347,58 @@ export class DeployWebhooksService {
   }
 
   async updateWebhook(id: string, body: UpdateDeployWebhookBody): Promise<DeployWebhookView> {
-    const list = await this.loadWebhooks();
-    const idx = list.findIndex((w) => w.id === id);
-    if (idx === -1) throw new NotFoundError('Webhook de auto-deploy não encontrado.');
-    const cur = list[idx]!;
+    return this.withVaultLock(async () => {
+      const list = await this.loadWebhooks();
+      const idx = list.findIndex((w) => w.id === id);
+      if (idx === -1) throw new NotFoundError('Webhook de auto-deploy não encontrado.');
+      const cur = list[idx]!;
 
-    const nextAction = body.postActionType ?? cur.postActionType;
-    const nextTargetRaw =
-      body.postActionTarget !== undefined ? body.postActionTarget : cur.postActionTarget;
-    const nextTarget = this.validatePostAction(nextAction, nextTargetRaw);
+      const nextAction = body.postActionType ?? cur.postActionType;
+      if (cur.postActionType === 'self_panel_update' && nextAction !== 'self_panel_update' && cur.repoName === '__self__') {
+        throw new ValidationError(
+          'Não é possível converter um webhook de auto-update do painel para outro tipo sem recriá-lo vinculado a um repositório.',
+        );
+      }
+      const nextTargetRaw =
+        body.postActionTarget !== undefined ? body.postActionTarget : cur.postActionTarget;
+      const nextTarget = this.validatePostAction(nextAction, nextTargetRaw);
 
-    const updated: StoredDeployWebhook = {
-      ...cur,
-      name: body.name ?? cur.name,
-      branch: body.branch ?? cur.branch,
-      enabled: body.enabled ?? cur.enabled,
-      postActionType: nextAction,
-      postActionTarget: nextTarget,
-    };
-    list[idx] = updated;
-    await this.saveWebhooks(list);
-    return this.toView(updated);
+      const updated: StoredDeployWebhook = {
+        ...cur,
+        name: body.name ?? cur.name,
+        repoName: nextAction === 'self_panel_update' ? '__self__' : cur.repoName,
+        branch: body.branch ?? cur.branch,
+        enabled: body.enabled ?? cur.enabled,
+        postActionType: nextAction,
+        postActionTarget: nextTarget,
+      };
+      list[idx] = updated;
+      await this.saveWebhooks(list);
+      return this.toView(updated);
+    });
   }
 
   async rotateSecret(id: string): Promise<RotateDeployWebhookSecretResponse> {
-    const list = await this.loadWebhooks();
-    const idx = list.findIndex((w) => w.id === id);
-    if (idx === -1) throw new NotFoundError('Webhook de auto-deploy não encontrado.');
-    const secret = crypto.randomBytes(32).toString('hex');
-    list[idx] = { ...list[idx]!, secret };
-    await this.saveWebhooks(list);
-    return { webhook: this.toView(list[idx]!), secret };
+    return this.withVaultLock(async () => {
+      const list = await this.loadWebhooks();
+      const idx = list.findIndex((w) => w.id === id);
+      if (idx === -1) throw new NotFoundError('Webhook de auto-deploy não encontrado.');
+      const secret = crypto.randomBytes(32).toString('hex');
+      list[idx] = { ...list[idx]!, secret };
+      await this.saveWebhooks(list);
+      return { webhook: this.toView(list[idx]!), secret };
+    });
   }
 
   async deleteWebhook(id: string): Promise<void> {
-    const list = await this.loadWebhooks();
-    const next = list.filter((w) => w.id !== id);
-    if (next.length === list.length) {
-      throw new NotFoundError('Webhook de auto-deploy não encontrado.');
-    }
-    await this.saveWebhooks(next);
+    return this.withVaultLock(async () => {
+      const list = await this.loadWebhooks();
+      const next = list.filter((w) => w.id !== id);
+      if (next.length === list.length) {
+        throw new NotFoundError('Webhook de auto-deploy não encontrado.');
+      }
+      await this.saveWebhooks(next);
+    });
   }
 
   async triggerManual(id: string, actorEmail: string, ip?: string): Promise<DeployWebhookRun> {
@@ -538,7 +562,7 @@ export class DeployWebhooksService {
         logLines.push(res.message);
       } else {
         logLines.push(`▶ git pull em ${wh.repoName} (branch ${ctx.branch})...`);
-        const pullRes = await this.deps.gitRepos.pullRepo(wh.repoName);
+        const pullRes = await this.deps.gitRepos.pullRepo(wh.repoName, ctx.branch);
         logLines.push(pullRes.output || 'git pull concluído.');
 
         if (wh.postActionType === 'systemd_restart' && wh.postActionTarget) {
@@ -585,19 +609,21 @@ export class DeployWebhooksService {
       output: logLines.join('\n').slice(0, MAX_OUTPUT_CHARS),
     };
 
-    const freshList = await this.loadWebhooks();
-    const idx = freshList.findIndex((item) => item.id === wh.id);
-    if (idx !== -1) {
-      freshList[idx] = {
-        ...freshList[idx]!,
-        lastTriggeredAt: startedAt,
-        lastStatus: status,
-        lastCommit: ctx.commitHash ?? freshList[idx]!.lastCommit,
-        lastDurationMs: durationMs,
-        totalRuns: freshList[idx]!.totalRuns + 1,
-      };
-      await this.saveWebhooks(freshList);
-    }
+    await this.withVaultLock(async () => {
+      const freshList = await this.loadWebhooks();
+      const idx = freshList.findIndex((item) => item.id === wh.id);
+      if (idx !== -1) {
+        freshList[idx] = {
+          ...freshList[idx]!,
+          lastTriggeredAt: startedAt,
+          lastStatus: status,
+          lastCommit: ctx.commitHash ?? freshList[idx]!.lastCommit,
+          lastDurationMs: durationMs,
+          totalRuns: freshList[idx]!.totalRuns + 1,
+        };
+        await this.saveWebhooks(freshList);
+      }
+    });
     await this.appendRun(run);
 
     await this.deps.audit

@@ -257,7 +257,7 @@ export class SystemdService {
       path: isCustom ? customPath : null,
       content,
       isCustom,
-      editable: !this.isPanelService(fullName),
+      editable: !this.isPanelService(fullName) && !PROTECTED_DELETE_UNITS.has(fullName.toLowerCase()),
     };
   }
 

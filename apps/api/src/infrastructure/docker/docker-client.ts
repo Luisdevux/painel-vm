@@ -170,7 +170,13 @@ export class DockerEngineClient {
       req.on('timeout', () => {
         req.destroy(new AppError(504, 'COMMAND_FAILED', 'Timeout na operação streaming do Docker.'));
       });
-      req.on('error', (err) => reject(new AppError(503, 'COMMAND_FAILED', err.message)));
+      req.on('error', (err) => {
+        if (err instanceof AppError) {
+          reject(err);
+          return;
+        }
+        reject(new AppError(503, 'COMMAND_FAILED', err.message));
+      });
       req.end();
     });
   }
@@ -222,7 +228,13 @@ export class DockerEngineClient {
       req.on('timeout', () => {
         req.destroy(new AppError(504, 'COMMAND_FAILED', 'Timeout ao ler logs do container Docker.'));
       });
-      req.on('error', (err) => reject(err));
+      req.on('error', (err) => {
+        if (err instanceof AppError) {
+          reject(err);
+          return;
+        }
+        reject(new AppError(503, 'COMMAND_FAILED', `Docker indisponível: ${err.message}`));
+      });
       req.end();
     });
   }

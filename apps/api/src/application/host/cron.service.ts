@@ -13,9 +13,14 @@ import {
 } from '../../domain/policies/host-validators.js';
 import { buildSafeSubprocessEnv, type CommandRunner } from '../../infrastructure/os/command-runner.js';
 
-const CRON_FIELD_PART = '[0-9*,/-]+';
+const CRON_NUM_FIELD = '[0-9*,/-]+';
+const CRON_MON_NAME = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)';
+const CRON_DOW_NAME = '(?:sun|mon|tue|wed|thu|fri|sat)';
+const CRON_MON_FIELD = `(?:${CRON_NUM_FIELD}|${CRON_MON_NAME}(?:-${CRON_MON_NAME})?(?:,${CRON_MON_NAME}(?:-${CRON_MON_NAME})?)*)`;
+const CRON_DOW_FIELD = `(?:${CRON_NUM_FIELD}|${CRON_DOW_NAME}(?:-${CRON_DOW_NAME})?(?:,${CRON_DOW_NAME}(?:-${CRON_DOW_NAME})?)*)`;
 const CRON_LINE_RE = new RegExp(
-  `^(#\\s*)?((?:@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))|(?:${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}\\s+${CRON_FIELD_PART}))\\s+(.+)$`,
+  `^(#\\s*)?((?:@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))|(?:${CRON_NUM_FIELD}\\s+${CRON_NUM_FIELD}\\s+${CRON_NUM_FIELD}\\s+${CRON_MON_FIELD}\\s+${CRON_DOW_FIELD}))\\s+(.+)$`,
+  'i',
 );
 
 export function parseCrontabLines(raw: string): CronJob[] {
@@ -81,16 +86,36 @@ export class CronService {
     const normalized = content.endsWith('\n') ? content : `${content}\n`;
 
     await new Promise<void>((resolve, reject) => {
-      const child = spawn('crontab', ['-'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let settled = false;
+      const child = spawn('crontab', ['-'], {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        env: buildSafeSubprocessEnv(),
+      });
       let stderr = '';
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill('SIGTERM');
+        reject(new Error('Timeout ao gravar crontab (10s).'));
+      }, 10_000);
+      timer.unref?.();
+
       child.stdin.on('error', () => {
         // Ignora EPIPE caso o crontab encerre antes de drenar stdin
       });
       child.stderr.on('data', (d: Buffer) => {
         stderr += d.toString('utf8');
       });
-      child.on('error', reject);
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
       child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (code === 0) resolve();
         else reject(new Error(stderr.trim() || `crontab falhou com código ${code}`));
       });

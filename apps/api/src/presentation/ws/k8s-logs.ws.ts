@@ -39,7 +39,12 @@ export async function registerK8sLogsWs(
 
     let closed = false;
     const abortControllers = new Set<AbortController>();
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
     const abortAll = () => {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
       for (const ctrl of abortControllers) {
         try {
           ctrl.abort();
@@ -50,12 +55,55 @@ export async function registerK8sLogsWs(
       abortControllers.clear();
     };
 
+    let alive = true;
+    heartbeat = setInterval(() => {
+      if (closed || socket.readyState !== 1) {
+        abortAll();
+        return;
+      }
+      if (!alive) {
+        closed = true;
+        abortAll();
+        try {
+          socket.terminate();
+        } catch {
+          // noop
+        }
+        return;
+      }
+      alive = false;
+      try {
+        socket.ping();
+      } catch {
+        closed = true;
+        abortAll();
+      }
+    }, 30_000);
+    heartbeat.unref();
+
+    socket.on('pong', () => {
+      alive = true;
+    });
     socket.on('close', () => {
+      closed = true;
+      abortAll();
+    });
+    socket.on('error', () => {
       closed = true;
       abortAll();
     });
 
     const { log, core, apps } = deps.provider.requireClients();
+
+    let streamDoneCount = 0;
+    let expectedStreams = 1;
+    const onStreamFinished = () => {
+      streamDoneCount += 1;
+      if (!closed && socket.readyState === 1 && streamDoneCount >= expectedStreams) {
+        sendJson({ type: 'end' });
+        socket.close(1000, 'Stream ended');
+      }
+    };
 
     const attachSingleStream = async (
       ns: string,
@@ -63,6 +111,7 @@ export async function registerK8sLogsWs(
       containerName: string,
       linePrefix = '',
     ): Promise<void> => {
+      if (closed || socket.readyState !== 1) return;
       const decoder = new StringDecoder('utf8');
       let partial = '';
       const emitText = (raw: string) => {
@@ -99,7 +148,13 @@ export async function registerK8sLogsWs(
         // Evita erro não tratado em Writable caso o cliente desconecte abruptamente
       });
 
-      let streamDoneCount = 0;
+      let finishedOnce = false;
+      const markDone = () => {
+        if (finishedOnce) return;
+        finishedOnce = true;
+        onStreamFinished();
+      };
+
       writer.on('pipe', (src: Readable) => {
         src.on('error', (err: Error) => {
           if (closed || err.name === 'AbortError') return;
@@ -109,15 +164,11 @@ export async function registerK8sLogsWs(
           });
           if (!linePrefix && socket.readyState === 1) {
             socket.close(1011, 'LOG_STREAM_ERROR');
+          } else {
+            markDone();
           }
         });
-        src.on('end', () => {
-          streamDoneCount += 1;
-          if (!linePrefix && !closed && socket.readyState === 1 && streamDoneCount === 1) {
-            sendJson({ type: 'end' });
-            socket.close(1000, 'Stream ended');
-          }
-        });
+        src.on('end', markDone);
       });
 
       const controller = await log.log(ns, podName, containerName, writer, {
@@ -179,21 +230,27 @@ export async function registerK8sLogsWs(
           })
           .slice(0, 8);
 
+        if (closed || socket.readyState !== 1) return;
+
         if (matchingPods.length === 0) {
           sendJson({ type: 'error', message: `Nenhum pod encontrado para ${kind}/${workloadName}.` });
           socket.close(1000, 'NO_PODS');
           return;
         }
 
+        const validPods = matchingPods.filter((p) => Boolean(p.metadata?.name));
+        expectedStreams = Math.max(1, validPods.length);
+
         sendJson({
           type: 'ready',
           ns,
           workload: workloadName,
-          pods: matchingPods.map((p) => p.metadata?.name ?? ''),
+          pods: validPods.map((p) => p.metadata?.name ?? ''),
         });
 
         await Promise.all(
-          matchingPods.map(async (p) => {
+          validPods.map(async (p) => {
+            if (closed || socket.readyState !== 1) return;
             const podName = p.metadata?.name ?? '';
             const containerName = p.spec?.containers?.[0]?.name ?? '';
             if (!podName) return;
@@ -204,6 +261,7 @@ export async function registerK8sLogsWs(
                 type: 'log',
                 data: `[${podName}] (indisponível: ${err instanceof Error ? err.message : 'erro'})\n`,
               });
+              onStreamFinished();
             }
           }),
         );

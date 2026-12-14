@@ -11,7 +11,7 @@ import type {
   SelfUpdateTriggerResponse,
 } from '@vmcontrol/shared';
 import { ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
-import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
+import { assertSafeHealthCheckUrl, assertSafeResolvedUrl } from '../../domain/policies/url-policy.js';
 import type { CommandRunner } from '../../infrastructure/os/command-runner.js';
 
 const SAFE_GIT_URL_RE = /^(https:\/\/|git@)[a-zA-Z0-9._:@/-]+$/;
@@ -228,14 +228,26 @@ export class GitReposService {
     };
   }
 
-  async pullRepo(name: string): Promise<CommandOutputResponse> {
+  async pullRepo(name: string, branch?: string): Promise<CommandOutputResponse> {
     const entry = this.resolveRepo(name);
     const started = performance.now();
-    const { stdout, stderr } = await this.runner.run(
-      'git',
-      ['-C', entry.absPath, 'pull', '--ff-only'],
-      { timeoutMs: 60_000 },
-    );
+    const cleanBranch = branch?.trim();
+    if (cleanBranch && (cleanBranch.startsWith('-') || !/^[A-Za-z0-9._/-]{1,120}$/.test(cleanBranch))) {
+      throw new ValidationError('Nome de branch inválido para git pull.');
+    }
+    if (cleanBranch) {
+      const curRes = await this.runner.run('git', ['-C', entry.absPath, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+        timeoutMs: 10_000,
+        allowNonZeroExit: true,
+      });
+      if (curRes.stdout.trim() !== cleanBranch) {
+        await this.runner.run('git', ['-C', entry.absPath, 'checkout', cleanBranch], { timeoutMs: 30_000 });
+      }
+    }
+    const pullArgs = cleanBranch
+      ? ['-C', entry.absPath, 'pull', '--ff-only', 'origin', cleanBranch]
+      : ['-C', entry.absPath, 'pull', '--ff-only'];
+    const { stdout, stderr } = await this.runner.run('git', pullArgs, { timeoutMs: 60_000 });
     return {
       ok: true,
       output: [stdout, stderr].filter(Boolean).join('\n').trim() || 'git pull concluído.',
@@ -268,12 +280,15 @@ export class GitReposService {
     }
     if (url.startsWith('https://')) {
       assertSafeHealthCheckUrl(url, { blockPrivateNetworks: true });
+      await assertSafeResolvedUrl(url, { blockPrivateNetworks: true });
     } else if (url.startsWith('git@')) {
       const hostMatch = /^git@([^:/]+):/.exec(url);
       if (!hostMatch?.[1]) {
         throw new ValidationError('Host SSH inválido na URL Git.');
       }
-      assertSafeHealthCheckUrl(`https://${hostMatch[1]}`, { blockPrivateNetworks: true });
+      const probeUrl = `https://${hostMatch[1]}`;
+      assertSafeHealthCheckUrl(probeUrl, { blockPrivateNetworks: true });
+      await assertSafeResolvedUrl(probeUrl, { blockPrivateNetworks: true });
     }
     const dest = path.resolve(this.rootReal, body.folderName);
     if (!dest.startsWith(this.rootReal + path.sep)) {
@@ -502,13 +517,13 @@ export class GitReposService {
         'set -euo pipefail',
         'trap \'rm -f "$0"\' EXIT',
         `cd "${this.selfRepoReal}"`,
-        'export NVM_DIR="$HOME/.nvm"',
+        'export NVM_DIR="${HOME:-/root}/.nvm"',
         'set +u; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; set -u',
         `git reset --hard "${targetCommit}"`,
         'echo "↩️ [rollback] Reinstalando dependências e recompilando commit $(git rev-parse --short HEAD)..."',
         'npm ci --no-audit --no-fund || npm install --no-audit --no-fund --no-save',
         'npm run build',
-        `sudo systemctl restart "${this.panelServiceName}"`,
+        `if [ "$(id -u)" -eq 0 ]; then systemctl restart "${this.panelServiceName}"; else sudo systemctl restart "${this.panelServiceName}"; fi`,
         'echo "✅ [rollback] Concluído!"',
       ].join('\n'),
       { encoding: 'utf8', mode: 0o700 },

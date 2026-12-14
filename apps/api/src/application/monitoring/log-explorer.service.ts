@@ -33,15 +33,21 @@ export interface LogExplorerDeps {
 
 const MAX_FILE_READ_BYTES = 256 * 1024;
 const ISO_PREFIX_RE = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(.*)$/;
-// Rejeita quantificadores aninhados clássicos que podem causar backtracking exponencial (ReDoS)
-const NESTED_QUANTIFIER_RE = /\([^)]*[+*?][^)]*\)[+*?]/;
+// Rejeita quantificadores aninhados, grupos aninhados repetidos ou alternâncias repetidas (ReDoS)
+const NESTED_QUANTIFIER_RE = /\([^)]*[+*?][^)]*\)(?:[+*?]|\{\d+,)/;
+const OVERLAPPING_ALT_QUANT_RE = /\([^)]*\|[^)]*\)(?:[+*]|\{\d+,)/;
+const NESTED_GROUP_QUANT_RE = /\([^()]*\([^()]*\)[^()]*\)(?:[+*?]|\{\d+,)/;
 
 export function compileSafeLogRegex(pattern: string): RegExp {
   const trimmed = pattern.trim();
   if (trimmed.length > 120) {
     throw new ValidationError('Expressão regular excede o limite de 120 caracteres.');
   }
-  if (NESTED_QUANTIFIER_RE.test(trimmed)) {
+  if (
+    NESTED_QUANTIFIER_RE.test(trimmed) ||
+    OVERLAPPING_ALT_QUANT_RE.test(trimmed) ||
+    NESTED_GROUP_QUANT_RE.test(trimmed)
+  ) {
     throw new ValidationError('Expressão regular bloqueada por risco de backtracking excessivo (ReDoS).');
   }
   try {
@@ -125,7 +131,12 @@ function readTailLines(filePath: string, maxLines: number): { lines: string[]; m
     const buf = Buffer.alloc(length);
     fs.readSync(fd, buf, 0, length, start);
     const text = buf.toString('utf8');
-    const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
+    const rawLines = text.split(/\r?\n/);
+    // Se começamos no meio do arquivo (> 256 KiB), descarta a primeira linha parcial truncada
+    if (start > 0 && rawLines.length > 1) {
+      rawLines.shift();
+    }
+    const lines = rawLines.filter((l) => l.length > 0);
     return {
       lines: lines.slice(-maxLines),
       mtimeIso: stat.mtime.toISOString(),
@@ -390,9 +401,12 @@ export class LogExplorerService {
       }
       const { lines, mtimeIso } = readTailLines(real, perSourceLimit);
       const label = path.basename(real);
-      const entries: UnifiedLogEntry[] = lines.map((line, i) => {
-        const parsed = parseTimestampedLine(line, mtimeIso);
-        return {
+      const entries: UnifiedLogEntry[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        const parsed = parseTimestampedLine(lines[i]!, mtimeIso);
+        const tsMs = Date.parse(parsed.ts);
+        if (Number.isFinite(tsMs) && tsMs < sinceMs) continue;
+        entries.push({
           id: `${sourceId}:${i}`,
           ts: parsed.ts,
           sourceId,
@@ -400,8 +414,8 @@ export class LogExplorerService {
           sourceLabel: label,
           level: detectLogLevel(parsed.message),
           message: parsed.message,
-        };
-      });
+        });
+      }
       return { label, entries };
     }
 

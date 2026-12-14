@@ -176,9 +176,17 @@ export async function detectServerLoaderAndVersion(serverDir: string): Promise<{
       loader = 'forge';
     }
 
+    // Tenta extrair versão de libraries/net/neoforged/neoforge/<ver> (ex: 21.1.x -> MC 1.21.1)
+    const neoforgeDir = path.join(serverDir, 'libraries', 'net', 'neoforged', 'neoforge');
+    if (fs.existsSync(neoforgeDir)) {
+      const vers = await fsp.readdir(neoforgeDir);
+      const match = vers.map((v) => /^(\d+\.\d+)(?:\.\d+)?/.exec(v)).find(Boolean);
+      if (match?.[1]) mcVersion = `1.${match[1]}`;
+    }
+
     // Tenta extrair versão de libraries/net/minecraftforge/forge/<mc>-<forge>
     const forgeDir = path.join(serverDir, 'libraries', 'net', 'minecraftforge', 'forge');
-    if (fs.existsSync(forgeDir)) {
+    if (!mcVersion && fs.existsSync(forgeDir)) {
       const vers = await fsp.readdir(forgeDir);
       const match = vers.map((v) => /^(\d+\.\d+(?:\.\d+)?)-/.exec(v)).find(Boolean);
       if (match?.[1]) mcVersion = match[1];

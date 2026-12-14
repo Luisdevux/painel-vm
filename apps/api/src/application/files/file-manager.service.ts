@@ -430,7 +430,8 @@ export class FileManagerService {
       return entry;
     });
     archive.on('error', () => {
-      // Evita crash por Unhandled 'error' event se algum arquivo interno falhar (ex.: EACCES em rootMode)
+      // Evita crash por Unhandled 'error' event e garante encerramento do stream HTTP em erro de leitura
+      if (!archive.destroyed) archive.destroy();
     });
     void archive.finalize().catch(() => undefined);
 
@@ -687,6 +688,9 @@ export class FileManagerService {
         if (src === dest) continue;
         if (body.action === 'move') {
           PathPolicy.assertSafeDeleteTarget(src, body.rootMode ? undefined : this.baseDir);
+          if (fs.existsSync(dest)) {
+            throw new ValidationError(`Destino já existe: ${path.basename(dest)}`);
+          }
           await fsp.rename(src, dest);
         } else {
           await fsp.cp(src, dest, { recursive: true, force: false, errorOnExist: true });

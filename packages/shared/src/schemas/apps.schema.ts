@@ -298,7 +298,8 @@ export const MinecraftPropertiesResponseSchema = z.object({
 });
 
 export const MinecraftPropertiesUpdateBodySchema = z.object({
-  entries: z.array(z.object({ key: z.string().min(1).max(128), value: z.string().max(1024) })),
+  entries: z.array(z.object({ key: z.string().min(1).max(128), value: z.string().max(1024) })).min(1),
+  merge: z.boolean().optional(),
 });
 
 export const MinecraftJsonConfigNameSchema = z.enum([

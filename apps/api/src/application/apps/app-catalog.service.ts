@@ -409,7 +409,7 @@ const CATALOG_SPECS: readonly CatalogRuntimeSpec[] = [
       ],
     },
     command: ['sh', '-c', 'exec redis-server --appendonly yes --requirepass "$REDIS_PASSWORD"'],
-    dockerHealthcheck: ['CMD', 'redis-cli', 'ping'],
+    dockerHealthcheck: ['CMD-SHELL', 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG'],
   },
   {
     item: {

@@ -20,12 +20,18 @@ describe('LogExplorerService — Regex seguro, severidade e leitura de arquivos 
     fs.mkdirSync(path.join(appsDir, 'demo-app'), { recursive: true });
     fs.mkdirSync(repoDir, { recursive: true });
 
+    const now = Date.now();
+    const recent1 = new Date(now - 5 * 60_000).toISOString();
+    const recent2 = new Date(now - 3 * 60_000).toISOString();
+    const recent3 = new Date(now - 1 * 60_000).toISOString();
+    const oldTs = new Date(now - 3 * 60 * 60_000).toISOString();
     fs.writeFileSync(
       path.join(appsDir, 'demo-app', 'app.log'),
       [
-        '2026-12-08T10:00:00Z INFO Servidor iniciado na porta 3000',
-        '2026-12-08T10:01:00Z WARN Latência acima do esperado (850ms)',
-        '2026-12-08T10:02:00Z ERROR Falha ao conectar no banco ECONNREFUSED',
+        `${oldTs} ERROR Erro antigo fora da janela ECONNREFUSED`,
+        `${recent1} INFO Servidor iniciado na porta 3000`,
+        `${recent2} WARN Latência acima do esperado (850ms)`,
+        `${recent3} ERROR Falha ao conectar no banco ECONNREFUSED`,
       ].join('\n'),
       'utf8',
     );

@@ -428,8 +428,12 @@ export class GuidedDeployService {
       labels,
     };
 
-    if (spec?.command) serviceObj.command = spec.command;
-    else if (spec?.args) serviceObj.command = spec.args;
+    // Escapa '$' como '$$' em command/healthcheck do Compose para que o runtime do container
+    // expanda variáveis do .env em vez de interpolá-las em texto puro no docker inspect
+    const escapeComposeDollar = (arr: string[]) => arr.map((s) => s.replace(/\$/g, '$$$$'));
+
+    if (spec?.command) serviceObj.command = escapeComposeDollar(spec.command);
+    else if (spec?.args) serviceObj.command = escapeComposeDollar(spec.args);
 
     const allEnv = [...envData.plainEnv, ...envData.secretEnv];
     if (allEnv.length > 0) {
@@ -442,7 +446,7 @@ export class GuidedDeployService {
 
     if (spec?.dockerHealthcheck) {
       serviceObj.healthcheck = {
-        test: spec.dockerHealthcheck,
+        test: escapeComposeDollar(spec.dockerHealthcheck),
         interval: '20s',
         timeout: '5s',
         retries: 5,

@@ -225,7 +225,17 @@ export function aggregateUsageItems(params: {
     }))
     .sort((a, b) => b.amount - a.amount || a.service.localeCompare(b.service));
 
-  const skuMap = new Map<string, OciSkuBreakdown>();
+  const skuMap = new Map<
+    string,
+    {
+      service: string;
+      skuName: string;
+      skuPartNumber: string | null;
+      quantityRaw: number;
+      unit: string;
+      amountRaw: number;
+    }
+  >();
   for (const item of params.skuItems) {
     if (item.currency && item.currency.trim()) {
       currency = item.currency.trim().toUpperCase();
@@ -243,25 +253,36 @@ export function aggregateUsageItems(params: {
 
     const existing = skuMap.get(key);
     if (existing) {
-      existing.amount = roundMoney(existing.amount + amt);
-      existing.quantity = roundMetric(existing.quantity + qty, 3);
-      existing.isAlwaysFree = existing.amount <= 0;
+      existing.amountRaw += amt;
+      existing.quantityRaw += qty;
     } else {
       skuMap.set(key, {
         service,
         skuName,
         skuPartNumber: item.skuPartNumber?.trim() || null,
-        quantity: roundMetric(qty, 3),
+        quantityRaw: qty,
         unit,
-        amount: roundMoney(amt),
-        isAlwaysFree: amt <= 0,
+        amountRaw: amt,
       });
     }
   }
 
-  const bySku = Array.from(skuMap.values()).sort(
-    (a, b) => b.amount - a.amount || b.quantity - a.quantity || a.skuName.localeCompare(b.skuName),
-  );
+  const bySku: OciSkuBreakdown[] = Array.from(skuMap.values())
+    .map((s) => {
+      const amount = roundMoney(s.amountRaw);
+      return {
+        service: s.service,
+        skuName: s.skuName,
+        skuPartNumber: s.skuPartNumber,
+        quantity: roundMetric(s.quantityRaw, 3),
+        unit: s.unit,
+        amount,
+        isAlwaysFree: s.amountRaw <= 0,
+      };
+    })
+    .sort(
+      (a, b) => b.amount - a.amount || b.quantity - a.quantity || a.skuName.localeCompare(b.skuName),
+    );
 
   return { currency, dailyPoints, byService, bySku, totalCost };
 }
@@ -282,10 +303,11 @@ export function buildAlwaysFreeQuotas(
   for (const sku of skuItems) {
     const name = `${sku.service} ${sku.skuName}`.toLowerCase();
     const unit = sku.unit.toLowerCase();
+    const isAmpereA1 = /\ba1\b/.test(name);
 
-    if (name.includes('a1') && (name.includes('ocpu') || unit.includes('ocpu'))) {
+    if (isAmpereA1 && (name.includes('ocpu') || unit.includes('ocpu'))) {
       ampereOcpuHours += sku.quantity;
-    } else if (name.includes('a1') && (name.includes('memory') || unit.includes('gigabyte hour'))) {
+    } else if (isAmpereA1 && (name.includes('memory') || unit.includes('gigabyte'))) {
       ampereGbHours += sku.quantity;
     } else if (name.includes('outbound data transfer')) {
       if (unit.includes('terabyte') || unit === 'tb') outboundEgressGb += sku.quantity * 1024;
@@ -293,8 +315,15 @@ export function buildAlwaysFreeQuotas(
       else outboundEgressGb += sku.quantity;
     } else if (name.includes('block volume') && name.includes('storage') && !name.includes('performance')) {
       blockStorageGbUsage += sku.quantity;
-    } else if (name.includes('object storage') && name.includes('storage')) {
-      objectStorageGb += sku.quantity;
+    } else if (
+      name.includes('object storage') &&
+      !name.includes('request') &&
+      !name.includes('retrieval') &&
+      !name.includes('archive') &&
+      (unit.includes('gb') || unit.includes('gigabyte') || unit.includes('tb') || unit.includes('terabyte'))
+    ) {
+      if (unit.includes('terabyte') || unit === 'tb') objectStorageGb += sku.quantity * 1024;
+      else objectStorageGb += sku.quantity;
     }
   }
 
@@ -400,6 +429,7 @@ function emptyResources(permissionWarning: string | null = null): OciResourcesIn
 export class OciCostService {
   private overviewCache = new Map<OciCostRange, { data: OciCostOverview; expiresAt: number }>();
   private inFlightByRange = new Map<OciCostRange, Promise<OciCostOverview>>();
+  private configGeneration = 0;
 
   constructor(private readonly vault: EncryptedSettingsService) {}
 
@@ -411,8 +441,10 @@ export class OciCostService {
     return this.vault.getSecret<StoredPendingKey | null>(VAULT_OCI_PENDING_KEY, null);
   }
 
-  private clearCache(): void {
+  clearCache(): void {
+    this.configGeneration += 1;
     this.overviewCache.clear();
+    this.inFlightByRange.clear();
   }
 
   async getPublicConfig(): Promise<OciConfigPublic> {
@@ -788,16 +820,51 @@ export class OciCostService {
       return existingInFlight;
     }
 
-    const task = this.fetchCostOverviewUncached(cfg, range).finally(() => {
-      this.inFlightByRange.delete(range);
+    const gen = this.configGeneration;
+    const task = this.fetchCostOverviewUncached(cfg, range, gen).finally(() => {
+      if (this.inFlightByRange.get(range) === task) {
+        this.inFlightByRange.delete(range);
+      }
     });
     this.inFlightByRange.set(range, task);
     return task;
   }
 
+  private async fetchUsagePaginated(
+    client: OciRestClient,
+    usageHost: string,
+    body: Record<string, unknown>,
+    maxPages = 5,
+  ): Promise<RawOciUsageResponse> {
+    const items: RawOciUsageItem[] = [];
+    let pageToken: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      const pathWithQuery: string = pageToken
+        ? `/20200107/usage?page=${encodeURIComponent(pageToken)}`
+        : '/20200107/usage';
+      const result: { data: RawOciUsageResponse; nextPage: string | null } =
+        await client.requestWithMeta<RawOciUsageResponse>({
+          host: usageHost,
+          pathWithQuery,
+          method: 'POST',
+          body,
+          timeoutMs: 20_000,
+        });
+      const { data, nextPage } = result;
+      if (Array.isArray(data.items)) {
+        items.push(...data.items);
+      }
+      if (!nextPage) break;
+      pageToken = nextPage;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return { items };
+  }
+
   private async fetchCostOverviewUncached(
     cfg: StoredOciConfig,
     range: OciCostRange,
+    gen: number,
   ): Promise<OciCostOverview> {
     const client = new OciRestClient(this.toCredentials(cfg));
     const usageHost = `usageapi.${cfg.region}.oci.oraclecloud.com`;
@@ -814,9 +881,10 @@ export class OciCostService {
           );
 
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    let subCallDegraded = false;
 
     // A OCI Usage API aplica rate-limit restrito por rajada (~2 req/s por usuário).
-    // Executamos as consultas ao usageapi sequencialmente com breve espaçamento,
+    // Executamos as consultas ao usageapi sequencialmente com breve espaçamento e paginação opc-next-page,
     // enquanto Budgets, IaaS Inventory e Identity rodam em paralelo em outros hosts OCI.
     const fetchUsageSequence = async (): Promise<{
       mtdDailyRes: RawOciUsageResponse;
@@ -824,80 +892,57 @@ export class OciCostService {
       prevMonthRes: RawOciUsageResponse;
       rangeDailyRes: RawOciUsageResponse | null;
     }> => {
-      const mtdDailyRes = await client.request<RawOciUsageResponse>({
-        host: usageHost,
-        pathWithQuery: '/20200107/usage',
-        method: 'POST',
-        body: {
-          tenantId: cfg.tenancyOcid,
-          timeUsageStarted: currentMonthStart,
-          timeUsageEnded: tomorrowMidnight,
-          granularity: 'DAILY',
-          queryType: 'COST',
-          groupBy: ['service'],
-        },
-        timeoutMs: 20_000,
+      const mtdDailyRes = await this.fetchUsagePaginated(client, usageHost, {
+        tenantId: cfg.tenancyOcid,
+        timeUsageStarted: currentMonthStart,
+        timeUsageEnded: tomorrowMidnight,
+        granularity: 'DAILY',
+        queryType: 'COST',
+        groupBy: ['service'],
       });
 
       await pause(300);
 
-      // queryType: 'COST' com groupBy ['service', 'skuName', 'unit'] retorna tanto
-      // computedAmount quanto computedQuantity, currency e unit em uma única chamada.
-      const mtdSkuRes = await client
-        .request<RawOciUsageResponse>({
-          host: usageHost,
-          pathWithQuery: '/20200107/usage',
-          method: 'POST',
-          body: {
-            tenantId: cfg.tenancyOcid,
-            timeUsageStarted: currentMonthStart,
-            timeUsageEnded: tomorrowMidnight,
-            granularity: 'MONTHLY',
-            queryType: 'COST',
-            groupBy: ['service', 'skuName', 'unit'],
-          },
-          timeoutMs: 20_000,
-        })
-        .catch(() => ({ items: [] as RawOciUsageItem[] }));
+      const mtdSkuRes = await this.fetchUsagePaginated(client, usageHost, {
+        tenantId: cfg.tenancyOcid,
+        timeUsageStarted: currentMonthStart,
+        timeUsageEnded: tomorrowMidnight,
+        granularity: 'MONTHLY',
+        queryType: 'COST',
+        groupBy: ['service', 'skuName', 'unit'],
+      }).catch(() => {
+        subCallDegraded = true;
+        return { items: [] as RawOciUsageItem[] };
+      });
 
       await pause(300);
 
-      const prevMonthRes = await client
-        .request<RawOciUsageResponse>({
-          host: usageHost,
-          pathWithQuery: '/20200107/usage',
-          method: 'POST',
-          body: {
-            tenantId: cfg.tenancyOcid,
-            timeUsageStarted: previousMonthStart,
-            timeUsageEnded: currentMonthStart,
-            granularity: 'MONTHLY',
-            queryType: 'COST',
-            groupBy: ['service'],
-          },
-          timeoutMs: 20_000,
-        })
-        .catch(() => ({ items: [] as RawOciUsageItem[] }));
+      const prevMonthRes = await this.fetchUsagePaginated(client, usageHost, {
+        tenantId: cfg.tenancyOcid,
+        timeUsageStarted: previousMonthStart,
+        timeUsageEnded: currentMonthStart,
+        granularity: 'MONTHLY',
+        queryType: 'COST',
+        groupBy: ['service'],
+      }).catch(() => {
+        subCallDegraded = true;
+        return { items: [] as RawOciUsageItem[] };
+      });
 
       let rangeDailyRes: RawOciUsageResponse | null = null;
       if (range !== 'mtd') {
         await pause(300);
-        rangeDailyRes = await client
-          .request<RawOciUsageResponse>({
-            host: usageHost,
-            pathWithQuery: '/20200107/usage',
-            method: 'POST',
-            body: {
-              tenantId: cfg.tenancyOcid,
-              timeUsageStarted: rangeStart,
-              timeUsageEnded: tomorrowMidnight,
-              granularity: 'DAILY',
-              queryType: 'COST',
-              groupBy: ['service'],
-            },
-            timeoutMs: 20_000,
-          })
-          .catch(() => ({ items: [] as RawOciUsageItem[] }));
+        rangeDailyRes = await this.fetchUsagePaginated(client, usageHost, {
+          tenantId: cfg.tenancyOcid,
+          timeUsageStarted: rangeStart,
+          timeUsageEnded: tomorrowMidnight,
+          granularity: 'DAILY',
+          queryType: 'COST',
+          groupBy: ['service'],
+        }).catch(() => {
+          subCallDegraded = true;
+          return { items: [] as RawOciUsageItem[] };
+        });
       }
 
       return { mtdDailyRes, mtdSkuRes, prevMonthRes, rangeDailyRes };
@@ -1005,7 +1050,12 @@ export class OciCostService {
       error: null,
     };
 
-    this.overviewCache.set(range, { data: overview, expiresAt: Date.now() + CACHE_TTL_MS });
+    // Só grava em cache se a configuração OCI não foi alterada/removida durante o fetch;
+    // se alguma subconsulta degradou (ex: 429 transitório), reduz TTL para 60s em vez de 15 min
+    if (this.configGeneration === gen) {
+      const ttl = subCallDegraded ? 60_000 : CACHE_TTL_MS;
+      this.overviewCache.set(range, { data: overview, expiresAt: Date.now() + ttl });
+    }
     return overview;
   }
 

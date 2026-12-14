@@ -140,16 +140,27 @@ export class CloudflareApiService {
   ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20_000);
+    timer.unref?.();
     try {
-      const res = await fetch(`${CF_API_BASE}${apiPath}`, {
-        method,
-        headers: {
-          Authorization: `Bearer ${cfg.apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: controller.signal,
-      });
+      let res: Response;
+      try {
+        res = await fetch(`${CF_API_BASE}${apiPath}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${cfg.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        throw new AppError(
+          isAbort ? 504 : 502,
+          'COMMAND_FAILED',
+          `Falha ao comunicar com a API Cloudflare: ${err instanceof Error ? err.message : 'erro de rede'}`,
+        );
+      }
       const json = (await res.json().catch(() => ({}))) as CfEnvelope<T>;
       if (!res.ok || !json.success) {
         const msg =

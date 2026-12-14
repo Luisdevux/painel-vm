@@ -132,7 +132,12 @@ export async function registerFilesTailWs(
           // noop
         }
         if (useSudo && pid) {
-          execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+          execFile(
+            'sudo',
+            ['-n', '--', 'kill', '-TERM', String(pid)],
+            { timeout: 3000, env: buildSafeSubprocessEnv() },
+            () => undefined,
+          );
         } else {
           try {
             child.kill('SIGTERM');
@@ -157,10 +162,21 @@ export async function registerFilesTailWs(
     }
 
     let alive = true;
-    const heartbeat = setInterval(() => {
-      if (closed) return;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    const fullCleanup = () => {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      cleanup();
+    };
+    heartbeat = setInterval(() => {
+      if (closed) {
+        fullCleanup();
+        return;
+      }
       if (!alive) {
-        cleanup();
+        fullCleanup();
         try {
           socket.terminate();
         } catch {
@@ -172,15 +188,10 @@ export async function registerFilesTailWs(
       try {
         socket.ping();
       } catch {
-        cleanup();
+        fullCleanup();
       }
     }, 30_000);
     heartbeat.unref();
-
-    const fullCleanup = () => {
-      clearInterval(heartbeat);
-      cleanup();
-    };
 
     socket.on('pong', () => {
       alive = true;

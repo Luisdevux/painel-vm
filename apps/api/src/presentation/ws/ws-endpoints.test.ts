@@ -45,7 +45,7 @@ function receiveFirstJsonMessage(url: string, timeoutMs = 5_000): Promise<Record
       reject(new Error(`Timeout aguardando mensagem WS de ${url}`));
     }, timeoutMs);
 
-    ws.once('message', (data) => {
+    ws.once('message', (data: Buffer | string) => {
       clearTimeout(timer);
       try {
         const parsed = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
@@ -57,7 +57,7 @@ function receiveFirstJsonMessage(url: string, timeoutMs = 5_000): Promise<Record
       }
     });
 
-    ws.once('error', (err) => {
+    ws.once('error', (err: Error) => {
       clearTimeout(timer);
       reject(err);
     });

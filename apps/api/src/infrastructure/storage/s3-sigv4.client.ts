@@ -511,6 +511,7 @@ export class S3SigV4Client {
     extraHeaders?: Record<string, string>;
     rootLevel?: boolean;
     timeoutMs?: number;
+    discardBody?: boolean;
   }): Promise<{ headers: Headers; buffer: () => Promise<Buffer>; text: () => Promise<string> }> {
     const { url, headers } = this.buildSignedRequest(opts);
     await assertSafeResolvedUrl(url);
@@ -545,6 +546,7 @@ export class S3SigV4Client {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
     let timerOwnedByBody = false;
     try {
       let res: Response;
@@ -573,7 +575,10 @@ export class S3SigV4Client {
         const detail = msgMatch?.[1] ?? errText.slice(0, 200);
         throw mapS3HttpError(res.status, detail || res.statusText);
       }
-      if (opts.method === 'HEAD') {
+      if (opts.method === 'HEAD' || opts.discardBody) {
+        if (opts.method !== 'HEAD') {
+          await res.body?.cancel().catch(() => undefined);
+        }
         return {
           headers: res.headers,
           buffer: async () => Buffer.alloc(0),
@@ -701,6 +706,7 @@ export class S3SigV4Client {
       body,
       contentType,
       timeoutMs: 300_000,
+      discardBody: true,
     });
   }
 
@@ -754,6 +760,7 @@ export class S3SigV4Client {
       method: 'DELETE',
       objectKey,
       timeoutMs: 25_000,
+      discardBody: true,
     });
   }
 }

@@ -69,6 +69,7 @@ const DEFAULT_POLICIES: BackupPolicy[] = [
 export interface MinecraftBackupBridge {
   getResolvedBackupSource: () => Promise<{ serverDir: string; worldDirs: string[] } | null>;
   executeRcon: (command: string) => Promise<unknown>;
+  withBackupLock?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 const MAX_IN_MEMORY_BACKUP_BYTES = 384 * 1024 * 1024; // 384 MiB (evita OOM com MemoryMax=1G)
@@ -76,7 +77,18 @@ const MAX_IN_MEMORY_BACKUP_BYTES = 384 * 1024 * 1024; // 384 MiB (evita OOM com 
 export class BackupService {
   private memoryRuns: BackupRun[] = [];
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  private schedulerTicking = false;
   private runningPolicies = new Set<string>();
+  private policyWriteChain: Promise<unknown> = Promise.resolve();
+
+  private withPolicyLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.policyWriteChain.then(fn, fn);
+    this.policyWriteChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
 
   constructor(
     private readonly vault: EncryptedSettingsService,
@@ -160,7 +172,7 @@ export class BackupService {
 
   private async getPolicies(): Promise<BackupPolicy[]> {
     const stored = await this.vault.getSecret<BackupPolicy[] | null>(VAULT_POLICIES_KEY, null);
-    return stored && stored.length > 0 ? stored : DEFAULT_POLICIES;
+    return Array.isArray(stored) ? stored : DEFAULT_POLICIES;
   }
 
   private async savePolicies(policies: BackupPolicy[]): Promise<void> {
@@ -259,41 +271,45 @@ export class BackupService {
       });
     }
 
-    const policies = await this.getPolicies();
-    const id = body.id?.trim() || `pol-${crypto.randomBytes(4).toString('hex')}`;
-    const existingIdx = policies.findIndex((p) => p.id === id);
-    const prev = existingIdx >= 0 ? policies[existingIdx]! : null;
+    return this.withPolicyLock(async () => {
+      const policies = await this.getPolicies();
+      const id = body.id?.trim() || `pol-${crypto.randomBytes(4).toString('hex')}`;
+      const existingIdx = policies.findIndex((p) => p.id === id);
+      const prev = existingIdx >= 0 ? policies[existingIdx]! : null;
 
-    const item: BackupPolicy = {
-      id,
-      name: body.name,
-      sourceType: body.sourceType,
-      sourcePath: body.sourceType === 'directory' ? body.sourcePath : '',
-      schedule: body.schedule,
-      hourUtc: body.hourUtc,
-      retentionCount: body.retentionCount,
-      encrypt: body.encrypt,
-      enabled: body.enabled,
-      lastRunAt: prev?.lastRunAt ?? null,
-      lastStatus: prev?.lastStatus ?? 'never',
-      lastError: prev?.lastError ?? null,
-    };
+      const item: BackupPolicy = {
+        id,
+        name: body.name,
+        sourceType: body.sourceType,
+        sourcePath: body.sourceType === 'directory' ? body.sourcePath : '',
+        schedule: body.schedule,
+        hourUtc: body.hourUtc,
+        retentionCount: body.retentionCount,
+        encrypt: body.encrypt,
+        enabled: body.enabled,
+        lastRunAt: prev?.lastRunAt ?? null,
+        lastStatus: prev?.lastStatus ?? 'never',
+        lastError: prev?.lastError ?? null,
+      };
 
-    const next =
-      existingIdx >= 0
-        ? policies.map((p, i) => (i === existingIdx ? item : p))
-        : [...policies, item];
-    await this.savePolicies(next);
-    return item;
+      const next =
+        existingIdx >= 0
+          ? policies.map((p, i) => (i === existingIdx ? item : p))
+          : [...policies, item];
+      await this.savePolicies(next);
+      return item;
+    });
   }
 
   async deletePolicy(id: string): Promise<void> {
-    const policies = await this.getPolicies();
-    const next = policies.filter((p) => p.id !== id);
-    if (next.length === policies.length) {
-      throw new NotFoundError(`Política de backup "${id}" não encontrada.`);
-    }
-    await this.savePolicies(next);
+    return this.withPolicyLock(async () => {
+      const policies = await this.getPolicies();
+      const next = policies.filter((p) => p.id !== id);
+      if (next.length === policies.length) {
+        throw new NotFoundError(`Política de backup "${id}" não encontrada.`);
+      }
+      await this.savePolicies(next);
+    });
   }
 
   async listRemoteObjects(): Promise<RemoteBackupObject[]> {
@@ -405,46 +421,52 @@ export class BackupService {
         rawBuffer = (await gzipAsync(dbBytes, { level: 6 })) as Buffer;
         ext = 'db.gz';
       } else if (policy.sourceType === 'minecraft-world') {
-        const mcSource = (await this.minecraftBridge?.getResolvedBackupSource()) ?? null;
-        const targetDir = mcSource?.serverDir ?? path.join(this.aplicacoesRoot, 'minecraft');
-        if (!fs.existsSync(targetDir)) {
-          throw new NotFoundError(`Diretório do servidor Minecraft não encontrado: ${targetDir}`);
-        }
-        const tarOut = path.join(os.tmpdir(), `vmc-bkp-${runId}.tar.gz`);
-        tmpFiles.push(tarOut);
+        const runMcBackup = async (): Promise<Buffer> => {
+          const mcSource = (await this.minecraftBridge?.getResolvedBackupSource()) ?? null;
+          const targetDir = mcSource?.serverDir ?? path.join(this.aplicacoesRoot, 'minecraft');
+          if (!fs.existsSync(targetDir)) {
+            throw new NotFoundError(`Diretório do servidor Minecraft não encontrado: ${targetDir}`);
+          }
+          const tarOut = path.join(os.tmpdir(), `vmc-bkp-${runId}.tar.gz`);
+          tmpFiles.push(tarOut);
 
-        const usedRcon = Boolean(this.minecraftBridge);
-        if (usedRcon) {
-          await this.minecraftBridge!.executeRcon('save-off').catch(() => undefined);
-          await this.minecraftBridge!.executeRcon('save-all flush').catch(() => undefined);
-          await new Promise((r) => setTimeout(r, 1500));
-        }
-        try {
-          const tarArgs =
-            mcSource && mcSource.worldDirs.length > 0
-              ? ['-czf', tarOut, '-C', targetDir, '--', ...mcSource.worldDirs]
-              : ['-czf', tarOut, '--exclude=./backups', '-C', targetDir, '.'];
-          const tarRes = await this.runner.run('tar', tarArgs, {
-            timeoutMs: 300_000,
-            allowNonZeroExit: true,
-          });
-          if ((tarRes.exitCode ?? 0) >= 2 || !fs.existsSync(tarOut)) {
+          const usedRcon = Boolean(this.minecraftBridge);
+          if (usedRcon) {
+            await this.minecraftBridge!.executeRcon('save-off').catch(() => undefined);
+            await this.minecraftBridge!.executeRcon('save-all flush').catch(() => undefined);
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          try {
+            const tarArgs =
+              mcSource && mcSource.worldDirs.length > 0
+                ? ['-czf', tarOut, '-C', targetDir, '--', ...mcSource.worldDirs]
+                : ['-czf', tarOut, '--exclude=./backups', '-C', targetDir, '.'];
+            const tarRes = await this.runner.run('tar', tarArgs, {
+              timeoutMs: 300_000,
+              allowNonZeroExit: true,
+            });
+            if ((tarRes.exitCode ?? 0) >= 2 || !fs.existsSync(tarOut)) {
+              throw new ValidationError(
+                `Falha ao compactar mundo Minecraft (tar exit ${tarRes.exitCode ?? 'unknown'}).`,
+              );
+            }
+          } finally {
+            if (usedRcon) {
+              await this.minecraftBridge!.executeRcon('save-on').catch(() => undefined);
+            }
+          }
+          const st = await fsp.stat(tarOut);
+          if (st.size > MAX_IN_MEMORY_BACKUP_BYTES) {
             throw new ValidationError(
-              `Falha ao compactar mundo Minecraft (tar exit ${tarRes.exitCode ?? 'unknown'}).`,
+              `Arquivo compactado (${Math.round(st.size / (1024 * 1024))} MiB) excede o limite seguro de upload em memória (${Math.round(MAX_IN_MEMORY_BACKUP_BYTES / (1024 * 1024))} MiB). Use o backup local no Hub Minecraft.`,
             );
           }
-        } finally {
-          if (usedRcon) {
-            await this.minecraftBridge!.executeRcon('save-on').catch(() => undefined);
-          }
-        }
-        const st = await fsp.stat(tarOut);
-        if (st.size > MAX_IN_MEMORY_BACKUP_BYTES) {
-          throw new ValidationError(
-            `Arquivo compactado (${Math.round(st.size / (1024 * 1024))} MiB) excede o limite seguro de upload em memória (${Math.round(MAX_IN_MEMORY_BACKUP_BYTES / (1024 * 1024))} MiB). Use o backup local no Hub Minecraft.`,
-          );
-        }
-        rawBuffer = await fsp.readFile(tarOut);
+          return fsp.readFile(tarOut);
+        };
+
+        rawBuffer = this.minecraftBridge?.withBackupLock
+          ? await this.minecraftBridge.withBackupLock(runMcBackup)
+          : await runMcBackup();
         ext = 'tar.gz';
       } else {
         const targetDir = PathPolicy.resolveSafePath({
@@ -596,30 +618,36 @@ export class BackupService {
   }
 
   private async tickScheduler(): Promise<void> {
-    const cfg = await this.getStoredS3();
-    if (!cfg || !cfg.enabled) return;
-    const policies = await this.getPolicies();
-    const now = new Date();
+    if (this.schedulerTicking) return;
+    this.schedulerTicking = true;
+    try {
+      const cfg = await this.getStoredS3();
+      if (!cfg || !cfg.enabled) return;
+      const policies = await this.getPolicies();
+      const now = new Date();
 
-    for (const p of policies) {
-      if (!p.enabled || p.schedule === 'manual') continue;
-      if (this.runningPolicies.has(p.id)) continue;
+      for (const p of policies) {
+        if (!p.enabled || p.schedule === 'manual') continue;
+        if (this.runningPolicies.has(p.id)) continue;
 
-      const lastMs = p.lastRunAt ? Date.parse(p.lastRunAt) : 0;
-      const elapsedHours = lastMs > 0 ? (now.getTime() - lastMs) / (1000 * 60 * 60) : Infinity;
+        const lastMs = p.lastRunAt ? Date.parse(p.lastRunAt) : 0;
+        const elapsedHours = lastMs > 0 ? (now.getTime() - lastMs) / (1000 * 60 * 60) : Infinity;
 
-      let due = false;
-      if (p.schedule === 'every6h') {
-        due = elapsedHours >= 6;
-      } else if (p.schedule === 'daily') {
-        due = now.getUTCHours() === p.hourUtc && elapsedHours >= 20;
-      } else if (p.schedule === 'weekly') {
-        due = now.getUTCDay() === 0 && now.getUTCHours() === p.hourUtc && elapsedHours >= 144;
+        let due = false;
+        if (p.schedule === 'every6h') {
+          due = elapsedHours >= 6;
+        } else if (p.schedule === 'daily') {
+          due = now.getUTCHours() === p.hourUtc && elapsedHours >= 20;
+        } else if (p.schedule === 'weekly') {
+          due = now.getUTCDay() === 0 && now.getUTCHours() === p.hourUtc && elapsedHours >= 144;
+        }
+
+        if (due) {
+          await this.runPolicy(p.id).catch(() => undefined);
+        }
       }
-
-      if (due) {
-        await this.runPolicy(p.id).catch(() => undefined);
-      }
+    } finally {
+      this.schedulerTicking = false;
     }
   }
 
@@ -629,11 +657,13 @@ export class BackupService {
     lastRunAt: string,
     lastError: string | null,
   ): Promise<void> {
-    const policies = await this.getPolicies();
-    const next = policies.map((p) =>
-      p.id === policyId ? { ...p, lastStatus: status, lastRunAt, lastError } : p,
-    );
-    await this.savePolicies(next);
+    await this.withPolicyLock(async () => {
+      const policies = await this.getPolicies();
+      const next = policies.map((p) =>
+        p.id === policyId ? { ...p, lastStatus: status, lastRunAt, lastError } : p,
+      );
+      await this.savePolicies(next);
+    });
   }
 
   private async recordRun(run: BackupRun): Promise<void> {

@@ -47,6 +47,7 @@ interface DecryptedBundlePayload {
     policies: unknown[];
   };
   cloudflareApi?: unknown | null;
+  ociConfig?: unknown | null;
 }
 
 export interface PanelConfigTransferDeps {
@@ -99,6 +100,7 @@ export class PanelConfigTransferService {
           : 0,
         hasBackupS3: Boolean(payload.backups?.s3),
         hasCloudflareApi: Boolean(payload.cloudflareApi),
+        hasOciConfig: Boolean(payload.ociConfig),
       },
     };
   }
@@ -119,6 +121,7 @@ export class PanelConfigTransferService {
       backupS3Raw,
       backupPoliciesRaw,
       cloudflareRaw,
+      ociRaw,
     ] = await Promise.all([
       this.deps.preferences.get(),
       this.deps.healthChecks.getStatusPageConfig(),
@@ -130,6 +133,7 @@ export class PanelConfigTransferService {
       includeSecrets ? this.deps.vault.getSecret<unknown | null>('backups:s3', null) : Promise.resolve(null),
       this.deps.vault.getSecret<unknown[]>('backups:policies', []),
       includeSecrets ? this.deps.vault.getSecret<unknown | null>('cloudflare:api', null) : Promise.resolve(null),
+      includeSecrets ? this.deps.vault.getSecret<unknown | null>('oci.config.v1', null) : Promise.resolve(null),
     ]);
 
     const payload: DecryptedBundlePayload = {
@@ -155,6 +159,7 @@ export class PanelConfigTransferService {
         policies: backupPoliciesRaw,
       },
       cloudflareApi: cloudflareRaw,
+      ociConfig: ociRaw,
     };
 
     const salt = crypto.randomBytes(32);
@@ -302,6 +307,11 @@ export class PanelConfigTransferService {
     if (chosen.has('cloudflare') && payload.cloudflareApi) {
       await this.deps.vault.setSecret('cloudflare:api', payload.cloudflareApi);
       restored.cloudflare = 'Configuração da API Cloudflare restaurada';
+    }
+
+    if (chosen.has('oci') && payload.ociConfig) {
+      await this.deps.vault.setSecret('oci.config.v1', payload.ociConfig);
+      restored.oci = 'Configuração da Oracle Cloud (OCI) restaurada';
     }
 
     return { ok: true, restored };

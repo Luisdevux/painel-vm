@@ -462,48 +462,80 @@ export class K8sClusterService {
     const fileName = `k3s-state-backup-${stamp}-${suffix}.db`;
     const filePath = path.join(os.tmpdir(), fileName);
 
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const child = spawn('sudo', ['-n', '--', '/usr/bin/python3', helperPath, K3S_SQLITE_PATH, filePath], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: buildSafeSubprocessEnv(),
+    const cleanupPartial = () => {
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        // noop
+      }
+    };
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const child = spawn('sudo', ['-n', '--', '/usr/bin/python3', helperPath, K3S_SQLITE_PATH, filePath], {
+          stdio: ['ignore', 'ignore', 'pipe'],
+          env: buildSafeSubprocessEnv(),
+        });
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          if (child.pid) {
+            spawn('sudo', ['-n', '--', 'kill', '-TERM', String(child.pid)], {
+              stdio: 'ignore',
+              env: buildSafeSubprocessEnv(),
+            }).unref();
+          }
+          child.kill('SIGTERM');
+          reject(new Error('Timeout (60s) ao gerar backup do datastore SQLite do K3s.'));
+        }, 60_000);
+        timer.unref();
+        let stderr = '';
+        child.stderr?.on('data', (c: Buffer) => {
+          if (stderr.length < 16_000) stderr += c.toString('utf8');
+        });
+        child.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.on('close', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (code === 0) resolve();
+          else reject(new Error(stderr.trim() || `Backup SQLite K3s falhou (exit ${code})`));
+        });
       });
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        child.kill('SIGTERM');
-        reject(new Error('Timeout (60s) ao gerar backup do datastore SQLite do K3s.'));
-      }, 60_000);
-      timer.unref();
-      let stderr = '';
-      child.stderr?.on('data', (c: Buffer) => {
-        if (stderr.length < 16_000) stderr += c.toString('utf8');
-      });
-      child.on('error', (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(err);
-      });
-      child.on('exit', (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (code === 0) resolve();
-        else reject(new Error(stderr.trim() || `Backup SQLite K3s falhou (exit ${code})`));
-      });
-    });
+    } catch (err) {
+      cleanupPartial();
+      throw err;
+    }
 
     return { filePath, fileName };
   }
 
   readKubeconfigRaw(kubeconfigPath: string): string {
-    const resolved = kubeconfigPath.startsWith('~/')
-      ? path.join(os.homedir(), kubeconfigPath.slice(2))
-      : kubeconfigPath;
-    if (!fs.existsSync(resolved)) {
-      throw new NotFoundError(`Kubeconfig não encontrado em ${resolved}.`);
+    const providerPath = this.provider.getResolvedKubeconfigPath();
+    const fallbackCandidates = [
+      providerPath && providerPath !== 'in-cluster' ? providerPath : null,
+      kubeconfigPath.startsWith('~/')
+        ? path.join(os.homedir(), kubeconfigPath.slice(2))
+        : kubeconfigPath,
+      '/etc/rancher/k3s/k3s.yaml',
+    ].filter((p): p is string => Boolean(p));
+
+    for (const candidate of fallbackCandidates) {
+      if (fs.existsSync(candidate)) {
+        try {
+          fs.accessSync(candidate, fs.constants.R_OK);
+          return fs.readFileSync(candidate, 'utf8');
+        } catch {
+          // tenta próximo candidato legível
+        }
+      }
     }
-    return fs.readFileSync(resolved, 'utf8');
+    throw new NotFoundError(`Kubeconfig legível não encontrado em ${fallbackCandidates[0] ?? kubeconfigPath}.`);
   }
 }

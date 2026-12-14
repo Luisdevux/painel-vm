@@ -493,6 +493,13 @@ export class BucketsService {
   ): Promise<{ buffer: Buffer; fileName: string; contentType: string; sizeBytes: number }> {
     const { client } = await this.requireConnection(connectionId);
     const key = sanitizeObjectKey(rawKey);
+    const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024; // 256 MiB (protege contra OOM no limite de 1G da API)
+    const head = await client.headObject(key).catch(() => null);
+    if (head && head.sizeBytes > MAX_DOWNLOAD_BYTES) {
+      throw new ValidationError(
+        `Objeto muito grande (${Math.round(head.sizeBytes / (1024 * 1024))} MiB) para download via proxy da API (limite seguro: 256 MiB).`,
+      );
+    }
     const { buffer, contentType, sizeBytes } = await client.getObjectWithMeta(key);
     const fileName = key.split('/').pop() || 'objeto';
     return { buffer, fileName, contentType, sizeBytes };

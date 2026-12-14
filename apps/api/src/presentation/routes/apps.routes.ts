@@ -98,7 +98,7 @@ export async function registerAppsRoutes(
     const { nameOrUuid } = request.params as { nameOrUuid: string };
     const png = await deps.minecraft.getPlayerAvatar(nameOrUuid);
     if (!png) {
-      return reply.status(404).send({ error: 'Avatar não disponível' });
+      return reply.status(404).send({ code: 'NOT_FOUND', message: 'Avatar não disponível.' });
     }
     reply
       .header('Content-Type', 'image/png')
@@ -323,7 +323,7 @@ export async function registerAppsRoutes(
 
   app.put('/api/apps/minecraft/properties', { preHandler: requireSudoMiddleware }, async (request) => {
     const body = MinecraftPropertiesUpdateBodySchema.parse(request.body);
-    const res = await deps.minecraft.updateProperties(body.entries);
+    const res = await deps.minecraft.updateProperties(body.entries, { merge: Boolean(body.merge) });
     void deps.audit.record({
       actorEmail: request.actor?.email ?? 'unknown',
       action: 'minecraft.properties.update',

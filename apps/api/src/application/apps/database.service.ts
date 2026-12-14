@@ -275,14 +275,16 @@ export class DatabaseService {
       let totalErr = 0;
       let overflowed = false;
 
+      let onOverflow: (() => void) | null = null;
       const stdout = new Writable({
         write(chunk: Buffer, _enc, cb) {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           totalOut += buf.byteLength;
           if (totalOut <= maxBytes) {
             outChunks.push(buf);
-          } else {
+          } else if (!overflowed) {
             overflowed = true;
+            onOverflow?.();
           }
           cb();
         },
@@ -312,6 +314,13 @@ export class DatabaseService {
             // noop
           }
           reject(err);
+        };
+        onOverflow = () => {
+          finishError(
+            new ValidationError(
+              `Dump excedeu o limite máximo suportado em memória (${Math.round(maxBytes / (1024 * 1024))} MiB).`,
+            ),
+          );
         };
         const timer = setTimeout(() => {
           finishError(new Error('Timeout ao executar comando no pod de banco de dados.'));
@@ -359,6 +368,22 @@ export class DatabaseService {
             }
             wsConn?.on?.('error', (err: unknown) => {
               finishError(err instanceof Error ? err : new Error('Erro na conexão K8s exec.'));
+            });
+            wsConn?.on?.('close', () => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                const errText = Buffer.concat(errChunks).toString('utf8').trim();
+                if (overflowed) {
+                  reject(
+                    new ValidationError(
+                      `Dump excedeu o limite máximo suportado em memória (${Math.round(maxBytes / (1024 * 1024))} MiB).`,
+                    ),
+                  );
+                } else {
+                  resolve({ stdout: Buffer.concat(outChunks), stderr: errText });
+                }
+              }
             });
             if (stdinStream && opts?.stdin) {
               stdinStream.end(opts.stdin);
@@ -602,9 +627,10 @@ export class DatabaseService {
     }
 
     if (inst.engine === 'postgres') {
+      // Propaga código de saída exato do pg_dumpall em POSIX sh (dash/ash/bash) via FD 3/4 sem gravar arquivo temporário
       const script = dbName
         ? `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; U="\${POSTGRES_USER:-postgres}"; pg_dump -U "$U" -Fc "${dbName}"`
-        : `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; U="\${POSTGRES_USER:-postgres}"; pg_dumpall -U "$U" | gzip -c`;
+        : `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; U="\${POSTGRES_USER:-postgres}"; exec 3>&1; S=$( ( (pg_dumpall -U "$U"; echo $? >&4) | gzip -c >&3 ) 4>&1 ); exit "\${S:-1}"`;
       const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], { timeoutMs: 180_000 });
       return {
         buffer: stdout,
@@ -796,8 +822,7 @@ LIMIT 200;
     const nextCursor = scanLines[0]?.trim() || '0';
     const keys = scanLines
       .slice(1)
-      .map((k) => k.trim())
-      .filter(Boolean)
+      .filter((k) => k.length > 0)
       .slice(0, 60);
 
     const entities: DatabaseSchemaEntity[] = [];
@@ -981,42 +1006,83 @@ LIMIT 200;
     let truncated = false;
 
     if (readCmd) {
-      const { stdout: valOut } = await this.execInInstance(inst, ['sh', '-c', redisScript], {
-        stdin: Buffer.from(readCmd, 'utf8'),
-        timeoutMs: 10_000,
-        maxOutputBytes: MAX_QUERY_OUTPUT_BYTES,
-      });
+      const csvRedisScript = `
+        set --
+        if [ -n "$REDIS_PASSWORD" ]; then set -- -a "$REDIS_PASSWORD" --no-auth-warning; fi
+        redis-cli "$@" -n ${dbIndex} --csv
+      `;
+      const { stdout: valOut } = await this.execInInstance(
+        inst,
+        ['sh', '-c', keyType === 'string' ? redisScript : csvRedisScript],
+        {
+          stdin: Buffer.from(readCmd, 'utf8'),
+          timeoutMs: 10_000,
+          maxOutputBytes: MAX_QUERY_OUTPUT_BYTES,
+        },
+      );
       const text = valOut.toString('utf8');
+      const parseRedisCsvValues = (raw: string): string[] => {
+        const out: string[] = [];
+        const src = raw.replace(/\r?\n$/, '');
+        let i = 0;
+        while (i < src.length) {
+          if (src[i] === '"') {
+            i += 1;
+            let item = '';
+            while (i < src.length) {
+              if (src[i] === '"' && src[i + 1] === '"') {
+                item += '"';
+                i += 2;
+              } else if (src[i] === '"') {
+                i += 1;
+                break;
+              } else {
+                item += src[i++];
+              }
+            }
+            out.push(item);
+            if (src[i] === ',') i += 1;
+          } else {
+            const nextComma = src.indexOf(',', i);
+            if (nextComma === -1) {
+              const tail = src.slice(i);
+              if (tail.length > 0) out.push(tail);
+              break;
+            }
+            out.push(src.slice(i, nextComma));
+            i = nextComma + 1;
+          }
+        }
+        return out;
+      };
+
       if (keyType === 'string') {
         value = text.replace(/\r?\n$/, '');
         rows.push({ value });
       } else if (keyType === 'hash') {
-        const lines = text.split(/\r?\n/);
-        if (lines[lines.length - 1] === '') lines.pop();
+        const items = parseRedisCsvValues(text);
         const obj: Record<string, string> = {};
-        for (let i = 0; i + 1 < lines.length; i += 2) {
-          const field = lines[i]!;
-          const val = lines[i + 1]!;
+        for (let i = 0; i + 1 < items.length; i += 2) {
+          const field = items[i]!;
+          const val = items[i + 1]!;
           obj[field] = val;
           if (rows.length < limit) rows.push({ field, value: val });
           else truncated = true;
         }
         value = obj;
       } else if (keyType === 'zset') {
-        const lines = text.split(/\r?\n/);
-        if (lines[lines.length - 1] === '') lines.pop();
+        const items = parseRedisCsvValues(text);
         const arr: Array<{ member: string; score: string }> = [];
-        for (let i = 0; i + 1 < lines.length; i += 2) {
-          const entry = { member: lines[i]!, score: lines[i + 1]! };
+        for (let i = 0; i + 1 < items.length; i += 2) {
+          const entry = { member: items[i]!, score: items[i + 1]! };
           arr.push(entry);
           rows.push(entry);
         }
         value = arr;
       } else {
-        const lines = text.split(/\r?\n/);
-        if (lines[lines.length - 1] === '') lines.pop();
-        truncated = lines.length > limit;
-        const sliced = lines.slice(0, limit);
+        const items = parseRedisCsvValues(text);
+        truncated = items.length > limit;
+        const sliced = items.slice(0, limit);
         value = sliced;
         sliced.forEach((v, idx) => rows.push({ index: idx, value: v }));
       }

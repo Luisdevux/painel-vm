@@ -22,6 +22,8 @@ const SYSCTL_HIGHLIGHT_KEYS = [
 ];
 
 export class HostSystemService {
+  private swapResizeRunning = false;
+
   constructor(
     private readonly runner: CommandRunner,
     private readonly k8sProvider: K8sClientProvider,
@@ -133,6 +135,7 @@ export class HostSystemService {
     const { stdout } = await this.runner.run('dmesg', args, {
       useSudo: true,
       timeoutMs: 8000,
+      maxBufferBytes: 16 * 1024 * 1024,
       allowNonZeroExit: true,
     });
     const allLines = stdout
@@ -227,47 +230,72 @@ export class HostSystemService {
     if (process.platform !== 'linux') {
       return `[dev] Swapfile simulado para ${sizeGb}G.`;
     }
-    const swapPath = '/swapfile';
-    if (sizeGb > 0) {
-      // Valida espaço em disco disponível (somando o tamanho atual do /swapfile se existir) antes de remover o swap atual
+    if (this.swapResizeRunning) {
+      throw new ValidationError('Já existe um redimensionamento de swap em andamento.');
+    }
+    this.swapResizeRunning = true;
+    try {
+      const swapPath = '/swapfile';
+      if (sizeGb > 0) {
+        // Valida espaço em disco disponível (somando o tamanho atual do /swapfile se existir) antes de remover o swap atual
+        try {
+          const fsStats = fs.statfsSync('/');
+          const freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+          const existingSwapBytes = fs.existsSync(swapPath) ? fs.statSync(swapPath).size : 0;
+          const requiredBytes = sizeGb * 1024 * 1024 * 1024 + 512 * 1024 * 1024; // +512 MiB margem de segurança
+          if (freeBytes + existingSwapBytes < requiredBytes) {
+            throw new ValidationError(
+              `Espaço em disco insuficiente em / para criar swap de ${sizeGb} GB (mantenha pelo menos 512 MiB livres).`,
+            );
+          }
+        } catch (err) {
+          if (err instanceof ValidationError) throw err;
+        }
+      }
+
+      // Verifica se /swapfile está ativo em /proc/swaps antes de swapoff para não apagar swapfile ainda montado
+      let swapActive = false;
       try {
-        const fsStats = fs.statfsSync('/');
-        const freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
-        const existingSwapBytes = fs.existsSync(swapPath) ? fs.statSync(swapPath).size : 0;
-        const requiredBytes = sizeGb * 1024 * 1024 * 1024 + 512 * 1024 * 1024; // +512 MiB margem de segurança
-        if (freeBytes + existingSwapBytes < requiredBytes) {
+        const swapsRaw = fs.readFileSync('/proc/swaps', 'utf8');
+        swapActive = swapsRaw.split('\n').some((l) => l.trim().startsWith(`${swapPath} `));
+      } catch {
+        swapActive = fs.existsSync(swapPath);
+      }
+      if (swapActive) {
+        const offRes = await this.runner.run('swapoff', [swapPath], {
+          useSudo: true,
+          timeoutMs: 60_000,
+          allowNonZeroExit: true,
+        });
+        if ((offRes.exitCode ?? 0) !== 0) {
           throw new ValidationError(
-            `Espaço em disco insuficiente em / para criar swap de ${sizeGb} GB (mantenha pelo menos 512 MiB livres).`,
+            `Não foi possível desativar /swapfile (RAM livre insuficiente para evacuar páginas em swap): ${offRes.stderr.trim() || `exit ${offRes.exitCode}`}`,
           );
         }
-      } catch (err) {
-        if (err instanceof ValidationError) throw err;
       }
-    }
-    await this.runner.run('swapoff', [swapPath], {
-      useSudo: true,
-      timeoutMs: 60_000,
-      allowNonZeroExit: true,
-    });
-    if (sizeGb === 0) {
+
+      if (sizeGb === 0) {
+        if (fs.existsSync(swapPath)) {
+          await this.runner.run('unlink', [swapPath], { useSudo: true, timeoutMs: 10_000 });
+        }
+        await this.syncSwapFstab(false);
+        return 'Swapfile desativado, removido e limpo do /etc/fstab.';
+      }
       if (fs.existsSync(swapPath)) {
         await this.runner.run('unlink', [swapPath], { useSudo: true, timeoutMs: 10_000 });
       }
-      await this.syncSwapFstab(false);
-      return 'Swapfile desativado, removido e limpo do /etc/fstab.';
+      await this.runner.run('fallocate', ['-l', `${sizeGb}G`, swapPath], {
+        useSudo: true,
+        timeoutMs: 60_000,
+      });
+      await this.runner.run('chmod', ['0600', swapPath], { useSudo: true, timeoutMs: 5000 });
+      await this.runner.run('mkswap', [swapPath], { useSudo: true, timeoutMs: 30_000 });
+      await this.runner.run('swapon', [swapPath], { useSudo: true, timeoutMs: 30_000 });
+      await this.syncSwapFstab(true);
+      return `Swapfile /swapfile recriado com ${sizeGb} GB, ativado e persistido em /etc/fstab.`;
+    } finally {
+      this.swapResizeRunning = false;
     }
-    if (fs.existsSync(swapPath)) {
-      await this.runner.run('unlink', [swapPath], { useSudo: true, timeoutMs: 10_000 });
-    }
-    await this.runner.run('fallocate', ['-l', `${sizeGb}G`, swapPath], {
-      useSudo: true,
-      timeoutMs: 60_000,
-    });
-    await this.runner.run('chmod', ['0600', swapPath], { useSudo: true, timeoutMs: 5000 });
-    await this.runner.run('mkswap', [swapPath], { useSudo: true, timeoutMs: 30_000 });
-    await this.runner.run('swapon', [swapPath], { useSudo: true, timeoutMs: 30_000 });
-    await this.syncSwapFstab(true);
-    return `Swapfile /swapfile recriado com ${sizeGb} GB, ativado e persistido em /etc/fstab.`;
   }
 
   private async inspectKeepAlive(): Promise<OracleKeepAliveControl> {

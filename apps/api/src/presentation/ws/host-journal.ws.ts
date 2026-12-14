@@ -3,6 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { FastifyInstance } from 'fastify';
 import { parseJournalJsonLines } from '../../application/host/systemd.service.js';
 import { assertSafeSystemdUnit } from '../../domain/policies/host-validators.js';
+import { buildSafeSubprocessEnv } from '../../infrastructure/os/command-runner.js';
 
 const MAX_JOURNAL_STREAMS = 6;
 let activeJournalStreams = 0;
@@ -78,7 +79,12 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
         }
         // Processo sudo pertence a UID 0 (child.kill retorna false com EPERM sem lançar exceção)
         if (pid) {
-          execFile('sudo', ['-n', '--', 'kill', '-TERM', String(pid)], { timeout: 3000 }, () => undefined);
+          execFile(
+            'sudo',
+            ['-n', '--', 'kill', '-TERM', String(pid)],
+            { timeout: 3000, env: buildSafeSubprocessEnv() },
+            () => undefined,
+          );
         } else {
           try {
             child.kill('SIGTERM');
@@ -91,10 +97,21 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
     };
 
     let alive = true;
-    const heartbeat = setInterval(() => {
-      if (closed) return;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    const fullCleanup = () => {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      cleanup();
+    };
+    heartbeat = setInterval(() => {
+      if (closed) {
+        fullCleanup();
+        return;
+      }
       if (!alive) {
-        cleanup();
+        fullCleanup();
         try {
           socket.terminate();
         } catch {
@@ -106,15 +123,10 @@ export async function registerHostJournalWs(app: FastifyInstance): Promise<void>
       try {
         socket.ping();
       } catch {
-        cleanup();
+        fullCleanup();
       }
     }, 30_000);
     heartbeat.unref();
-
-    const fullCleanup = () => {
-      clearInterval(heartbeat);
-      cleanup();
-    };
 
     socket.on('pong', () => {
       alive = true;
