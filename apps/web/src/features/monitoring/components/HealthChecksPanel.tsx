@@ -6,6 +6,7 @@ import {
   EyeOff,
   Globe,
   Loader2,
+  Lock,
   Play,
   Plus,
   Radar,
@@ -273,6 +274,24 @@ export function HealthChecksPanel() {
                             HTTP {target.latest.statusCode}
                           </Badge>
                         )}
+                        {typeof target.tlsDaysRemaining === 'number' && (
+                          <Badge
+                            variant={
+                              target.tlsDaysRemaining <= 7
+                                ? 'destructive'
+                                : target.tlsDaysRemaining <= 14
+                                  ? 'warning'
+                                  : 'outline'
+                            }
+                            className="gap-1 font-mono text-[10px]"
+                            title={`Certificado TLS${target.tlsIssuer ? ` (${target.tlsIssuer})` : ''}${target.tlsExpiresAt ? ` · expira em ${formatDateTime(target.tlsExpiresAt)}` : ''}`}
+                          >
+                            <Lock className="h-2.5 w-2.5" />
+                            {target.tlsDaysRemaining <= 0
+                              ? 'TLS EXPIRADO'
+                              : `TLS ${target.tlsDaysRemaining}d`}
+                          </Badge>
+                        )}
                       </div>
                       <a
                         href={target.url}
@@ -427,15 +446,25 @@ export function HealthChecksPanel() {
                         <div className="h-44">
                           <ResponsiveContainer width="100%" height={176} minWidth={0}>
                             <AreaChart
-                              data={historyQuery.data.points.map((pt) => ({
-                                time: new Date(pt.ts).toLocaleTimeString('pt-BR', {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                }),
-                                fullTime: formatDateTime(pt.ts),
-                                latencyMs: pt.latencyMs,
-                                ok: pt.ok,
-                              }))}
+                              data={historyQuery.data.points.map((pt) => {
+                                const dt = new Date(pt.ts);
+                                const timeLabel =
+                                  historyRange === '24h'
+                                    ? dt.toLocaleTimeString('pt-BR', {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })
+                                    : dt.toLocaleDateString('pt-BR', {
+                                        day: '2-digit',
+                                        month: '2-digit',
+                                      });
+                                return {
+                                  time: timeLabel,
+                                  fullTime: formatDateTime(pt.ts),
+                                  latencyMs: pt.latencyMs,
+                                  ok: pt.ok,
+                                };
+                              })}
                               margin={{ top: 6, right: 12, left: -10, bottom: 0 }}
                             >
                               <defs>

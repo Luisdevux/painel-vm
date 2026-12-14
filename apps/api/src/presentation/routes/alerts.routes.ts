@@ -4,9 +4,11 @@ import { z } from 'zod';
 import {
   AlertChannelTestResultSchema,
   AlertChannelViewSchema,
+  AlertMaintenanceWindowSchema,
   AlertRuleSchema,
   AlertsOverviewResponseSchema,
   CreateAlertChannelBodySchema,
+  CreateAlertMaintenanceBodySchema,
   CreateAlertRuleBodySchema,
   UpdateAlertChannelBodySchema,
   UpdateAlertRuleBodySchema,
@@ -210,6 +212,59 @@ export async function registerAlertsRoutes(
       await deps.audit.record({
         actorEmail: request.actor!.email,
         action: 'monitoring.alerts.rule.delete',
+        resource: 'alerts',
+        target: request.params.id,
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+      });
+      return { ok: true };
+    },
+  );
+
+  typed.post(
+    '/api/monitoring/alerts/maintenance',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        body: CreateAlertMaintenanceBodySchema,
+        response: { 201: AlertMaintenanceWindowSchema },
+      },
+    },
+    async (request, reply) => {
+      const created = await deps.alerts.createMaintenanceWindow(
+        request.body,
+        request.actor!.email,
+      );
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.alerts.maintenance.create',
+        resource: 'alerts',
+        target: created.reason.slice(0, 80),
+        elevated: true,
+        status: 'success',
+        ip: request.ip,
+        metadata: {
+          endsAt: created.endsAt,
+          showOnStatusPage: created.showOnStatusPage,
+          scope: created.ruleIds.length === 0 ? 'global' : `${created.ruleIds.length} regras`,
+        },
+      });
+      return reply.status(201).send(created);
+    },
+  );
+
+  typed.delete(
+    '/api/monitoring/alerts/maintenance/:id',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: { params: IdParamSchema },
+    },
+    async (request) => {
+      await deps.alerts.deleteMaintenanceWindow(request.params.id);
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'monitoring.alerts.maintenance.delete',
         resource: 'alerts',
         target: request.params.id,
         elevated: true,

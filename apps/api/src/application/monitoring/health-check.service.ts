@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
+import tls from 'node:tls';
 import type {
   CreateHealthCheckBody,
   HealthCheckDiscoveredCandidate,
@@ -20,7 +21,10 @@ import type {
   UpdateStatusPageConfigBody,
 } from '@vmcontrol/shared';
 import { DbUnavailableError, NotFoundError, ValidationError } from '../../domain/errors/app-error.js';
-import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
+import {
+  assertSafeHealthCheckUrl,
+  assertSafeResolvedUrl,
+} from '../../domain/policies/url-policy.js';
 import { HealthCheckTargetModel } from '../../infrastructure/database/models/health-check-target.model.js';
 import { PanelSettingModel } from '../../infrastructure/database/models/panel-setting.model.js';
 import { ServiceHealthModel } from '../../infrastructure/database/models/service-health.model.js';
@@ -120,6 +124,14 @@ function buildInitialDefaultTargets(publicOrigin?: string): Array<Omit<TargetRec
 const MAX_MEMORY_SAMPLES_PER_TARGET = 48;
 const LIST_CACHE_TTL_MS = 20_000;
 const PUBLIC_STATUS_CACHE_TTL_MS = 15_000;
+const TLS_CACHE_TTL_MS = 60 * 60 * 1000;
+
+interface TlsProbeCacheEntry {
+  checkedAtMs: number;
+  tlsDaysRemaining: number | null;
+  tlsExpiresAt: string | null;
+  tlsIssuer: string | null;
+}
 
 const HC_RANGE_MS: Record<HealthCheckHistoryRange, number> = {
   '24h': 24 * 60 * 60 * 1000,
@@ -142,11 +154,22 @@ export class HealthCheckService {
   private readonly initialDefaults: ReadonlyArray<Omit<TargetRecord, 'id'>>;
   private readonly memoryTargets: TargetRecord[];
   private readonly memorySamples = new Map<string, HealthCheckSample[]>();
+  private readonly tlsCache = new Map<string, TlsProbeCacheEntry>();
+  private maintenanceProvider: (() => { reason: string; endsAt: string } | null) | null = null;
   private cachedList: { tsMs: number; value: HealthCheckListResponse } | null = null;
   private cachedPublicStatus: { tsMs: number; value: PublicStatusPageResponse } | null = null;
   private memoryStatusPageConfig: StatusPageConfig = { ...DEFAULT_STATUS_PAGE_CONFIG };
   private timer: NodeJS.Timeout | null = null;
   private seededChecked = false;
+
+  setMaintenanceProvider(fn: () => { reason: string; endsAt: string } | null): void {
+    this.maintenanceProvider = fn;
+    this.cachedPublicStatus = null;
+  }
+
+  invalidatePublicStatusCache(): void {
+    this.cachedPublicStatus = null;
+  }
 
   private invalidateListCache(): void {
     this.cachedList = null;
@@ -319,7 +342,10 @@ export class HealthCheckService {
         enabled: body.enabled,
         publicVisible: Boolean(body.publicVisible),
       });
-      const sample = await this.probeUrl(normalizedUrl);
+      const [sample, tlsInfo] = await Promise.all([
+        this.probeUrl(normalizedUrl),
+        this.ensureTlsInfo(normalizedUrl, true),
+      ]);
       await this.persistSample(normalizedUrl, sample);
       this.invalidateListCache();
       return {
@@ -331,6 +357,9 @@ export class HealthCheckService {
         latest: sample,
         uptime24hPercent: sample.ok ? 100 : 0,
         avgLatencyMs: sample.latencyMs,
+        tlsDaysRemaining: tlsInfo?.tlsDaysRemaining ?? null,
+        tlsExpiresAt: tlsInfo?.tlsExpiresAt ?? null,
+        tlsIssuer: tlsInfo?.tlsIssuer ?? null,
         history: [sample],
       };
     } catch (err) {
@@ -754,6 +783,7 @@ export class HealthCheckService {
       title: config.title,
       subtitle: config.subtitle,
       customMessage: config.customMessage,
+      activeMaintenance: this.maintenanceProvider?.() ?? null,
       overallStatus,
       generatedAt,
       services,
@@ -841,6 +871,7 @@ export class HealthCheckService {
       throw new NotFoundError('Alvo de health-check não encontrado.');
     }
     this.memorySamples.delete(deleted.url);
+    this.tlsCache.delete(deleted.url);
     this.invalidateListCache();
   }
 
@@ -853,7 +884,10 @@ export class HealthCheckService {
         targets
           .filter((t) => t.enabled)
           .map(async (target) => {
-            const sample = await this.probeUrl(target.url);
+            const [sample] = await Promise.all([
+              this.probeUrl(target.url),
+              this.ensureTlsInfo(target.url, false),
+            ]);
             await this.persistSample(target.url, sample);
           }),
       );
@@ -952,6 +986,7 @@ export class HealthCheckService {
     }
 
     const views: HealthCheckTargetView[] = targets.map((target) => {
+      const tlsInfo = this.tlsCache.get(target.url);
       const mongoStat = mongoStatsByUrl.get(target.url);
       if (mongoStat && mongoStat.total > 0) {
         const history = mongoStat.recent;
@@ -965,6 +1000,9 @@ export class HealthCheckService {
           latest,
           uptime24hPercent: Number(((mongoStat.okCount / mongoStat.total) * 100).toFixed(1)),
           avgLatencyMs: mongoStat.avgLatencyMs,
+          tlsDaysRemaining: tlsInfo?.tlsDaysRemaining ?? null,
+          tlsExpiresAt: tlsInfo?.tlsExpiresAt ?? null,
+          tlsIssuer: tlsInfo?.tlsIssuer ?? null,
           history,
         };
       }
@@ -988,6 +1026,9 @@ export class HealthCheckService {
         latest,
         uptime24hPercent,
         avgLatencyMs,
+        tlsDaysRemaining: tlsInfo?.tlsDaysRemaining ?? null,
+        tlsExpiresAt: tlsInfo?.tlsExpiresAt ?? null,
+        tlsIssuer: tlsInfo?.tlsIssuer ?? null,
         history: history.slice(-30),
       };
     });
@@ -1190,9 +1231,92 @@ export class HealthCheckService {
     };
   }
 
+  private async ensureTlsInfo(rawUrl: string, force: boolean): Promise<TlsProbeCacheEntry | null> {
+    if (!rawUrl.startsWith('https://')) return null;
+    const now = Date.now();
+    const cached = this.tlsCache.get(rawUrl);
+    if (!force && cached && now - cached.checkedAtMs < TLS_CACHE_TTL_MS) {
+      return cached;
+    }
+    const probed = await this.probeTlsCertificate(rawUrl);
+    if (probed) {
+      this.tlsCache.set(rawUrl, probed);
+    }
+    return probed;
+  }
+
+  private async probeTlsCertificate(rawUrl: string): Promise<TlsProbeCacheEntry | null> {
+    let parsed: URL;
+    try {
+      parsed = await assertSafeResolvedUrl(rawUrl);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:') return null;
+
+    const host = parsed.hostname.replace(/^\[|\]$/g, '');
+    const port = parsed.port ? Number(parsed.port) : 443;
+
+    return new Promise<TlsProbeCacheEntry | null>((resolve) => {
+      let settled = false;
+      const done = (value: TlsProbeCacheEntry | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (!socket.destroyed) socket.destroy();
+        resolve(value);
+      };
+
+      const socket = tls.connect({
+        host,
+        port,
+        servername: net.isIP(host) === 0 ? host : undefined,
+        rejectUnauthorized: false,
+      });
+
+      const timer = setTimeout(() => done(null), 5_000);
+      timer.unref?.();
+
+      socket.once('secureConnect', () => {
+        try {
+          const cert = socket.getPeerCertificate();
+          if (!cert || !cert.valid_to) {
+            done(null);
+            return;
+          }
+          const expiresMs = Date.parse(cert.valid_to);
+          if (!Number.isFinite(expiresMs)) {
+            done(null);
+            return;
+          }
+          const daysRemaining = Math.floor((expiresMs - Date.now()) / (24 * 60 * 60 * 1000));
+          const issuerObj = cert.issuer as Record<string, string | string[] | undefined> | undefined;
+          const rawIssuer = issuerObj?.O ?? issuerObj?.CN ?? null;
+          const issuer = Array.isArray(rawIssuer)
+            ? rawIssuer[0] ?? null
+            : typeof rawIssuer === 'string'
+              ? rawIssuer
+              : null;
+
+          done({
+            checkedAtMs: Date.now(),
+            tlsDaysRemaining: daysRemaining,
+            tlsExpiresAt: new Date(expiresMs).toISOString(),
+            tlsIssuer: issuer ? issuer.slice(0, 80) : null,
+          });
+        } catch {
+          done(null);
+        }
+      });
+
+      socket.once('error', () => done(null));
+    });
+  }
+
   private async probeUrl(url: string): Promise<HealthCheckSample> {
     const started = performance.now();
     try {
+      await assertSafeResolvedUrl(url);
       const res = await fetch(url, {
         method: 'GET',
         redirect: 'manual',

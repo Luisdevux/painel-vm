@@ -255,6 +255,16 @@ export function renderStandaloneStatusPageHtml(data: PublicStatusPageResponse): 
           </div>
         </section>`;
 
+  const maintenanceHtml = data.activeMaintenance
+    ? `<div class="maint-banner">
+        <svg class="notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        <div class="maint-text">
+          <strong>Manutenção programada em andamento</strong> — ${escapeHtml(data.activeMaintenance.reason)}
+          <span class="maint-until mono">(previsão até ${escapeHtml(formatPtBrDate(data.activeMaintenance.endsAt))})</span>
+        </div>
+      </div>`
+    : '';
+
   const noticeHtml = data.customMessage
     ? `<div class="notice">
         <svg class="notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
@@ -732,6 +742,20 @@ export function renderStandaloneStatusPageHtml(data: PublicStatusPageResponse): 
     .legend-line { flex: 1; height: 1px; background: var(--border); }
 
     /* Incidents */
+    .maint-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.625rem;
+      border-radius: var(--radius-lg);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      background: rgba(245, 158, 11, 0.1);
+      padding: 0.75rem 1rem;
+      font-size: 0.8125rem;
+      color: var(--amber-text);
+    }
+    .maint-text { min-width: 0; overflow-wrap: break-word; line-height: 1.45; }
+    .maint-until { opacity: 0.85; font-size: 0.75rem; margin-left: 0.25rem; }
+
     .inc-list { overflow: hidden; }
     .inc-row {
       display: flex;
@@ -889,6 +913,7 @@ export function renderStandaloneStatusPageHtml(data: PublicStatusPageResponse): 
       </div>
     </section>
 
+    <div id="sp-maint-slot">${maintenanceHtml}</div>
     <div id="sp-notice-slot">${noticeHtml}</div>
 
     <section class="section">
@@ -1053,6 +1078,27 @@ export function renderStandaloneStatusPageHtml(data: PublicStatusPageResponse): 
         var lats = services.map(function (s) { return s.latencyMs; }).filter(function (v) { return typeof v === 'number' && isFinite(v); });
         var kl = document.getElementById('sp-kpi-lat');
         if (kl) kl.textContent = lats.length ? Math.round(lats.reduce(function (a, b) { return a + b; }, 0) / lats.length) + ' ms' : '—';
+
+        var mSlot = document.getElementById('sp-maint-slot');
+        if (mSlot) {
+          mSlot.textContent = '';
+          if (data.activeMaintenance && data.activeMaintenance.reason) {
+            var mb = document.createElement('div');
+            mb.className = 'maint-banner';
+            var mt = document.createElement('div');
+            mt.className = 'maint-text';
+            var ms = document.createElement('strong');
+            ms.textContent = 'Manutenção programada em andamento';
+            mt.appendChild(ms);
+            mt.appendChild(document.createTextNode(' — ' + data.activeMaintenance.reason + ' '));
+            var mu = document.createElement('span');
+            mu.className = 'maint-until mono';
+            mu.textContent = '(previsão até ' + fmtDate(data.activeMaintenance.endsAt) + ')';
+            mt.appendChild(mu);
+            mb.appendChild(mt);
+            mSlot.appendChild(mb);
+          }
+        }
 
         var nSlot = document.getElementById('sp-notice-slot');
         if (nSlot) {

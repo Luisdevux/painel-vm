@@ -10,6 +10,7 @@ import {
   RefreshCw,
   ServerOff,
   Sun,
+  Wrench,
 } from 'lucide-react';
 import type { PublicStatusPageResponse, PublicStatusService } from '@vmcontrol/shared';
 import { useTheme } from '@/app/providers/ThemeProvider';
@@ -282,6 +283,19 @@ export function PublicStatusPage() {
                 </div>
               </div>
             </section>
+
+            {data.activeMaintenance && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 sm:text-sm">
+                <Wrench className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0 break-words">
+                  <span className="font-semibold">Manutenção programada em andamento</span> —{' '}
+                  {data.activeMaintenance.reason}{' '}
+                  <span className="font-mono text-[11px] opacity-85">
+                    (previsão até {formatDateTime(data.activeMaintenance.endsAt)})
+                  </span>
+                </div>
+              </div>
+            )}
 
             {data.customMessage && (
               <div className="flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-900 dark:text-sky-200 sm:text-sm">

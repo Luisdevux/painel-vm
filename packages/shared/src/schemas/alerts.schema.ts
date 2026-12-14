@@ -1,6 +1,13 @@
 import { z } from 'zod';
 
-export const AlertChannelTypeSchema = z.enum(['discord', 'telegram', 'webhook']);
+export const AlertChannelTypeSchema = z.enum([
+  'discord',
+  'telegram',
+  'webhook',
+  'ntfy',
+  'slack',
+  'email',
+]);
 
 export const AlertSeveritySchema = z.enum(['info', 'warning', 'critical']);
 
@@ -15,6 +22,10 @@ export const AlertMetricTypeSchema = z.enum([
   'cloudflare_down',
   'ssh_login',
   'oci_cost_threshold',
+  'docker_container_unhealthy',
+  'ssl_cert_expiring',
+  'oom_kill_detected',
+  'reboot_required',
 ]);
 
 export const AlertRemediationActionSchema = z.enum([
@@ -63,6 +74,19 @@ export const CreateAlertChannelBodySchema = z.object({
   telegramChatId: z.string().trim().min(1).max(64).optional(),
   webhookHeaderName: z.string().trim().max(80).optional(),
   webhookHeaderValue: z.string().trim().max(256).optional(),
+  // ntfy.sh ou self-hosted ntfy
+  ntfyServerUrl: z.string().trim().url('URL do servidor ntfy inválida').optional(),
+  ntfyTopic: z.string().trim().min(1).max(120).optional(),
+  ntfyToken: z.string().trim().max(256).optional(),
+  ntfyPriority: z.number().int().min(1).max(5).optional(),
+  // SMTP Email (Node.js nativo)
+  smtpHost: z.string().trim().min(1).max(200).optional(),
+  smtpPort: z.number().int().min(1).max(65535).optional(),
+  smtpSecure: z.boolean().optional(),
+  smtpUser: z.string().trim().max(200).optional(),
+  smtpPass: z.string().max(256).optional(),
+  smtpFrom: z.string().trim().email('E-mail remetente inválido').optional(),
+  smtpTo: z.string().trim().email('E-mail destinatário inválido').optional(),
 });
 
 export const UpdateAlertChannelBodySchema = z.object({
@@ -73,6 +97,36 @@ export const UpdateAlertChannelBodySchema = z.object({
   telegramChatId: z.string().trim().min(1).max(64).optional(),
   webhookHeaderName: z.string().trim().max(80).optional(),
   webhookHeaderValue: z.string().trim().max(256).optional(),
+  ntfyServerUrl: z.string().trim().url('URL do servidor ntfy inválida').optional(),
+  ntfyTopic: z.string().trim().min(1).max(120).optional(),
+  ntfyToken: z.string().trim().max(256).optional(),
+  ntfyPriority: z.number().int().min(1).max(5).optional(),
+  smtpHost: z.string().trim().min(1).max(200).optional(),
+  smtpPort: z.number().int().min(1).max(65535).optional(),
+  smtpSecure: z.boolean().optional(),
+  smtpUser: z.string().trim().max(200).optional(),
+  smtpPass: z.string().max(256).optional(),
+  smtpFrom: z.string().trim().email('E-mail remetente inválido').optional(),
+  smtpTo: z.string().trim().email('E-mail destinatário inválido').optional(),
+});
+
+export const AlertMaintenanceWindowSchema = z.object({
+  id: z.string(),
+  reason: z.string(),
+  startsAt: z.string().datetime(),
+  endsAt: z.string().datetime(),
+  ruleIds: z.array(z.string()),
+  showOnStatusPage: z.boolean().default(false),
+  createdBy: z.string(),
+  createdAt: z.string().datetime(),
+});
+
+export const CreateAlertMaintenanceBodySchema = z.object({
+  reason: z.string().trim().min(2, 'Informe o motivo da manutenção').max(200),
+  durationMinutes: z.number().int().min(5).max(10_080).optional(),
+  endsAt: z.string().datetime().optional(),
+  ruleIds: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+  showOnStatusPage: z.boolean().default(false),
 });
 
 export const AlertRuleSchema = z.object({
@@ -139,6 +193,8 @@ export const AlertsOverviewResponseSchema = z.object({
   rules: z.array(AlertRuleSchema),
   events: z.array(AlertEventSchema),
   activeFiringCount: z.number().int().nonnegative(),
+  maintenanceWindows: z.array(AlertMaintenanceWindowSchema).default([]),
+  activeMaintenance: AlertMaintenanceWindowSchema.nullable().default(null),
 });
 
 export const AlertChannelTestResultSchema = z.object({
@@ -156,6 +212,8 @@ export type AlertRemediationResult = z.infer<typeof AlertRemediationResultSchema
 export type AlertChannelView = z.infer<typeof AlertChannelViewSchema>;
 export type CreateAlertChannelBody = z.infer<typeof CreateAlertChannelBodySchema>;
 export type UpdateAlertChannelBody = z.infer<typeof UpdateAlertChannelBodySchema>;
+export type AlertMaintenanceWindow = z.infer<typeof AlertMaintenanceWindowSchema>;
+export type CreateAlertMaintenanceBody = z.infer<typeof CreateAlertMaintenanceBodySchema>;
 export type AlertRule = z.infer<typeof AlertRuleSchema>;
 export type CreateAlertRuleBody = z.infer<typeof CreateAlertRuleBodySchema>;
 export type UpdateAlertRuleBody = z.infer<typeof UpdateAlertRuleBodySchema>;

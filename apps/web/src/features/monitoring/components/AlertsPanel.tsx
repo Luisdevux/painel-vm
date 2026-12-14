@@ -2,7 +2,9 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bell,
+  BellOff,
   CheckCircle2,
+  Clock,
   Play,
   Plus,
   Send,
@@ -44,16 +46,23 @@ const METRIC_LABELS: Record<AlertMetricType, string> = {
   disk_percent: 'Uso de Disco / (%)',
   swap_percent: 'Uso de Swap (%)',
   health_check_down: 'Health-Check Offline (falhas seg.)',
+  ssl_cert_expiring: 'Certificado TLS Expirando (dias)',
   k8s_pod_crash: 'Pod K8s em Crash / OOM',
+  docker_container_unhealthy: 'Container Docker Unhealthy / Falha',
   systemd_unit_failed: 'Serviço Systemd Falho',
   cloudflare_down: 'Cloudflare Tunnel Offline',
+  oom_kill_detected: 'OOM Killer do Kernel Detectado',
+  reboot_required: 'Reinicialização Pendente no Host',
   ssh_login: 'Novo Login SSH na VM',
   oci_cost_threshold: 'Oracle Cloud: Custo Mensal (valor)',
 };
 
 const CHANNEL_LABELS: Record<AlertChannelType, string> = {
   discord: 'Discord Webhook',
+  slack: 'Slack Webhook',
   telegram: 'Telegram Bot',
+  ntfy: 'ntfy Push',
+  email: 'E-mail (SMTP)',
   webhook: 'Webhook HTTP',
 };
 
@@ -61,8 +70,25 @@ const EVENT_ONLY_METRICS = new Set<AlertMetricType>([
   'ssh_login',
   'cloudflare_down',
   'k8s_pod_crash',
+  'docker_container_unhealthy',
   'systemd_unit_failed',
+  'oom_kill_detected',
+  'reboot_required',
 ]);
+
+function getThresholdLabel(metric: AlertMetricType): string {
+  if (metric === 'health_check_down') return 'Falhas seg.';
+  if (metric === 'ssl_cert_expiring') return 'Dias mín.';
+  if (metric === 'oci_cost_threshold') return 'Valor (moeda OCI)';
+  return 'Limiar (%)';
+}
+
+function getThresholdPlaceholder(metric: AlertMetricType): string {
+  if (metric === 'health_check_down') return '2';
+  if (metric === 'ssl_cert_expiring') return '14';
+  if (metric === 'oci_cost_threshold') return '0.01';
+  return '85';
+}
 
 const REMEDIATION_LABELS: Record<AlertRemediationAction, string> = {
   none: 'Nenhuma (somente notificar)',
@@ -99,7 +125,15 @@ export function AlertsPanel() {
     createRule,
     updateRule,
     deleteRule,
+    createMaintenance,
+    deleteMaintenance,
   } = useAlertMutations();
+
+  // Janela de manutenção / silenciamento
+  const [maintOpen, setMaintOpen] = useState(false);
+  const [maintReason, setMaintReason] = useState('');
+  const [maintDuration, setMaintDuration] = useState<number>(60);
+  const [maintShowStatus, setMaintShowStatus] = useState(true);
 
   // Novo canal
   const [chName, setChName] = useState('');
@@ -109,6 +143,16 @@ export function AlertsPanel() {
   const [telegramChatId, setTelegramChatId] = useState('');
   const [webhookHeaderName, setWebhookHeaderName] = useState('');
   const [webhookHeaderValue, setWebhookHeaderValue] = useState('');
+  const [ntfyServerUrl, setNtfyServerUrl] = useState('https://ntfy.sh');
+  const [ntfyTopic, setNtfyTopic] = useState('');
+  const [ntfyToken, setNtfyToken] = useState('');
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('587');
+  const [smtpSecure, setSmtpSecure] = useState(false);
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPass, setSmtpPass] = useState('');
+  const [smtpFrom, setSmtpFrom] = useState('');
+  const [smtpTo, setSmtpTo] = useState('');
 
   // Nova regra
   const [ruleName, setRuleName] = useState('');
@@ -170,16 +214,27 @@ export function AlertsPanel() {
   const handleCreateChannel = (e: FormEvent) => {
     e.preventDefault();
     if (!chName.trim()) return;
+    const isWebhookBased = chType === 'discord' || chType === 'slack' || chType === 'webhook';
     createChannel.mutate(
       {
         name: chName.trim(),
         type: chType,
         enabled: true,
-        webhookUrl: chType !== 'telegram' ? webhookUrl.trim() : undefined,
+        webhookUrl: isWebhookBased ? webhookUrl.trim() : undefined,
         telegramBotToken: chType === 'telegram' ? telegramBotToken.trim() : undefined,
         telegramChatId: chType === 'telegram' ? telegramChatId.trim() : undefined,
         webhookHeaderName: chType === 'webhook' ? webhookHeaderName.trim() || undefined : undefined,
         webhookHeaderValue: chType === 'webhook' ? webhookHeaderValue.trim() || undefined : undefined,
+        ntfyServerUrl: chType === 'ntfy' ? ntfyServerUrl.trim() || 'https://ntfy.sh' : undefined,
+        ntfyTopic: chType === 'ntfy' ? ntfyTopic.trim() : undefined,
+        ntfyToken: chType === 'ntfy' ? ntfyToken.trim() || undefined : undefined,
+        smtpHost: chType === 'email' ? smtpHost.trim() : undefined,
+        smtpPort: chType === 'email' ? Number(smtpPort) || 587 : undefined,
+        smtpSecure: chType === 'email' ? smtpSecure : undefined,
+        smtpUser: chType === 'email' ? smtpUser.trim() || undefined : undefined,
+        smtpPass: chType === 'email' ? smtpPass || undefined : undefined,
+        smtpFrom: chType === 'email' ? smtpFrom.trim() : undefined,
+        smtpTo: chType === 'email' ? smtpTo.trim() : undefined,
       },
       {
         onSuccess: () => {
@@ -189,6 +244,28 @@ export function AlertsPanel() {
           setTelegramChatId('');
           setWebhookHeaderName('');
           setWebhookHeaderValue('');
+          setNtfyTopic('');
+          setNtfyToken('');
+          setSmtpPass('');
+        },
+      },
+    );
+  };
+
+  const handleCreateMaintenance = (e: FormEvent) => {
+    e.preventDefault();
+    if (!maintReason.trim()) return;
+    createMaintenance.mutate(
+      {
+        reason: maintReason.trim(),
+        durationMinutes: maintDuration,
+        ruleIds: [],
+        showOnStatusPage: maintShowStatus,
+      },
+      {
+        onSuccess: () => {
+          setMaintReason('');
+          setMaintOpen(false);
         },
       },
     );
@@ -266,6 +343,49 @@ export function AlertsPanel() {
 
   return (
     <div className="space-y-4">
+      {/* Banner de Janelas de Manutenção / Silenciamento */}
+      {data?.maintenanceWindows && data.maintenanceWindows.length > 0 && (
+        <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-amber-700 dark:text-amber-300">
+              <BellOff className="h-4 w-4" />
+              Manutenção Ativa — Alertas e auto-remediações silenciados
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            {data.maintenanceWindows.map((mw) => (
+              <div
+                key={mw.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/20 bg-background/60 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{mw.reason}</span>
+                    {mw.showOnStatusPage && (
+                      <Badge variant="warning" className="text-[10px]">
+                        Visível na Status Page
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    Até {formatDateTime(mw.endsAt)} · criado por {mw.createdBy}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={deleteMaintenance.isPending}
+                  onClick={() => deleteMaintenance.mutate(mw.id)}
+                >
+                  Encerrar Agora (PIN)
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Canais de Notificação */}
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -275,13 +395,22 @@ export function AlertsPanel() {
               Canais de Notificação (Cofre AES-256-GCM)
             </CardTitle>
             <CardDescription>
-              Tokens e URLs de webhook são criptografados em repouso no MongoDB Atlas / store 0600 e exigem PIN para alteração.
+              Tokens, credenciais SMTP e URLs de webhook são criptografados em repouso no MongoDB Atlas / store 0600 e exigem PIN para alteração.
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant={data?.source === 'mongodb' ? 'success' : 'secondary'} className="font-mono">
               {data?.source ?? '—'}
             </Badge>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setMaintOpen(true)}
+              title="Silenciar alertas durante janelas de manutenção ou deploy"
+            >
+              <BellOff className="h-3.5 w-3.5" />
+              Manutenção
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -303,7 +432,10 @@ export function AlertsPanel() {
                 className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
               >
                 <option value="discord">Discord Webhook</option>
+                <option value="slack">Slack Webhook</option>
                 <option value="telegram">Telegram Bot</option>
+                <option value="ntfy">ntfy Push (Mobile/Desktop)</option>
+                <option value="email">E-mail (SMTP)</option>
                 <option value="webhook">Webhook HTTP Genérico</option>
               </select>
               <Input
@@ -330,6 +462,83 @@ export function AlertsPanel() {
                   className="font-mono text-xs"
                 />
               </div>
+            ) : chType === 'ntfy' ? (
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Input
+                  value={ntfyServerUrl}
+                  onChange={(e) => setNtfyServerUrl(e.target.value)}
+                  placeholder="https://ntfy.sh"
+                  className="font-mono text-xs"
+                />
+                <Input
+                  value={ntfyTopic}
+                  onChange={(e) => setNtfyTopic(e.target.value)}
+                  placeholder="Tópico secreto (ex: vm-prod-alertas)"
+                  className="font-mono text-xs"
+                />
+                <Input
+                  type="password"
+                  value={ntfyToken}
+                  onChange={(e) => setNtfyToken(e.target.value)}
+                  placeholder="Token Bearer opcional (tk_...)"
+                  className="font-mono text-xs"
+                />
+              </div>
+            ) : chType === 'email' ? (
+              <div className="space-y-2">
+                <div className="grid gap-2 sm:grid-cols-[1fr_110px_auto]">
+                  <Input
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    placeholder="Host SMTP (ex: smtp.resend.com ou smtp.gmail.com)"
+                    className="font-mono text-xs"
+                  />
+                  <Input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(e.target.value)}
+                    placeholder="587"
+                    className="font-mono text-xs"
+                  />
+                  <label className="flex items-center gap-2 rounded-md border bg-background px-2.5 text-xs">
+                    <Switch checked={smtpSecure} onCheckedChange={setSmtpSecure} />
+                    <span>TLS 465</span>
+                  </label>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Input
+                    value={smtpUser}
+                    onChange={(e) => setSmtpUser(e.target.value)}
+                    placeholder="Usuário SMTP (opcional)"
+                    className="font-mono text-xs"
+                  />
+                  <Input
+                    type="password"
+                    value={smtpPass}
+                    onChange={(e) => setSmtpPass(e.target.value)}
+                    placeholder="Senha / App Password SMTP"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Input
+                    type="email"
+                    value={smtpFrom}
+                    onChange={(e) => setSmtpFrom(e.target.value)}
+                    placeholder="Remetente (ex: alertas@seudominio.com)"
+                    className="font-mono text-xs"
+                  />
+                  <Input
+                    type="email"
+                    value={smtpTo}
+                    onChange={(e) => setSmtpTo(e.target.value)}
+                    placeholder="Destinatário (ex: admin@seudominio.com)"
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
             ) : (
               <div className="space-y-2">
                 <Input
@@ -339,7 +548,9 @@ export function AlertsPanel() {
                   placeholder={
                     chType === 'discord'
                       ? 'https://discord.com/api/webhooks/...'
-                      : 'https://hooks.exemplo.com/alerta'
+                      : chType === 'slack'
+                        ? 'https://hooks.slack.com/services/...'
+                        : 'https://hooks.exemplo.com/alerta'
                   }
                   className="font-mono text-xs"
                 />
@@ -494,14 +705,16 @@ export function AlertsPanel() {
             {!isEventOnlyMetric && (
               <div className="space-y-1">
                 <label htmlFor="alert-rule-threshold" className="text-[11px] font-medium text-muted-foreground">
-                  {ruleMetric === 'health_check_down' ? 'Falhas seg.' : 'Limiar (%)'}
+                  {getThresholdLabel(ruleMetric)}
                 </label>
                 <Input
                   id="alert-rule-threshold"
                   type="number"
+                  step={ruleMetric === 'oci_cost_threshold' ? 'any' : '1'}
+                  min={0}
                   value={ruleThreshold}
                   onChange={(e) => setRuleThreshold(e.target.value)}
-                  placeholder="85"
+                  placeholder={getThresholdPlaceholder(ruleMetric)}
                   className="font-mono text-xs"
                 />
               </div>
@@ -791,6 +1004,83 @@ export function AlertsPanel() {
           )}
         </CardContent>
       </Card>
+
+      {/* Dialog de Janela de Manutenção */}
+      <Dialog open={maintOpen} onOpenChange={setMaintOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <BellOff className="h-4 w-4 text-amber-500" />
+              Ativar Janela de Manutenção
+            </DialogTitle>
+            <DialogDescription>
+              Silencia disparos de alertas e auto-remediações durante deploys ou reinicializações programadas.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateMaintenance} className="space-y-3">
+            <div className="space-y-1">
+              <label htmlFor="maint-reason" className="text-xs font-medium text-muted-foreground">
+                Motivo da Manutenção
+              </label>
+              <Input
+                id="maint-reason"
+                value={maintReason}
+                onChange={(e) => setMaintReason(e.target.value)}
+                placeholder="Ex: Atualização de kernel e reinicialização do K3s"
+                className="text-xs"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                <Clock className="h-3 w-3" /> Duração
+              </span>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { label: '15 min', mins: 15 },
+                  { label: '1 hora', mins: 60 },
+                  { label: '4 horas', mins: 240 },
+                  { label: '24 horas', mins: 1440 },
+                ].map((opt) => (
+                  <Button
+                    key={opt.mins}
+                    type="button"
+                    size="sm"
+                    variant={maintDuration === opt.mins ? 'default' : 'outline'}
+                    className="h-8 text-xs"
+                    onClick={() => setMaintDuration(opt.mins)}
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
+              <div>
+                <div className="font-medium">Mostrar aviso na Status Page pública</div>
+                <div className="text-[11px] text-muted-foreground">
+                  Exibe banner de manutenção programada para visitantes.
+                </div>
+              </div>
+              <Switch checked={maintShowStatus} onCheckedChange={setMaintShowStatus} />
+            </label>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => setMaintOpen(false)}>
+                Cancelar
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={createMaintenance.isPending || maintReason.trim().length < 2}
+              >
+                Silenciar Alertas (PIN)
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={Boolean(editingRule)} onOpenChange={(open) => !open && setEditingRule(null)}>
         <DialogContent className="max-w-lg">

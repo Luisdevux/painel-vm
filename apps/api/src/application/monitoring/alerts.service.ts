@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import type {
   AlertChannelTestResult,
+  AlertChannelType,
   AlertChannelView,
   AlertEvent,
+  AlertMaintenanceWindow,
   AlertMetricType,
   AlertRemediationConfig,
   AlertRemediationResult,
@@ -11,6 +14,7 @@ import type {
   AlertSeverity,
   AlertsOverviewResponse,
   CreateAlertChannelBody,
+  CreateAlertMaintenanceBody,
   CreateAlertRuleBody,
   K8sWorkloadKind,
   UpdateAlertChannelBody,
@@ -20,13 +24,18 @@ import { NotFoundError, ValidationError } from '../../domain/errors/app-error.js
 import { assertValidDockerId } from '../../domain/policies/docker-validators.js';
 import { assertSafeSystemdUnit } from '../../domain/policies/host-validators.js';
 import { assertValidK8sName } from '../../domain/policies/k8s-validators.js';
-import { assertSafeHealthCheckUrl } from '../../domain/policies/url-policy.js';
+import {
+  assertSafeHealthCheckUrl,
+  assertSafeResolvedUrl,
+} from '../../domain/policies/url-policy.js';
 import { AlertEventModel } from '../../infrastructure/database/models/alert-event.model.js';
 import type { MongoManager } from '../../infrastructure/database/mongo.js';
+import { assertValidSmtpHost, sendSmtpEmail } from '../../infrastructure/notifications/smtp.client.js';
 import { maskSecretValue, maskWebhookUrl } from '../../infrastructure/security/crypto-vault.js';
 import type { EncryptedSettingsService } from '../../infrastructure/security/encrypted-settings.service.js';
 import type { AuditService } from '../audit/audit.service.js';
 import type { DockerService } from '../docker/docker.service.js';
+import type { HostSystemService } from '../host/host-system.service.js';
 import type { NetworkSecurityService } from '../host/network-security.service.js';
 import type { SystemdService } from '../host/systemd.service.js';
 import type { K8sWorkloadService } from '../k8s/k8s-workload.service.js';
@@ -39,13 +48,24 @@ import type { OciCostService } from './oci-cost.service.js';
 interface StoredAlertChannel {
   id: string;
   name: string;
-  type: 'discord' | 'telegram' | 'webhook';
+  type: AlertChannelType;
   enabled: boolean;
   webhookUrl?: string;
   telegramBotToken?: string;
   telegramChatId?: string;
   webhookHeaderName?: string;
   webhookHeaderValue?: string;
+  ntfyServerUrl?: string;
+  ntfyTopic?: string;
+  ntfyToken?: string;
+  ntfyPriority?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+  smtpUser?: string;
+  smtpPass?: string;
+  smtpFrom?: string;
+  smtpTo?: string;
   createdAt: string;
   lastTestedAt: string | null;
   lastTestOk: boolean | null;
@@ -98,7 +118,23 @@ const DEFAULT_REMEDIATION: AlertRemediationConfig = {
 
 const VAULT_CHANNELS_KEY = 'alerts.channels.v1';
 const VAULT_RULES_KEY = 'alerts.rules.v1';
+const VAULT_MAINTENANCE_KEY = 'alerts.maintenance.v1';
 const MAX_MEMORY_EVENTS = 150;
+const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
+const NTFY_TOPIC_RE = /^[A-Za-z0-9._-]{1,120}$/;
+const FORBIDDEN_WEBHOOK_HEADERS = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'content-type',
+  'upgrade',
+  'te',
+  'trailer',
+  'keep-alive',
+  'proxy-connection',
+  'cookie',
+]);
 
 const DEFAULT_RULES: StoredAlertRule[] = [
   {
@@ -209,6 +245,54 @@ const DEFAULT_RULES: StoredAlertRule[] = [
     targetFilter: null,
     notifyOnRecovery: true,
   },
+  {
+    id: 'rule-ssl-expiring',
+    name: 'Certificado TLS Expirando (< 14 dias)',
+    metric: 'ssl_cert_expiring',
+    severity: 'warning',
+    enabled: true,
+    threshold: 14,
+    durationSeconds: 0,
+    cooldownMinutes: 720,
+    targetFilter: null,
+    notifyOnRecovery: true,
+  },
+  {
+    id: 'rule-docker-unhealthy',
+    name: 'Container Docker Unhealthy / Falha',
+    metric: 'docker_container_unhealthy',
+    severity: 'critical',
+    enabled: false,
+    threshold: 1,
+    durationSeconds: 60,
+    cooldownMinutes: 15,
+    targetFilter: null,
+    notifyOnRecovery: true,
+  },
+  {
+    id: 'rule-oom-kill',
+    name: 'OOM Killer do Kernel Detectado',
+    metric: 'oom_kill_detected',
+    severity: 'critical',
+    enabled: false,
+    threshold: 1,
+    durationSeconds: 0,
+    cooldownMinutes: 30,
+    targetFilter: null,
+    notifyOnRecovery: false,
+  },
+  {
+    id: 'rule-reboot-required',
+    name: 'Reinicialização Pendente no Host',
+    metric: 'reboot_required',
+    severity: 'info',
+    enabled: false,
+    threshold: 1,
+    durationSeconds: 0,
+    cooldownMinutes: 1440,
+    targetFilter: null,
+    notifyOnRecovery: true,
+  },
 ];
 
 function escapeHtml(text: string): string {
@@ -224,6 +308,7 @@ export interface AlertsServiceDeps {
   systemd: SystemdService;
   k8sWorkloads: K8sWorkloadService;
   networkSecurity: NetworkSecurityService;
+  hostSystem?: HostSystemService;
   disk?: DiskService;
   docker?: DockerService;
   oci?: OciCostService;
@@ -234,7 +319,8 @@ export class AlertsService {
   private readonly runtimeState = new Map<string, RuleRuntimeState>();
   private readonly memoryEvents: AlertEvent[] = [];
   private readonly lastKnownSshSignatures = new Map<string, string>();
-  private initialSshSignature: string | null = null;
+  private readonly lastOomCounts = new Map<string, number>();
+  private maintenanceCache: AlertMaintenanceWindow[] = [];
   private timer: NodeJS.Timeout | null = null;
   private evaluating = false;
   private readonly hostname = os.hostname();
@@ -245,9 +331,9 @@ export class AlertsService {
   ) {}
 
   async start(): Promise<void> {
+    if (this.timer) return;
     await this.ensureDefaultRules();
-    // Baseline inicial de SSH para evitar disparar alerta sobre logins antigos
-    await this.captureInitialSshBaseline();
+    await this.loadMaintenanceWindows().catch(() => []);
     this.timer = setInterval(() => {
       void this.evaluateNow().catch(() => undefined);
     }, this.intervalMs);
@@ -268,16 +354,94 @@ export class AlertsService {
     }
   }
 
-  private async captureInitialSshBaseline(): Promise<void> {
-    try {
-      const net = await this.deps.networkSecurity.getOverview();
-      const firstSsh = net.recentLogins.find((l) => l.tty.startsWith('pts/'));
-      if (firstSsh) {
-        this.initialSshSignature = `${firstSsh.user}|${firstSsh.tty}|${firstSsh.host}|${firstSsh.startedAt}`;
-      }
-    } catch {
-      // noop
+  private async loadMaintenanceWindows(): Promise<AlertMaintenanceWindow[]> {
+    const stored = await this.deps.vault.getSecret<AlertMaintenanceWindow[]>(
+      VAULT_MAINTENANCE_KEY,
+      [],
+    );
+    const nowMs = Date.now();
+    const activeOrFuture = Array.isArray(stored)
+      ? stored.filter((w) => Number.isFinite(Date.parse(w.endsAt)) && Date.parse(w.endsAt) > nowMs)
+      : [];
+    this.maintenanceCache = activeOrFuture;
+    if (Array.isArray(stored) && activeOrFuture.length !== stored.length) {
+      await this.deps.vault.setSecret(VAULT_MAINTENANCE_KEY, activeOrFuture).catch(() => undefined);
     }
+    return activeOrFuture;
+  }
+
+  private async saveMaintenanceWindows(windows: AlertMaintenanceWindow[]): Promise<void> {
+    this.maintenanceCache = windows;
+    await this.deps.vault.setSecret(VAULT_MAINTENANCE_KEY, windows);
+    this.deps.healthChecks.invalidatePublicStatusCache();
+  }
+
+  getActivePublicMaintenance(nowMs = Date.now()): { reason: string; endsAt: string } | null {
+    const active = this.maintenanceCache.find(
+      (w) =>
+        w.showOnStatusPage &&
+        Date.parse(w.startsAt) <= nowMs &&
+        Date.parse(w.endsAt) > nowMs,
+    );
+    return active ? { reason: active.reason, endsAt: active.endsAt } : null;
+  }
+
+  private isRuleSuppressedByMaintenance(ruleId: string, nowMs: number): boolean {
+    return this.maintenanceCache.some(
+      (w) =>
+        Date.parse(w.startsAt) <= nowMs &&
+        Date.parse(w.endsAt) > nowMs &&
+        (w.ruleIds.length === 0 || w.ruleIds.includes(ruleId)),
+    );
+  }
+
+  async createMaintenanceWindow(
+    body: CreateAlertMaintenanceBody,
+    actorEmail: string,
+  ): Promise<AlertMaintenanceWindow> {
+    const nowMs = Date.now();
+    let endsMs: number;
+    if (body.endsAt) {
+      endsMs = Date.parse(body.endsAt);
+      if (!Number.isFinite(endsMs) || endsMs <= nowMs + 60_000) {
+        throw new ValidationError('A data de término da manutenção deve estar no futuro (mínimo 1 minuto).');
+      }
+      if (endsMs > nowMs + 7 * 24 * 60 * 60 * 1000) {
+        throw new ValidationError('A janela de manutenção pode durar no máximo 7 dias.');
+      }
+    } else {
+      const mins = body.durationMinutes ?? 60;
+      endsMs = nowMs + mins * 60_000;
+    }
+
+    const current = await this.loadMaintenanceWindows();
+    if (current.length >= 20) {
+      throw new ValidationError('Limite máximo de 20 janelas de manutenção simultâneas atingido.');
+    }
+
+    const created: AlertMaintenanceWindow = {
+      id: crypto.randomUUID(),
+      reason: body.reason.trim(),
+      startsAt: new Date(nowMs).toISOString(),
+      endsAt: new Date(endsMs).toISOString(),
+      ruleIds: Array.from(new Set(body.ruleIds)),
+      showOnStatusPage: Boolean(body.showOnStatusPage),
+      createdBy: actorEmail,
+      createdAt: new Date(nowMs).toISOString(),
+    };
+
+    current.push(created);
+    await this.saveMaintenanceWindows(current);
+    return created;
+  }
+
+  async deleteMaintenanceWindow(id: string): Promise<void> {
+    const current = await this.loadMaintenanceWindows();
+    const next = current.filter((w) => w.id !== id);
+    if (next.length === current.length) {
+      throw new NotFoundError('Janela de manutenção não encontrada.');
+    }
+    await this.saveMaintenanceWindows(next);
   }
 
   private async loadChannels(): Promise<StoredAlertChannel[]> {
@@ -305,6 +469,11 @@ export class AlertsService {
     let targetPreview = '—';
     if (ch.type === 'telegram') {
       targetPreview = `Bot ${maskSecretValue(ch.telegramBotToken ?? '', 6, 4)} · chat ${ch.telegramChatId ?? '?'}`;
+    } else if (ch.type === 'ntfy') {
+      const base = (ch.ntfyServerUrl ?? 'https://ntfy.sh').replace(/\/+$/, '');
+      targetPreview = `${base}/${ch.ntfyTopic ?? '?'}`;
+    } else if (ch.type === 'email') {
+      targetPreview = `${ch.smtpTo ?? '?'} via ${ch.smtpHost ?? '?'}:${ch.smtpPort ?? 587}`;
     } else if (ch.webhookUrl) {
       targetPreview = maskWebhookUrl(ch.webhookUrl);
     }
@@ -430,11 +599,18 @@ export class AlertsService {
   }
 
   async getOverview(): Promise<AlertsOverviewResponse> {
-    const [channels, rules, events] = await Promise.all([
+    const [channels, rules, events, maintenanceWindows] = await Promise.all([
       this.loadChannels(),
       this.loadRules(),
       this.listRecentEvents(60),
+      this.loadMaintenanceWindows(),
     ]);
+
+    const nowMs = Date.now();
+    const activeMaintenance =
+      maintenanceWindows.find(
+        (w) => Date.parse(w.startsAt) <= nowMs && Date.parse(w.endsAt) > nowMs,
+      ) ?? null;
 
     const ruleViews = rules.map((r) => this.toRuleView(r));
     return {
@@ -443,6 +619,8 @@ export class AlertsService {
       rules: ruleViews,
       events,
       activeFiringCount: ruleViews.filter((r) => r.active).length,
+      maintenanceWindows,
+      activeMaintenance,
     };
   }
 
@@ -463,6 +641,17 @@ export class AlertsService {
       telegramChatId: body.telegramChatId,
       webhookHeaderName: body.webhookHeaderName?.trim() || undefined,
       webhookHeaderValue: body.webhookHeaderValue?.trim() || undefined,
+      ntfyServerUrl: body.ntfyServerUrl?.trim().replace(/\/+$/, '') || undefined,
+      ntfyTopic: body.ntfyTopic?.trim() || undefined,
+      ntfyToken: body.ntfyToken?.trim() || undefined,
+      ntfyPriority: body.ntfyPriority,
+      smtpHost: body.smtpHost?.trim().toLowerCase() || undefined,
+      smtpPort: body.smtpPort,
+      smtpSecure: body.smtpSecure,
+      smtpUser: body.smtpUser?.trim() || undefined,
+      smtpPass: body.smtpPass || undefined,
+      smtpFrom: body.smtpFrom?.trim() || undefined,
+      smtpTo: body.smtpTo?.trim() || undefined,
       createdAt: new Date().toISOString(),
       lastTestedAt: null,
       lastTestOk: null,
@@ -495,6 +684,27 @@ export class AlertsService {
         body.webhookHeaderValue !== undefined
           ? body.webhookHeaderValue.trim() || undefined
           : current.webhookHeaderValue,
+      ntfyServerUrl:
+        body.ntfyServerUrl !== undefined
+          ? body.ntfyServerUrl.trim().replace(/\/+$/, '') || undefined
+          : current.ntfyServerUrl,
+      ntfyTopic:
+        body.ntfyTopic !== undefined ? body.ntfyTopic.trim() || undefined : current.ntfyTopic,
+      ntfyToken:
+        body.ntfyToken !== undefined ? body.ntfyToken.trim() || undefined : current.ntfyToken,
+      ntfyPriority: body.ntfyPriority ?? current.ntfyPriority,
+      smtpHost:
+        body.smtpHost !== undefined
+          ? body.smtpHost.trim().toLowerCase() || undefined
+          : current.smtpHost,
+      smtpPort: body.smtpPort ?? current.smtpPort,
+      smtpSecure: body.smtpSecure ?? current.smtpSecure,
+      smtpUser:
+        body.smtpUser !== undefined ? body.smtpUser.trim() || undefined : current.smtpUser,
+      smtpPass: body.smtpPass !== undefined ? body.smtpPass || undefined : current.smtpPass,
+      smtpFrom:
+        body.smtpFrom !== undefined ? body.smtpFrom.trim() || undefined : current.smtpFrom,
+      smtpTo: body.smtpTo !== undefined ? body.smtpTo.trim() || undefined : current.smtpTo,
     };
     this.validateChannelPayload(merged.type, merged);
     channels[idx] = merged;
@@ -544,6 +754,12 @@ export class AlertsService {
       let msg = err instanceof Error ? err.message : 'Falha ao enviar notificação de teste.';
       if (initialChannel.telegramBotToken) {
         msg = msg.split(initialChannel.telegramBotToken).join('***');
+      }
+      if (initialChannel.ntfyToken) {
+        msg = msg.split(initialChannel.ntfyToken).join('***');
+      }
+      if (initialChannel.smtpPass) {
+        msg = msg.split(initialChannel.smtpPass).join('***');
       }
       const freshChannels = await this.loadChannels();
       const freshIdx = freshChannels.findIndex((c) => c.id === id);
@@ -627,26 +843,50 @@ export class AlertsService {
   }
 
   private validateChannelPayload(
-    type: 'discord' | 'telegram' | 'webhook',
+    type: AlertChannelType,
     payload: {
       webhookUrl?: string;
       telegramBotToken?: string;
       telegramChatId?: string;
+      webhookHeaderName?: string;
+      ntfyServerUrl?: string;
+      ntfyTopic?: string;
+      smtpHost?: string;
+      smtpPort?: number;
+      smtpFrom?: string;
+      smtpTo?: string;
     },
   ): void {
-    if (type === 'discord' || type === 'webhook') {
+    if (type === 'discord' || type === 'webhook' || type === 'slack') {
       if (!payload.webhookUrl) {
         throw new ValidationError('URL do webhook é obrigatória para este canal.');
       }
       const parsed = assertSafeHealthCheckUrl(payload.webhookUrl);
       const host = parsed.hostname.toLowerCase();
-      const isDiscordHost =
-        host === 'discord.com' ||
-        host.endsWith('.discord.com') ||
-        host === 'discordapp.com' ||
-        host.endsWith('.discordapp.com');
-      if (type === 'discord' && !isDiscordHost) {
-        throw new ValidationError('URL do Discord deve apontar para discord.com ou discordapp.com.');
+      if (type === 'discord') {
+        const isDiscordHost =
+          host === 'discord.com' ||
+          host.endsWith('.discord.com') ||
+          host === 'discordapp.com' ||
+          host.endsWith('.discordapp.com');
+        if (!isDiscordHost) {
+          throw new ValidationError('URL do Discord deve apontar para discord.com ou discordapp.com.');
+        }
+      } else if (type === 'slack') {
+        const isSlackHost =
+          host === 'hooks.slack.com' ||
+          host === 'hooks.gov-slack.com';
+        if (!isSlackHost) {
+          throw new ValidationError('URL do Slack deve apontar para hooks.slack.com.');
+        }
+      } else if (type === 'webhook' && payload.webhookHeaderName?.trim()) {
+        const headerName = payload.webhookHeaderName.trim();
+        if (!HEADER_NAME_RE.test(headerName)) {
+          throw new ValidationError('Nome do cabeçalho HTTP deve conter apenas letras, números e hífen.');
+        }
+        if (FORBIDDEN_WEBHOOK_HEADERS.has(headerName.toLowerCase())) {
+          throw new ValidationError(`Cabeçalho HTTP reservado não permitido: ${headerName}`);
+        }
       }
     } else if (type === 'telegram') {
       if (!payload.telegramBotToken || !payload.telegramChatId) {
@@ -658,6 +898,23 @@ export class AlertsService {
       if (!/^-?\d+$/.test(payload.telegramChatId) && !/^@[A-Za-z0-9_]{5,}$/.test(payload.telegramChatId)) {
         throw new ValidationError('Chat ID do Telegram inválido (use ID numérico ou @canal).');
       }
+    } else if (type === 'ntfy') {
+      const topic = payload.ntfyTopic?.trim();
+      if (!topic || !NTFY_TOPIC_RE.test(topic)) {
+        throw new ValidationError('Informe um tópico ntfy válido (letras, números, ".", "_" ou "-").');
+      }
+      const serverUrl = (payload.ntfyServerUrl?.trim() || 'https://ntfy.sh').replace(/\/+$/, '');
+      assertSafeHealthCheckUrl(serverUrl);
+    } else if (type === 'email') {
+      if (!payload.smtpHost || !payload.smtpFrom || !payload.smtpTo) {
+        throw new ValidationError('Host SMTP, remetente e destinatário são obrigatórios para canal de e-mail.');
+      }
+      const host = assertValidSmtpHost(payload.smtpHost);
+      const port = payload.smtpPort ?? 587;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new ValidationError('Porta SMTP inválida (1-65535).');
+      }
+      assertSafeHealthCheckUrl(`https://${host}:${port}`, { blockPrivateNetworks: true });
     }
   }
 
@@ -667,7 +924,11 @@ export class AlertsService {
     }
     this.evaluating = true;
     try {
-      const [rules, channels] = await Promise.all([this.loadRules(), this.loadChannels()]);
+      const [rules, channels] = await Promise.all([
+        this.loadRules(),
+        this.loadChannels(),
+        this.loadMaintenanceWindows(),
+      ]);
       const enabledRules = rules.filter((r) => r.enabled);
       if (enabledRules.length === 0) {
         return this.getOverview();
@@ -685,9 +946,10 @@ export class AlertsService {
           ? await this.deps.metrics.getLatest().catch(() => null)
           : null;
 
-      const healthChecks = neededMetrics.has('health_check_down')
-        ? await this.deps.healthChecks.listWithStatus().catch(() => null)
-        : null;
+      const healthChecks =
+        neededMetrics.has('health_check_down') || neededMetrics.has('ssl_cert_expiring')
+          ? await this.deps.healthChecks.listWithStatus().catch(() => null)
+          : null;
 
       const k8sPods = neededMetrics.has('k8s_pod_crash')
         ? await this.deps.k8sWorkloads.listPods().catch(() => null)
@@ -710,6 +972,25 @@ export class AlertsService {
           ? await this.deps.oci.getQuickSummary().catch(() => null)
           : null;
 
+      const dockerContainers =
+        neededMetrics.has('docker_container_unhealthy') && this.deps.docker
+          ? await this.deps.docker
+              .getOverview()
+              .then((ov) => (ov.available ? this.deps.docker!.listContainers(true) : null))
+              .catch(() => null)
+          : null;
+
+      const dmesg =
+        neededMetrics.has('oom_kill_detected') && this.deps.hostSystem
+          ? await this.deps.hostSystem.getDmesg().catch(() => null)
+          : null;
+
+      const rebootRequired = neededMetrics.has('reboot_required')
+        ? process.platform === 'linux'
+          ? fs.existsSync('/var/run/reboot-required')
+          : null
+        : null;
+
       const nowMs = Date.now();
 
       for (const rule of enabledRules) {
@@ -721,6 +1002,9 @@ export class AlertsService {
           cloudflare,
           network,
           ociSummary,
+          dockerContainers,
+          dmesg,
+          rebootRequired,
         });
         await this.processEvaluation(rule, evalRes, activeChannels, nowMs);
       }
@@ -740,14 +1024,17 @@ export class AlertsService {
       cloudflare: Awaited<ReturnType<CloudflareMonitorService['getStatus']>> | null;
       network: Awaited<ReturnType<NetworkSecurityService['getOverview']>> | null;
       ociSummary: Awaited<ReturnType<OciCostService['getQuickSummary']>> | null;
+      dockerContainers: Awaited<ReturnType<DockerService['listContainers']>> | null;
+      dmesg: Awaited<ReturnType<HostSystemService['getDmesg']>> | null;
+      rebootRequired: boolean | null;
     },
-  ): { breached: boolean; value: number | null; message: string } {
+  ): { breached: boolean; value: number | null; message: string; unavailable?: boolean } {
     const threshold = rule.threshold ?? 1;
     const filter = rule.targetFilter?.toLowerCase() ?? null;
 
     switch (rule.metric) {
       case 'cpu_percent': {
-        if (!ctx.snapshot) return { breached: false, value: null, message: '' };
+        if (!ctx.snapshot) return { breached: false, value: null, message: '', unavailable: true };
         const v = ctx.snapshot.cpu.totalPercent;
         return {
           breached: v >= threshold,
@@ -756,7 +1043,7 @@ export class AlertsService {
         };
       }
       case 'memory_percent': {
-        if (!ctx.snapshot) return { breached: false, value: null, message: '' };
+        if (!ctx.snapshot) return { breached: false, value: null, message: '', unavailable: true };
         const v = ctx.snapshot.memory.usedPercent;
         return {
           breached: v >= threshold,
@@ -766,7 +1053,7 @@ export class AlertsService {
       }
       case 'disk_percent': {
         if (!ctx.snapshot || ctx.snapshot.disk.totalBytes === 0) {
-          return { breached: false, value: null, message: '' };
+          return { breached: false, value: null, message: '', unavailable: true };
         }
         const v = ctx.snapshot.disk.usedPercent;
         return {
@@ -777,7 +1064,7 @@ export class AlertsService {
       }
       case 'swap_percent': {
         if (!ctx.snapshot || ctx.snapshot.memory.swapTotalBytes === 0) {
-          return { breached: false, value: null, message: '' };
+          return { breached: false, value: null, message: '', unavailable: true };
         }
         const v = Number(
           ((ctx.snapshot.memory.swapUsedBytes / ctx.snapshot.memory.swapTotalBytes) * 100).toFixed(1),
@@ -789,7 +1076,7 @@ export class AlertsService {
         };
       }
       case 'health_check_down': {
-        if (!ctx.healthChecks) return { breached: false, value: null, message: '' };
+        if (!ctx.healthChecks) return { breached: false, value: null, message: '', unavailable: true };
         const failing: string[] = [];
         const minFailures = Math.max(1, Math.round(threshold));
         for (const t of ctx.healthChecks.targets) {
@@ -809,7 +1096,7 @@ export class AlertsService {
         };
       }
       case 'k8s_pod_crash': {
-        if (!ctx.k8sPods) return { breached: false, value: null, message: '' };
+        if (!ctx.k8sPods) return { breached: false, value: null, message: '', unavailable: true };
         const badPods = ctx.k8sPods.filter((p) => {
           if (filter && !p.namespace.toLowerCase().includes(filter) && !p.name.toLowerCase().includes(filter)) {
             return false;
@@ -833,7 +1120,7 @@ export class AlertsService {
         };
       }
       case 'systemd_unit_failed': {
-        if (!ctx.systemdUnits) return { breached: false, value: null, message: '' };
+        if (!ctx.systemdUnits) return { breached: false, value: null, message: '', unavailable: true };
         const failed = ctx.systemdUnits.filter((u) => {
           if (u.activeState !== 'failed') return false;
           if (filter && !u.name.toLowerCase().includes(filter)) return false;
@@ -850,7 +1137,7 @@ export class AlertsService {
       }
       case 'cloudflare_down': {
         if (!ctx.cloudflare || ctx.cloudflare.mode === 'unavailable') {
-          return { breached: false, value: null, message: '' };
+          return { breached: false, value: null, message: '', unavailable: true };
         }
         return {
           breached: !ctx.cloudflare.healthy,
@@ -859,7 +1146,7 @@ export class AlertsService {
         };
       }
       case 'ssh_login': {
-        if (!ctx.network) return { breached: false, value: null, message: '' };
+        if (!ctx.network) return { breached: false, value: null, message: '', unavailable: true };
         const firstSsh = ctx.network.recentLogins.find((l) => {
           if (!l.tty.startsWith('pts/')) return false;
           if (filter) {
@@ -871,14 +1158,16 @@ export class AlertsService {
           }
           return true;
         });
-        if (!firstSsh) return { breached: false, value: 0, message: '' };
-        const sig = `${firstSsh.user}|${firstSsh.tty}|${firstSsh.host}|${firstSsh.startedAt}`;
-        const prevSig = this.lastKnownSshSignatures.get(rule.id) ?? this.initialSshSignature;
-        if (prevSig === null) {
+        const sig = firstSsh
+          ? `${firstSsh.user}|${firstSsh.tty}|${firstSsh.host}|${firstSsh.startedAt}`
+          : '';
+        if (!this.lastKnownSshSignatures.has(rule.id)) {
+          // Estabelece baseline independente por regra (respeitando targetFilter) sem disparar em logins antigos
           this.lastKnownSshSignatures.set(rule.id, sig);
           return { breached: false, value: 0, message: '' };
         }
-        if (sig !== prevSig) {
+        const prevSig = this.lastKnownSshSignatures.get(rule.id) ?? '';
+        if (firstSsh && sig !== prevSig) {
           this.lastKnownSshSignatures.set(rule.id, sig);
           return {
             breached: true,
@@ -890,7 +1179,7 @@ export class AlertsService {
       }
       case 'oci_cost_threshold': {
         if (!ctx.ociSummary || !ctx.ociSummary.configured || ctx.ociSummary.error) {
-          return { breached: false, value: null, message: '' };
+          return { breached: false, value: null, message: '', unavailable: true };
         }
         const cost = ctx.ociSummary.currentMonthCost;
         const limit = rule.threshold ?? 0.01;
@@ -898,6 +1187,92 @@ export class AlertsService {
           breached: cost >= limit,
           value: cost,
           message: `Custo mensal Oracle Cloud em ${ctx.ociSummary.currency} ${cost.toFixed(2)} (limiar ${ctx.ociSummary.currency} ${limit.toFixed(2)}; projeção mês: ${ctx.ociSummary.currency} ${ctx.ociSummary.projectedMonthCost.toFixed(2)}${ctx.ociSummary.topService ? `; maior serviço: ${ctx.ociSummary.topService}` : ''}).`,
+        };
+      }
+      case 'docker_container_unhealthy': {
+        if (!ctx.dockerContainers) {
+          return { breached: false, value: null, message: '', unavailable: true };
+        }
+        const bad = ctx.dockerContainers.filter((c) => {
+          if (
+            filter &&
+            !c.name.toLowerCase().includes(filter) &&
+            !c.image.toLowerCase().includes(filter)
+          ) {
+            return false;
+          }
+          const st = c.status.toLowerCase();
+          if (st.includes('unhealthy') || c.state === 'dead') return true;
+          if (c.state === 'exited' && /\bexited\s+\(([1-9]\d*)\)/i.test(c.status)) return true;
+          return false;
+        });
+        return {
+          breached: bad.length >= Math.max(1, Math.round(threshold)),
+          value: bad.length,
+          message: `Container(s) Docker não saudáveis/em falha: ${bad
+            .slice(0, 6)
+            .map((c) => `${c.name} (${c.status})`)
+            .join(', ')}.`,
+        };
+      }
+      case 'ssl_cert_expiring': {
+        if (!ctx.healthChecks) return { breached: false, value: null, message: '', unavailable: true };
+        const minDays = Math.max(0, Math.round(rule.threshold ?? 14));
+        const expiring: Array<{ name: string; days: number }> = [];
+        let checkedCount = 0;
+        for (const t of ctx.healthChecks.targets) {
+          if (!t.enabled || !t.url.startsWith('https://')) continue;
+          if (filter && !t.name.toLowerCase().includes(filter) && !t.url.toLowerCase().includes(filter)) {
+            continue;
+          }
+          if (typeof t.tlsDaysRemaining !== 'number') continue;
+          checkedCount += 1;
+          if (t.tlsDaysRemaining <= minDays) {
+            expiring.push({ name: t.name, days: t.tlsDaysRemaining });
+          }
+        }
+        if (checkedCount === 0) {
+          return { breached: false, value: null, message: '', unavailable: true };
+        }
+        expiring.sort((a, b) => a.days - b.days);
+        const lowest = expiring[0]?.days ?? null;
+        return {
+          breached: expiring.length > 0,
+          value: lowest,
+          message: `Certificado(s) TLS próximos do vencimento (<= ${minDays}d): ${expiring
+            .slice(0, 5)
+            .map((e) => `${e.name} (${e.days <= 0 ? 'EXPIRADO' : `${e.days}d`})`)
+            .join(', ')}.`,
+        };
+      }
+      case 'oom_kill_detected': {
+        if (!ctx.dmesg) return { breached: false, value: null, message: '', unavailable: true };
+        const oomEntries = ctx.dmesg.entries.filter((e) =>
+          /\boom[- ]?killer\b|out of memory: killed process/i.test(e.message),
+        );
+        const currentCount = oomEntries.length;
+        if (!this.lastOomCounts.has(rule.id)) {
+          this.lastOomCounts.set(rule.id, currentCount);
+          return { breached: false, value: 0, message: '' };
+        }
+        const prevCount = this.lastOomCounts.get(rule.id) ?? 0;
+        this.lastOomCounts.set(rule.id, currentCount);
+        const delta = Math.max(0, currentCount - prevCount);
+        const latestMsg = oomEntries[oomEntries.length - 1]?.message.slice(0, 140) ?? '';
+        return {
+          breached: delta >= Math.max(1, Math.round(threshold)),
+          value: delta,
+          message: `Kernel OOM Killer encerrou processo(s) em ${this.hostname} (+${delta} evento(s)): ${latestMsg}`,
+        };
+      }
+      case 'reboot_required': {
+        if (ctx.rebootRequired === null) {
+          return { breached: false, value: null, message: '', unavailable: true };
+        }
+        return {
+          breached: ctx.rebootRequired,
+          value: ctx.rebootRequired ? 1 : 0,
+          message: `O host ${this.hostname} requer reinicialização (/var/run/reboot-required presente após atualizações do sistema).`,
         };
       }
     }
@@ -1009,10 +1384,15 @@ export class AlertsService {
 
   private async processEvaluation(
     rule: StoredAlertRule,
-    res: { breached: boolean; value: number | null; message: string },
+    res: { breached: boolean; value: number | null; message: string; unavailable?: boolean },
     channels: StoredAlertChannel[],
     nowMs: number,
   ): Promise<void> {
+    // Falha transitória do coletor nunca resolve alertas ativos nem reseta breachSinceMs
+    if (res.unavailable) {
+      return;
+    }
+
     const todayKey = new Date(nowMs).toISOString().slice(0, 10);
     const state = this.runtimeState.get(rule.id) ?? {
       breachSinceMs: null,
@@ -1026,9 +1406,16 @@ export class AlertsService {
       lastRemediation: null,
     };
 
+    const suppressed = this.isRuleSuppressedByMaintenance(rule.id, nowMs);
+    const isOneShotEvent = rule.metric === 'ssh_login' || rule.metric === 'oom_kill_detected';
     const nowIso = new Date(nowMs).toISOString();
 
     if (res.breached) {
+      if (suppressed) {
+        // Durante janela de manutenção: suprime disparo, notificações e auto-remediação
+        this.runtimeState.set(rule.id, state);
+        return;
+      }
       if (state.breachSinceMs === null) {
         state.breachSinceMs = nowMs;
       }
@@ -1037,13 +1424,13 @@ export class AlertsService {
       const cooldownElapsed = state.lastNotifiedMs === 0 || nowMs - state.lastNotifiedMs >= cooldownMs;
       const shouldFire =
         elapsedSec >= rule.durationSeconds &&
-        (rule.metric === 'ssh_login' ? cooldownElapsed : !state.active || cooldownElapsed);
+        (isOneShotEvent ? cooldownElapsed : !state.active || cooldownElapsed);
 
       if (shouldFire) {
-        state.active = rule.metric !== 'ssh_login';
+        state.active = !isOneShotEvent;
         state.lastTriggeredAt = nowIso;
         state.lastNotifiedMs = nowMs;
-        if (rule.metric === 'ssh_login') {
+        if (isOneShotEvent) {
           state.breachSinceMs = null;
         }
         const remediationResult = await this.tryAutoRemediation(rule, state, nowMs);
@@ -1080,17 +1467,18 @@ export class AlertsService {
         state.active = false;
         state.lastResolvedAt = nowIso;
         const msg = `Recuperado: ${rule.name} voltou ao estado normal em ${this.hostname}.`;
-        const notified = rule.notifyOnRecovery
-          ? await this.broadcast(channels, {
-              ruleName: rule.name,
-              metric: rule.metric,
-              severity: rule.severity,
-              state: 'resolved',
-              message: msg,
-              value: res.value,
-              ts: nowIso,
-            })
-          : [];
+        const notified =
+          rule.notifyOnRecovery && !suppressed
+            ? await this.broadcast(channels, {
+                ruleName: rule.name,
+                metric: rule.metric,
+                severity: rule.severity,
+                state: 'resolved',
+                message: msg,
+                value: res.value,
+                ts: nowIso,
+              })
+            : [];
         await this.recordEvent({
           id: crypto.randomUUID(),
           ruleId: rule.id,
@@ -1149,7 +1537,7 @@ export class AlertsService {
   ): Promise<void> {
     if (ch.type === 'discord') {
       if (!ch.webhookUrl) throw new Error('Webhook Discord ausente.');
-      assertSafeHealthCheckUrl(ch.webhookUrl);
+      await assertSafeResolvedUrl(ch.webhookUrl);
       const color =
         payload.state === 'resolved'
           ? 0x10b981
@@ -1198,6 +1586,133 @@ export class AlertsService {
       return;
     }
 
+    if (ch.type === 'slack') {
+      if (!ch.webhookUrl) throw new Error('Webhook Slack ausente.');
+      await assertSafeResolvedUrl(ch.webhookUrl);
+      const color =
+        payload.state === 'resolved'
+          ? '#10b981'
+          : payload.severity === 'critical'
+            ? '#f43f5e'
+            : payload.severity === 'warning'
+              ? '#f59e0b'
+              : '#38bdf8';
+      const label = payload.state === 'resolved' ? 'RECUPERADO' : payload.severity.toUpperCase();
+      const res = await fetch(ch.webhookUrl, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({
+          text: `[${label}] ${payload.ruleName}`,
+          attachments: [
+            {
+              color,
+              title: `[${label}] ${payload.ruleName}`,
+              text: payload.message,
+              fields: [
+                { title: 'Host', value: this.hostname, short: true },
+                { title: 'Métrica', value: payload.metric, short: true },
+                ...(payload.value !== null
+                  ? [{ title: 'Valor', value: String(payload.value), short: true }]
+                  : []),
+              ],
+              footer: 'VM Control v2',
+              ts: Math.floor(Date.parse(payload.ts) / 1000) || Math.floor(Date.now() / 1000),
+            },
+          ],
+        }),
+      });
+      await res.body?.cancel().catch(() => undefined);
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Slack retornou redirecionamento HTTP ${res.status} (bloqueado por segurança).`);
+      }
+      if (!res.ok) throw new Error(`Slack retornou HTTP ${res.status}`);
+      return;
+    }
+
+    if (ch.type === 'ntfy') {
+      const topic = ch.ntfyTopic?.trim();
+      if (!topic || !NTFY_TOPIC_RE.test(topic)) {
+        throw new Error('Tópico ntfy inválido ou ausente.');
+      }
+      const serverUrl = (ch.ntfyServerUrl?.trim() || 'https://ntfy.sh').replace(/\/+$/, '');
+      const targetUrl = `${serverUrl}/${encodeURIComponent(topic)}`;
+      await assertSafeResolvedUrl(targetUrl);
+      const priority =
+        ch.ntfyPriority ??
+        (payload.state === 'resolved'
+          ? 2
+          : payload.severity === 'critical'
+            ? 5
+            : payload.severity === 'warning'
+              ? 4
+              : 3);
+      const tags =
+        payload.state === 'resolved'
+          ? 'white_check_mark'
+          : payload.severity === 'critical'
+            ? 'rotating_light'
+            : payload.severity === 'warning'
+              ? 'warning'
+              : 'information_source';
+      const title = `[${payload.state === 'resolved' ? 'RECUPERADO' : payload.severity.toUpperCase()}] ${payload.ruleName}`
+        .replace(/[\r\n]+/g, ' ')
+        .slice(0, 120);
+      const headers: Record<string, string> = {
+        'Content-Type': 'text/plain; charset=utf-8',
+        Title: title,
+        Priority: String(priority),
+        Tags: tags,
+        'User-Agent': 'VMControl-Alerts/2.0',
+      };
+      if (ch.ntfyToken) {
+        headers.Authorization = `Bearer ${ch.ntfyToken}`;
+      }
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        redirect: 'manual',
+        headers,
+        signal: AbortSignal.timeout(10_000),
+        body: `${payload.message}\nHost: ${this.hostname} | Métrica: ${payload.metric}`,
+      });
+      await res.body?.cancel().catch(() => undefined);
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`ntfy retornou redirecionamento HTTP ${res.status} (bloqueado).`);
+      }
+      if (!res.ok) throw new Error(`ntfy retornou HTTP ${res.status}`);
+      return;
+    }
+
+    if (ch.type === 'email') {
+      if (!ch.smtpHost || !ch.smtpFrom || !ch.smtpTo) {
+        throw new Error('Configuração SMTP incompleta para envio de e-mail.');
+      }
+      const statusTag = payload.state === 'resolved' ? 'RECUPERADO' : payload.severity.toUpperCase();
+      await sendSmtpEmail({
+        host: ch.smtpHost,
+        port: ch.smtpPort ?? 587,
+        secure: ch.smtpSecure,
+        user: ch.smtpUser,
+        pass: ch.smtpPass,
+        from: ch.smtpFrom,
+        to: ch.smtpTo,
+        subject: `[VM Control][${statusTag}] ${payload.ruleName} (${this.hostname})`,
+        text: [
+          `Evento: ${statusTag} — ${payload.ruleName}`,
+          `Host: ${this.hostname}`,
+          `Métrica: ${payload.metric}`,
+          ...(payload.value !== null ? [`Valor: ${payload.value}`] : []),
+          `Horário (UTC): ${payload.ts}`,
+          '',
+          payload.message,
+          '',
+          '— VM Control v2',
+        ].join('\n'),
+      });
+      return;
+    }
+
     if (ch.type === 'telegram') {
       if (!ch.telegramBotToken || !ch.telegramChatId) {
         throw new Error('Credenciais do Telegram incompletas.');
@@ -1241,12 +1756,17 @@ export class AlertsService {
 
     // Generic HTTP Webhook
     if (!ch.webhookUrl) throw new Error('URL de webhook ausente.');
-    assertSafeHealthCheckUrl(ch.webhookUrl);
+    await assertSafeResolvedUrl(ch.webhookUrl);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'User-Agent': 'VMControl-Alerts/2.0',
     };
-    if (ch.webhookHeaderName && ch.webhookHeaderValue) {
+    if (
+      ch.webhookHeaderName &&
+      ch.webhookHeaderValue &&
+      HEADER_NAME_RE.test(ch.webhookHeaderName) &&
+      !FORBIDDEN_WEBHOOK_HEADERS.has(ch.webhookHeaderName.toLowerCase())
+    ) {
       headers[ch.webhookHeaderName] = ch.webhookHeaderValue;
     }
     const res = await fetch(ch.webhookUrl, {

@@ -80,6 +80,9 @@ export const HealthCheckTargetViewSchema = z.object({
   latest: HealthCheckSampleSchema.nullable(),
   uptime24hPercent: z.number().nullable(),
   avgLatencyMs: z.number().nullable().optional(),
+  tlsDaysRemaining: z.number().int().nullable().optional(),
+  tlsExpiresAt: z.string().datetime().nullable().optional(),
+  tlsIssuer: z.string().nullable().optional(),
   history: z.array(HealthCheckSampleSchema),
 });
 
@@ -195,6 +198,13 @@ export const PublicStatusPageResponseSchema = z.object({
   title: z.string(),
   subtitle: z.string(),
   customMessage: z.string().nullable(),
+  activeMaintenance: z
+    .object({
+      reason: z.string(),
+      endsAt: z.string().datetime(),
+    })
+    .nullable()
+    .optional(),
   overallStatus: z.enum(['operational', 'degraded', 'outage', 'unknown']),
   generatedAt: z.string().datetime(),
   services: z.array(PublicStatusServiceSchema),
