@@ -45,6 +45,7 @@ import {
   HealthCheckService,
 } from './application/monitoring/health-check.service.js';
 import { LogExplorerService } from './application/monitoring/log-explorer.service.js';
+import { OciCostService } from './application/monitoring/oci-cost.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
 import { BucketsService } from './application/storage/buckets.service.js';
 import { PanelConfigTransferService } from './application/system/panel-config-transfer.service.js';
@@ -85,6 +86,7 @@ import { registerHostRoutes } from './presentation/routes/host.routes.js';
 import { registerK8sRoutes } from './presentation/routes/k8s.routes.js';
 import { registerLogsRoutes } from './presentation/routes/logs.routes.js';
 import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
+import { registerOciRoutes } from './presentation/routes/oci.routes.js';
 import {
   registerMonitoringRoutes,
   registerPublicStatusRoutes,
@@ -478,6 +480,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     repoRoot: env.repoRoot,
     panelServiceName: env.PANEL_SERVICE_NAME,
   });
+  const ociCostService = new OciCostService(encryptedSettings);
   const alertsService = new AlertsService({
     mongo,
     vault: encryptedSettings,
@@ -489,6 +492,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     networkSecurity: networkSecurityService,
     disk: diskService,
     docker: dockerService,
+    oci: ociCostService,
     audit,
   });
   const panelConfigTransfer = new PanelConfigTransferService({
@@ -555,6 +559,10 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     });
     await registerAlertsRoutes(protectedApp, {
       alerts: alertsService,
+      audit,
+    });
+    await registerOciRoutes(protectedApp, {
+      oci: ociCostService,
       audit,
     });
     await registerLogsRoutes(protectedApp, {

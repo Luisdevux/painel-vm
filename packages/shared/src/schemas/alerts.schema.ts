@@ -14,6 +14,7 @@ export const AlertMetricTypeSchema = z.enum([
   'systemd_unit_failed',
   'cloudflare_down',
   'ssh_login',
+  'oci_cost_threshold',
 ]);
 
 export const AlertRemediationActionSchema = z.enum([

@@ -34,6 +34,7 @@ import type { MetricsCollector } from '../metrics/metrics.collector.js';
 import type { CloudflareMonitorService } from './cloudflare.service.js';
 import type { DiskService } from './disk.service.js';
 import type { HealthCheckService } from './health-check.service.js';
+import type { OciCostService } from './oci-cost.service.js';
 
 interface StoredAlertChannel {
   id: string;
@@ -196,6 +197,18 @@ const DEFAULT_RULES: StoredAlertRule[] = [
     targetFilter: null,
     notifyOnRecovery: false,
   },
+  {
+    id: 'rule-oci-cost-guard',
+    name: 'Oracle Cloud: Cobrança Fora do Always Free (> 0.01)',
+    metric: 'oci_cost_threshold',
+    severity: 'warning',
+    enabled: false,
+    threshold: 0.01,
+    durationSeconds: 0,
+    cooldownMinutes: 360,
+    targetFilter: null,
+    notifyOnRecovery: true,
+  },
 ];
 
 function escapeHtml(text: string): string {
@@ -213,6 +226,7 @@ export interface AlertsServiceDeps {
   networkSecurity: NetworkSecurityService;
   disk?: DiskService;
   docker?: DockerService;
+  oci?: OciCostService;
   audit?: AuditService;
 }
 
@@ -691,6 +705,11 @@ export class AlertsService {
         ? await this.deps.networkSecurity.getOverview().catch(() => null)
         : null;
 
+      const ociSummary =
+        neededMetrics.has('oci_cost_threshold') && this.deps.oci
+          ? await this.deps.oci.getQuickSummary().catch(() => null)
+          : null;
+
       const nowMs = Date.now();
 
       for (const rule of enabledRules) {
@@ -701,6 +720,7 @@ export class AlertsService {
           systemdUnits,
           cloudflare,
           network,
+          ociSummary,
         });
         await this.processEvaluation(rule, evalRes, activeChannels, nowMs);
       }
@@ -719,6 +739,7 @@ export class AlertsService {
       systemdUnits: Awaited<ReturnType<SystemdService['listUnits']>> | null;
       cloudflare: Awaited<ReturnType<CloudflareMonitorService['getStatus']>> | null;
       network: Awaited<ReturnType<NetworkSecurityService['getOverview']>> | null;
+      ociSummary: Awaited<ReturnType<OciCostService['getQuickSummary']>> | null;
     },
   ): { breached: boolean; value: number | null; message: string } {
     const threshold = rule.threshold ?? 1;
@@ -866,6 +887,18 @@ export class AlertsService {
           };
         }
         return { breached: false, value: 0, message: '' };
+      }
+      case 'oci_cost_threshold': {
+        if (!ctx.ociSummary || !ctx.ociSummary.configured || ctx.ociSummary.error) {
+          return { breached: false, value: null, message: '' };
+        }
+        const cost = ctx.ociSummary.currentMonthCost;
+        const limit = rule.threshold ?? 0.01;
+        return {
+          breached: cost >= limit,
+          value: cost,
+          message: `Custo mensal Oracle Cloud em ${ctx.ociSummary.currency} ${cost.toFixed(2)} (limiar ${ctx.ociSummary.currency} ${limit.toFixed(2)}; projeção mês: ${ctx.ociSummary.currency} ${ctx.ociSummary.projectedMonthCost.toFixed(2)}${ctx.ociSummary.topService ? `; maior serviço: ${ctx.ociSummary.topService}` : ''}).`,
+        };
       }
     }
   }

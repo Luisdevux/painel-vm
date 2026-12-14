@@ -1399,4 +1399,77 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(adminRes.statusCode).toBe(200);
   });
+
+  it('expõe integração Oracle Cloud (OCI) com cofre AES-256-GCM, geração de chave RSA e proteção Owner+PIN', async () => {
+    const cfgBefore = await ctx.app.inject({ method: 'GET', url: '/api/oci/config' });
+    expect(cfgBefore.statusCode).toBe(200);
+    expect(cfgBefore.json()).toMatchObject({ configured: false, hasPrivateKey: false });
+
+    const summaryBefore = await ctx.app.inject({ method: 'GET', url: '/api/oci/summary' });
+    expect(summaryBefore.statusCode).toBe(200);
+    expect(summaryBefore.json()).toMatchObject({ configured: false, isAlwaysFreeZero: true });
+
+    // Mutações exigem PIN
+    const blockedGen = await ctx.app.inject({ method: 'POST', url: '/api/oci/keypair/generate' });
+    expect(blockedGen.statusCode).toBe(403);
+    expect(blockedGen.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/pin/setup',
+      payload: { pin: '654321' },
+    });
+    const unlock = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/sudo/unlock',
+      payload: { pin: '654321' },
+    });
+    expect(unlock.statusCode).toBe(200);
+    const setCookie = unlock.headers['set-cookie'];
+    const cookiePair = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+
+    // Gera chave RSA-2048 no cofre sem expor privateKeyPem na resposta
+    const gen = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/oci/keypair/generate',
+      headers: { cookie: cookiePair },
+    });
+    expect(gen.statusCode).toBe(200);
+    const genBody = gen.json();
+    expect(genBody.publicKeyPem).toContain('BEGIN PUBLIC KEY');
+    expect(genBody.fingerprint).toMatch(/^(?:[0-9a-f]{2}:){15}[0-9a-f]{2}$/);
+    expect(genBody.privateKeyPem).toBeUndefined();
+
+    // Salva configuração usando a chave pendente gerada
+    const saved = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/oci/config',
+      headers: { cookie: cookiePair },
+      payload: {
+        tenancyOcid: 'ocid1.tenancy.oc1..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        userOcid: 'ocid1.user.oc1..bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        region: 'sa-saopaulo-1',
+        fingerprint: genBody.fingerprint,
+        usePendingKey: true,
+        currencyHint: 'BRL',
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      configured: true,
+      region: 'sa-saopaulo-1',
+      fingerprint: genBody.fingerprint,
+      hasPrivateKey: true,
+    });
+    expect(saved.json().privateKeyPem).toBeUndefined();
+
+    // Remove credenciais
+    const del = await ctx.app.inject({
+      method: 'DELETE',
+      url: '/api/oci/config',
+      headers: { cookie: cookiePair },
+    });
+    expect(del.statusCode).toBe(200);
+    expect(del.json()).toEqual({ ok: true });
+  });
 });
