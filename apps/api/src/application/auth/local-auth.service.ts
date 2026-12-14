@@ -330,59 +330,80 @@ export class LocalAuthService {
     return task;
   }
 
+  private readonly loginLocks = new Map<string, Promise<unknown>>();
+  // Hash dummy scrypt pré-computado (mesmos parâmetros) para eliminar timing oracle em e-mails inexistentes
+  private readonly dummyPasswordHash = `scrypt$00000000000000000000000000000000$${'0'.repeat(128)}`;
+
+  private async withLoginLock<T>(email: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.loginLocks.get(email) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const cleanup = next.then(
+      () => {
+        if (this.loginLocks.get(email) === cleanup) this.loginLocks.delete(email);
+      },
+      () => {
+        if (this.loginLocks.get(email) === cleanup) this.loginLocks.delete(email);
+      },
+    );
+    this.loginLocks.set(email, cleanup);
+    return next;
+  }
+
   async login(
     emailRaw: string,
     password: string,
     ip: string,
   ): Promise<{ email: string; token: string; maxAge: number }> {
-    await this.syncFromStorage(false);
     const email = normalizeEmail(emailRaw);
-    const nowMs = Date.now();
-    this.pruneExpiredAttempts(nowMs);
+    return this.withLoginLock(email || 'unknown', async () => {
+      await this.syncFromStorage(false);
+      const nowMs = Date.now();
+      this.pruneExpiredAttempts(nowMs);
 
-    // Rastreia tanto por (email|ip) quanto por email (defesa mesmo se proxy/IP variar)
-    const keys = [`${email}|${ip || 'unknown'}`, `email:${email}`];
-    for (const k of keys) {
-      const tracker = this.attempts.get(k);
-      if (tracker?.lockedUntilMs && tracker.lockedUntilMs > nowMs) {
-        const waitMin = Math.ceil((tracker.lockedUntilMs - nowMs) / 60_000);
-        throw new AppError(
-          429,
-          'RATE_LIMITED',
-          `Muitas tentativas de login falhas. Tente novamente em ${waitMin} minuto(s).`,
-        );
-      }
-    }
-
-    const entry = this.users.get(email);
-    const valid = entry ? await this.verifyPasswordHash(password, entry.passwordHash) : false;
-
-    if (!entry || !valid) {
-      let locked = false;
+      // Rastreia tanto por (email|ip) quanto por email (defesa mesmo se proxy/IP variar)
+      const keys = [`${email}|${ip || 'unknown'}`, `email:${email}`];
       for (const k of keys) {
         const tracker = this.attempts.get(k);
-        const failures = (tracker?.failures ?? 0) + 1;
-        const lockedUntilMs = failures >= MAX_ATTEMPTS ? nowMs + LOCKOUT_MS : null;
-        if (lockedUntilMs) locked = true;
-        this.attempts.set(k, {
-          failures: lockedUntilMs ? 0 : failures,
-          lastAttemptMs: nowMs,
-          lockedUntilMs,
-        });
+        if (tracker?.lockedUntilMs && tracker.lockedUntilMs > nowMs) {
+          const waitMin = Math.ceil((tracker.lockedUntilMs - nowMs) / 60_000);
+          throw new AppError(
+            429,
+            'RATE_LIMITED',
+            `Muitas tentativas de login falhas. Tente novamente em ${waitMin} minuto(s).`,
+          );
+        }
       }
-      if (locked) {
-        throw new AppError(
-          429,
-          'RATE_LIMITED',
-          'Muitas tentativas de login falhas. Login bloqueado temporariamente por 15 minutos.',
-        );
-      }
-      throw new UnauthorizedError('E-mail ou senha inválidos.');
-    }
 
-    for (const k of keys) this.attempts.delete(k);
-    const { token, maxAge } = this.signSession(email, entry.sessionVersion);
-    return { email, token, maxAge };
+      const entry = this.users.get(email);
+      const valid = await this.verifyPasswordHash(password, entry ? entry.passwordHash : this.dummyPasswordHash);
+
+      if (!entry || !valid) {
+        let locked = false;
+        for (const k of keys) {
+          const tracker = this.attempts.get(k);
+          const failures = (tracker?.failures ?? 0) + 1;
+          const lockedUntilMs = failures >= MAX_ATTEMPTS ? nowMs + LOCKOUT_MS : null;
+          if (lockedUntilMs) locked = true;
+          this.attempts.set(k, {
+            failures: lockedUntilMs ? 0 : failures,
+            lastAttemptMs: nowMs,
+            lockedUntilMs,
+          });
+        }
+        if (locked) {
+          throw new AppError(
+            429,
+            'RATE_LIMITED',
+            'Muitas tentativas de login falhas. Login bloqueado temporariamente por 15 minutos.',
+          );
+        }
+        throw new UnauthorizedError('E-mail ou senha inválidos.');
+      }
+
+      for (const k of keys) this.attempts.delete(k);
+      const { token, maxAge } = this.signSession(email, entry.sessionVersion);
+      return { email, token, maxAge };
+    });
   }
 
   async verifySessionCookie(cookieValue: string | undefined): Promise<{ email: string }> {

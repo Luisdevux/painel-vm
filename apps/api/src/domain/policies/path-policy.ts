@@ -42,14 +42,38 @@ export interface ResolvePathOptions {
 
 /**
  * Resolve o realpath de um caminho mesmo que o arquivo/pasta folha ainda não exista,
- * subindo até o ancestral existente mais próximo para impedir fuga via symlinks.
+ * subindo até o ancestral existente mais próximo e resolvendo symlinks quebrados (dangling)
+ * via lstat/readlink para impedir fuga via symlinks cujo alvo ainda não existe.
  */
-function resolveRealPathAllowingMissingLeaf(target: string): string {
+function resolveRealPathAllowingMissingLeaf(target: string, depth = 0): string {
+  if (depth > 20) {
+    throw new PathDeniedError('Profundidade excessiva de links simbólicos detectada.');
+  }
   const normalized = path.resolve(target);
   const missingSegments: string[] = [];
   let cursor = normalized;
 
-  while (!fs.existsSync(cursor)) {
+  while (true) {
+    if (fs.existsSync(cursor)) {
+      const realExisting = fs.realpathSync(cursor);
+      return missingSegments.length > 0 ? path.join(realExisting, ...missingSegments) : realExisting;
+    }
+
+    // Verifica se `cursor` é um symlink quebrado (dangling symlink): existsSync retorna false, mas lstatSync funciona
+    try {
+      const lst = fs.lstatSync(cursor);
+      if (lst.isSymbolicLink()) {
+        const linkTarget = fs.readlinkSync(cursor);
+        const resolvedTarget = path.resolve(path.dirname(cursor), linkTarget);
+        const resolvedBase = resolveRealPathAllowingMissingLeaf(resolvedTarget, depth + 1);
+        return missingSegments.length > 0
+          ? path.join(resolvedBase, ...missingSegments)
+          : resolvedBase;
+      }
+    } catch {
+      // Caminho realmente não existe neste nível
+    }
+
     const parent = path.dirname(cursor);
     if (parent === cursor) {
       return normalized;
@@ -57,9 +81,6 @@ function resolveRealPathAllowingMissingLeaf(target: string): string {
     missingSegments.unshift(path.basename(cursor));
     cursor = parent;
   }
-
-  const realExisting = fs.realpathSync(cursor);
-  return missingSegments.length > 0 ? path.join(realExisting, ...missingSegments) : realExisting;
 }
 
 function isInsideOrEqual(candidate: string, base: string): boolean {

@@ -430,7 +430,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   typed.post(
     '/api/auth/allowed-emails',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: AddAllowedEmailBodySchema,
         response: { 200: AllowedEmailsResponseSchema },
@@ -470,7 +470,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   typed.delete(
     '/api/auth/allowed-emails/:email',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         params: EmailParamSchema,
         response: { 200: AllowedEmailsResponseSchema },
@@ -511,7 +511,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   typed.post(
     '/api/auth/allowed-emails/sync-cloudflare',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         response: { 200: CloudflareAccessSyncResultSchema },
       },
@@ -551,7 +551,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   typed.post(
     '/api/auth/allowed-emails/:email/reset-pin',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         params: EmailParamSchema,
         response: { 200: ResetUserPinResponseSchema },
@@ -616,7 +616,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   typed.post(
     '/api/auth/allowed-emails/:email/set-password',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         params: EmailParamSchema,
         body: LocalAuthSetUserPasswordBodySchema,

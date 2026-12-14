@@ -1,6 +1,6 @@
-// Service Worker mínimo para PWA instalável — NUNCA faz cache de /api/* nem WebSockets!
-const CACHE_NAME = 'vmcontrol-shell-v2';
-const MAX_CACHED_ASSETS = 60;
+// Service Worker mínimo para PWA instalável — NUNCA faz cache de /api/*, WebSockets nem páginas HTML!
+const CACHE_NAME = 'vmcontrol-shell-v3';
+const MAX_CACHED_ASSETS = 120;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -24,6 +24,14 @@ async function trimCache(cache) {
   await Promise.all(excess.map((req) => cache.delete(req)));
 }
 
+function isCacheableAssetResponse(res) {
+  if (!res || !res.ok || res.type !== 'basic') return false;
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  // Nunca cacheia fallback HTML (index.html ou login proxy) sob URL de asset JS/CSS/imagem
+  if (ct.includes('text/html')) return false;
+  return true;
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -32,35 +40,45 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return; // Nunca intercepta/cacheia API
 
-  // Assets imutáveis com hash do Vite (/assets/*): cache-first com limpeza automática de chunks antigos
+  // Assets imutáveis com hash do Vite (/assets/*): cache-first seguro
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cached = await cache.match(req);
         if (cached) return cached;
-        const fresh = await fetch(req);
-        if (fresh.ok) {
-          await cache.put(req, fresh.clone());
-          void trimCache(cache);
+        try {
+          const fresh = await fetch(req);
+          if (isCacheableAssetResponse(fresh)) {
+            await cache.put(req, fresh.clone());
+            event.waitUntil(trimCache(cache));
+          }
+          return fresh;
+        } catch {
+          return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
         }
-        return fresh;
       }),
     );
     return;
   }
 
-  // Ícones estáticos sem hash: stale-while-revalidate
+  // Ícones estáticos sem hash: stale-while-revalidate com waitUntil
   if (url.pathname === '/favicon.svg' || url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png') {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cached = await cache.match(req);
         const networkPromise = fetch(req)
           .then((fresh) => {
-            if (fresh.ok) cache.put(req, fresh.clone());
+            if (isCacheableAssetResponse(fresh)) {
+              event.waitUntil(cache.put(req, fresh.clone()));
+            }
             return fresh;
           })
-          .catch(() => cached);
-        return cached ?? networkPromise;
+          .catch(() => cached ?? new Response('', { status: 503 }));
+        if (cached) {
+          event.waitUntil(networkPromise);
+          return cached;
+        }
+        return networkPromise;
       }),
     );
   }

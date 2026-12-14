@@ -61,7 +61,7 @@ export async function registerSystemRoutes(
   typed.put(
     '/api/system/preferences',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: UpdatePanelPreferencesBodySchema,
         response: { 200: PanelPreferencesSchema },
@@ -92,7 +92,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/database/test',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: PanelDatabaseUriBodySchema,
         response: { 200: PanelDatabaseTestResultSchema },
@@ -116,7 +116,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/database/switch',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: PanelDatabaseUriBodySchema,
         response: { 200: PanelDatabaseStatusSchema },
@@ -140,7 +140,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/database/reset-env',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: { response: { 200: PanelDatabaseStatusSchema } },
     },
     async (request) => {
@@ -161,7 +161,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/database/migrate',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: PanelDatabaseMigrateBodySchema,
         response: { 200: PanelDatabaseMigrateResultSchema },
@@ -190,7 +190,7 @@ export async function registerSystemRoutes(
   typed.get(
     '/api/system/database/export',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         querystring: z.object({
           includeMetrics: z
@@ -223,7 +223,7 @@ export async function registerSystemRoutes(
     '/api/system/database/import',
     {
       bodyLimit: 32 * 1024 * 1024,
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: { body: PanelDatabaseImportBodySchema },
     },
     async (request) => {
@@ -246,7 +246,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/config/export',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: ExportConfigBundleBodySchema,
         response: { 200: ExportConfigBundleResponseSchema },
@@ -271,7 +271,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/config/import/preview',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: ImportConfigPreviewBodySchema,
         response: { 200: ConfigBundleSummarySchema },
@@ -283,7 +283,7 @@ export async function registerSystemRoutes(
   typed.post(
     '/api/system/config/import/apply',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: ImportConfigApplyBodySchema,
         response: { 200: ImportConfigApplyResultSchema },

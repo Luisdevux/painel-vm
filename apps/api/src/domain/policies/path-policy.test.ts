@@ -65,6 +65,23 @@ describe('PathPolicy', () => {
     ).toThrow(PathDeniedError);
   });
 
+  it('bloqueia fuga via link simbólico pendente (dangling symlink) apontando para fora do baseDir', () => {
+    const danglingLink = path.join(appDir, 'dangling-link.txt');
+    const missingOutsideTarget = path.join(outsideDir, 'not-yet-created.txt');
+    try {
+      fs.symlinkSync(missingOutsideTarget, danglingLink, 'file');
+    } catch {
+      return; // Ambiente Windows sem Developer Mode para symlink de arquivo
+    }
+    expect(() =>
+      PathPolicy.resolveSafePath({
+        baseDir: appDir,
+        requestedPath: 'dangling-link.txt',
+        allowMissingLeaf: true,
+      }),
+    ).toThrow(PathDeniedError);
+  });
+
   it('exige sudoActive para usar rootMode', () => {
     expect(() =>
       PathPolicy.resolveSafePath({

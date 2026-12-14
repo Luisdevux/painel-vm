@@ -3,11 +3,13 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError, UnauthorizedError } from '../../domain/errors/app-error.js';
 import { CloudflareJwtService } from './cloudflare-jwt.service.js';
 
+type GeneratedKeyPair = Awaited<ReturnType<typeof generateKeyPair>>;
+
 describe('CloudflareJwtService', () => {
   const TEAM_DOMAIN = 'https://luisfelipevm.cloudflareaccess.com';
   const AUDIENCE = 'test-aud-tag-123456';
-  let privateKey: CryptoKey;
-  let publicKey: CryptoKey;
+  let privateKey: GeneratedKeyPair['privateKey'];
+  let publicKey: GeneratedKeyPair['publicKey'];
 
   beforeAll(async () => {
     const pair = await generateKeyPair('RS256');

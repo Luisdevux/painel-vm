@@ -44,7 +44,7 @@ import type { CloudflareMonitorService } from '../../application/monitoring/clou
 import type { DiskService } from '../../application/monitoring/disk.service.js';
 import type { HealthCheckService } from '../../application/monitoring/health-check.service.js';
 import type { AppEnv } from '../../config/env.js';
-import { requireSudoMiddleware } from '../middlewares/auth.middleware.js';
+import { requireOwnerMiddleware, requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface MonitoringRoutesDeps {
   disk: DiskService;
@@ -112,7 +112,7 @@ export async function registerMonitoringRoutes(
   typed.put(
     '/api/monitoring/cloudflare/api/config',
     {
-      preHandler: [requireSudoMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: SaveCloudflareApiConfigBodySchema,
         response: { 200: CloudflareApiConfigPublicSchema },
@@ -332,7 +332,7 @@ export async function registerMonitoringRoutes(
   typed.post(
     '/api/monitoring/cloudflare/api/access/apps',
     {
-      preHandler: [requireSudoMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: UpsertCloudflareAccessAppBodySchema,
         response: { 201: CloudflareAccessAppSchema },
@@ -357,7 +357,7 @@ export async function registerMonitoringRoutes(
   typed.put(
     '/api/monitoring/cloudflare/api/access/apps/:appId',
     {
-      preHandler: [requireSudoMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         params: z.object({ appId: z.string().min(4).max(120) }),
         body: UpsertCloudflareAccessAppBodySchema,
@@ -385,7 +385,7 @@ export async function registerMonitoringRoutes(
   typed.delete(
     '/api/monitoring/cloudflare/api/access/apps/:appId',
     {
-      preHandler: [requireSudoMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: { params: z.object({ appId: z.string().min(4).max(120) }) },
     },
     async (request) => {

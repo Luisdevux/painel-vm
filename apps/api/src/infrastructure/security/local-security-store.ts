@@ -27,6 +27,7 @@ export interface LocalSecurityData {
   preferencesUpdatedAt?: string | null;
   allowedEmails?: string[];
   allowedEmailsUpdatedAt?: string | null;
+  dynamicOwnerEmail?: string | null;
   encryptedVault?: Record<string, string>;
   encryptedVaultUpdatedAt?: string | null;
   mongoUriEncrypted?: string | null;
@@ -101,6 +102,8 @@ export class LocalSecurityStore {
           : [],
         allowedEmailsUpdatedAt:
           typeof raw.allowedEmailsUpdatedAt === 'string' ? raw.allowedEmailsUpdatedAt : null,
+        dynamicOwnerEmail:
+          typeof raw.dynamicOwnerEmail === 'string' ? raw.dynamicOwnerEmail : null,
         encryptedVault,
         encryptedVaultUpdatedAt:
           typeof raw.encryptedVaultUpdatedAt === 'string' ? raw.encryptedVaultUpdatedAt : null,
@@ -126,6 +129,7 @@ export class LocalSecurityStore {
       preferencesUpdatedAt: null,
       allowedEmails: [],
       allowedEmailsUpdatedAt: null,
+      dynamicOwnerEmail: null,
       encryptedVault: {},
       encryptedVaultUpdatedAt: null,
       mongoUriEncrypted: null,
@@ -179,6 +183,10 @@ export class LocalSecurityStore {
         partial.allowedEmailsUpdatedAt !== undefined
           ? partial.allowedEmailsUpdatedAt
           : (existing.allowedEmailsUpdatedAt ?? null),
+      dynamicOwnerEmail:
+        partial.dynamicOwnerEmail !== undefined
+          ? partial.dynamicOwnerEmail
+          : (existing.dynamicOwnerEmail ?? null),
       encryptedVault:
         partial.encryptedVault !== undefined
           ? partial.encryptedVault

@@ -94,7 +94,7 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
 
   app.get(
     '/api/k8s/backup/sqlite',
-    { preHandler: [requireSudoMiddleware, requireOwnerMiddleware] },
+    { preHandler: [requireOwnerMiddleware, requireSudoMiddleware] },
     async (request, reply) => {
       const { filePath, fileName } = await deps.cluster.createK3sDbBackupFile(deps.repoRoot);
       const cleanup = () => {
@@ -125,7 +125,7 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
 
   app.get(
     '/api/k8s/kubeconfig',
-    { preHandler: [requireSudoMiddleware, requireOwnerMiddleware] },
+    { preHandler: [requireOwnerMiddleware, requireSudoMiddleware] },
     async (request, reply) => {
       const content = deps.cluster.readKubeconfigRaw(deps.kubeconfigPath);
       await deps.audit.record({

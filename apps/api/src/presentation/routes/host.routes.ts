@@ -396,7 +396,7 @@ export async function registerHostRoutes(app: FastifyInstance, deps: HostRoutesD
   typed.post(
     '/api/host/power/reboot',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: { body: RebootHostBodySchema },
     },
     async (request) => {

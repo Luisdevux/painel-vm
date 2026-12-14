@@ -20,6 +20,21 @@ run_root() {
   fi
 }
 
+run_root_preserve_env() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo -E "$@"
+  fi
+}
+
+quote_env() {
+  local v="$1"
+  v="${v//\\/\\\\}"
+  v="${v//\"/\\\"}"
+  printf '"%s"' "$v"
+}
+
 REPO_URL="${REPO_URL:-https://github.com/Luisdevux/painel-vm.git}"
 RUN_USER="${SUDO_USER:-$(id -un)}"
 RUN_GROUP="$(id -gn "$RUN_USER")"
@@ -56,9 +71,19 @@ prompt() {
 read_env_val() {
   local key="$1"
   local fallback="$2"
-  local val
-  val="$(grep -E "^[[:space:]]*${key}=" .env | tail -n 1 | cut -d'=' -f2- | sed 's/#.*//' | tr -d "\"'[:space:]" || true)"
-  printf '%s' "${val:-$fallback}"
+  local raw
+  raw="$(grep -E "^[[:space:]]*${key}=" .env | tail -n 1 | cut -d'=' -f2- || true)"
+  # Remove aspas externas sem corromper '#' dentro de valores entre aspas
+  if [[ "$raw" == \"*\" ]]; then
+    raw="${raw#\"}"
+    raw="${raw%\"}"
+  elif [[ "$raw" == \'*\' ]]; then
+    raw="${raw#\'}"
+    raw="${raw%\'}"
+  else
+    raw="$(printf '%s' "$raw" | sed 's/[[:space:]]#.*//' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  fi
+  printf '%s' "${raw:-$fallback}"
 }
 
 echo "======================================================================"
@@ -94,7 +119,7 @@ fi
 if [ "$NEED_NODE" = "1" ]; then
   if command -v apt-get >/dev/null 2>&1; then
     echo "➡️ Instalando Node.js 20 LTS..."
-    curl -fsSL https://deb.nodesource.com/setup_20.x | run_root -E bash -
+    curl -fsSL https://deb.nodesource.com/setup_20.x | run_root_preserve_env bash -
     run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs
   else
     echo "❌ Node.js 20+ é obrigatório. Instale Node.js 20+ manualmente e execute novamente."
@@ -106,7 +131,11 @@ NODE_BIN="$(command -v node)"
 echo "✓ Node.js detectado: $($NODE_BIN -v) ($NODE_BIN)"
 
 # 3. Clone ou atualização do repositório
-mkdir -p "$(dirname "$INSTALL_DIR")"
+APPS_PARENT_DIR="$(dirname "$INSTALL_DIR")"
+mkdir -p "$APPS_PARENT_DIR"
+if [ "$(id -u)" -eq 0 ] && [ "$RUN_USER" != "root" ]; then
+  chown "${RUN_USER}:${RUN_GROUP}" "$APPS_PARENT_DIR" || true
+fi
 if [ ! -d "$INSTALL_DIR/.git" ]; then
   echo "➡️ Clonando VM Control em $INSTALL_DIR..."
   git clone "$REPO_URL" "$INSTALL_DIR"
@@ -115,9 +144,17 @@ else
 fi
 cd "$INSTALL_DIR"
 
-# 4. Auto-detecção de caminhos e configuração do .env
+# 4. Auto-detecção de caminhos e configuração do .env (verifica leitura como RUN_USER, não root)
 DETECTED_KUBECONFIG="${USER_HOME}/.kube/config"
-if [ ! -f "$DETECTED_KUBECONFIG" ] && [ -r "/etc/rancher/k3s/k3s.yaml" ]; then
+K3S_READABLE_BY_USER=0
+if [ "$(id -u)" -eq 0 ] && [ "$RUN_USER" != "root" ]; then
+  if su -s /bin/sh "$RUN_USER" -c '[ -r /etc/rancher/k3s/k3s.yaml ]' 2>/dev/null; then
+    K3S_READABLE_BY_USER=1
+  fi
+elif [ -r "/etc/rancher/k3s/k3s.yaml" ]; then
+  K3S_READABLE_BY_USER=1
+fi
+if [ ! -f "$DETECTED_KUBECONFIG" ] && [ "$K3S_READABLE_BY_USER" -eq 1 ]; then
   DETECTED_KUBECONFIG="/etc/rancher/k3s/k3s.yaml"
 fi
 
@@ -176,33 +213,33 @@ else
 
   SUDO_COOKIE_SECRET="$(openssl rand -hex 32)"
 
-  # Cria .env já com umask 077 para nunca expor segredos nem por milissegundos
+  # Cria .env já com umask 077 e segredos entre aspas (preserva '#' em senhas/URIs)
   (
     umask 077
     cat > .env <<EOF
 NODE_ENV=production
 HOST=${HOST}
 PORT=${PORT}
-PUBLIC_ORIGIN=${PUBLIC_ORIGIN}
+PUBLIC_ORIGIN=$(quote_env "${PUBLIC_ORIGIN}")
 
 AUTH_MODE=${AUTH_MODE}
-LOCAL_AUTH_EMAIL=${LOCAL_AUTH_EMAIL}
-LOCAL_AUTH_PASSWORD=${LOCAL_AUTH_PASSWORD}
+LOCAL_AUTH_EMAIL=$(quote_env "${LOCAL_AUTH_EMAIL}")
+LOCAL_AUTH_PASSWORD=$(quote_env "${LOCAL_AUTH_PASSWORD}")
 LOCAL_SESSION_TTL_SECONDS=604800
 
-CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN}
-CF_ACCESS_AUD=${CF_ACCESS_AUD}
-CF_ACCESS_ALLOWED_EMAILS=${CF_ACCESS_ALLOWED_EMAILS}
+CF_ACCESS_TEAM_DOMAIN=$(quote_env "${CF_ACCESS_TEAM_DOMAIN}")
+CF_ACCESS_AUD=$(quote_env "${CF_ACCESS_AUD}")
+CF_ACCESS_ALLOWED_EMAILS=$(quote_env "${CF_ACCESS_ALLOWED_EMAILS}")
 
 DEV_AUTH_BYPASS=false
-SUDO_COOKIE_SECRET=${SUDO_COOKIE_SECRET}
+SUDO_COOKIE_SECRET=$(quote_env "${SUDO_COOKIE_SECRET}")
 SUDO_TTL_SECONDS=900
 LOCAL_SECURITY_STORE=.vmcontrol/security.json
 
-MONGODB_URI=${MONGODB_URI}
+MONGODB_URI=$(quote_env "${MONGODB_URI}")
 
-APLICACOES_ROOT=${APLICACOES_ROOT}
-KUBECONFIG_PATH=${KUBECONFIG_PATH}
+APLICACOES_ROOT=$(quote_env "${APLICACOES_ROOT}")
+KUBECONFIG_PATH=$(quote_env "${KUBECONFIG_PATH}")
 DOCKER_SOCKET_PATH=/var/run/docker.sock
 PANEL_SERVICE_NAME=${PANEL_SERVICE_NAME}
 METRICS_COLLECT_INTERVAL_MS=5000
@@ -224,8 +261,9 @@ fi
 echo "➡️ Compilando shared, api e web..."
 npm run build
 
-# Se o instalador foi executado com sudo, devolve a posse da pasta e do .env para RUN_USER
+# Se o instalador foi executado com sudo, devolve a posse da pasta, raiz de apps e .env para RUN_USER
 if [ "$(id -u)" -eq 0 ] && [ "$RUN_USER" != "root" ]; then
+  chown "${RUN_USER}:${RUN_GROUP}" "$APPS_PARENT_DIR" || true
   chown -R "${RUN_USER}:${RUN_GROUP}" "$INSTALL_DIR"
 fi
 
@@ -255,8 +293,8 @@ Wants=network-online.target
 Type=simple
 User=${RUN_USER}
 Group=${RUN_GROUP}
-WorkingDirectory="${INSTALL_DIR}"
-EnvironmentFile="${INSTALL_DIR}/.env"
+WorkingDirectory=${INSTALL_DIR}
+EnvironmentFile=${INSTALL_DIR}/.env
 ExecStart="${NODE_BIN}" "${INSTALL_DIR}/apps/api/dist/main.js"
 Restart=always
 RestartSec=3
@@ -281,7 +319,6 @@ EOF
   run_root systemctl enable "$SERVICE_NAME"
   run_root systemctl restart "$SERVICE_NAME"
 
-  sleep 3
   echo "➡️ Verificando saúde da API..."
   ACTIVE_HOST="$(read_env_val HOST 127.0.0.1)"
   ACTIVE_PORT="$(read_env_val PORT 3006)"
@@ -290,10 +327,19 @@ EOF
     CHECK_HOST="127.0.0.1"
   fi
 
-  if curl -sf "http://${CHECK_HOST}:${ACTIVE_PORT}/api/health" >/dev/null 2>&1; then
+  HEALTH_OK=0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -sf --max-time 3 "http://${CHECK_HOST}:${ACTIVE_PORT}/api/health" >/dev/null 2>&1; then
+      HEALTH_OK=1
+      break
+    fi
+    sleep 1
+  done
+
+  if [ "$HEALTH_OK" -eq 1 ]; then
     echo "✅ VM Control ativo e respondendo em http://${CHECK_HOST}:${ACTIVE_PORT}!"
   else
-    echo "⚠️ Serviço iniciado, mas /api/health ainda não respondeu. Verifique com: journalctl -u ${SERVICE_NAME} -n 50"
+    echo "⚠️ Serviço iniciado, mas /api/health não respondeu em 10s. Verifique com: journalctl -u ${SERVICE_NAME} -n 50"
   fi
 else
   echo "⚠️ systemd não detectado neste ambiente. Inicie manualmente com: node ${INSTALL_DIR}/apps/api/dist/main.js"

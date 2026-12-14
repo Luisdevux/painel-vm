@@ -21,7 +21,7 @@ import {
 import type { AuditService } from '../../application/audit/audit.service.js';
 import type { DeployWebhooksService } from '../../application/host/deploy-webhooks.service.js';
 import { sanitizeGitRemoteUrl, type GitReposService } from '../../application/host/git-repos.service.js';
-import { ForbiddenError } from '../../domain/errors/app-error.js';
+import { ForbiddenError, ValidationError } from '../../domain/errors/app-error.js';
 import { requireOwnerMiddleware, requireSudoMiddleware } from '../middlewares/auth.middleware.js';
 
 export interface GitRoutesDeps {
@@ -51,7 +51,7 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
   typed.post(
     '/api/host/self-update/run',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: { response: { 200: SelfUpdateTriggerResponseSchema } },
     },
     async (request) => {
@@ -72,7 +72,7 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
   typed.post(
     '/api/host/self-update/rollback',
     {
-      preHandler: [requireSudoMiddleware, requireOwnerMiddleware],
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
       schema: {
         body: SelfUpdateRollbackBodySchema,
         response: { 200: SelfUpdateTriggerResponseSchema },
@@ -245,8 +245,16 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
       },
     },
     async (request) => {
-      if (request.body.postActionType === 'self_panel_update' && !request.actor?.isOwner) {
-        throw new ForbiddenError('Apenas o administrador principal (Owner) pode configurar auto-atualização do painel em webhooks.');
+      const overview = await deps.webhooks.getOverview();
+      const existingWh = overview.webhooks.find((w) => w.id === request.params.id);
+      if (
+        (existingWh?.postActionType === 'self_panel_update' ||
+          request.body.postActionType === 'self_panel_update') &&
+        !request.actor?.isOwner
+      ) {
+        throw new ForbiddenError(
+          'Apenas o administrador principal (Owner) pode alterar webhooks de auto-atualização do painel.',
+        );
       }
       const updated = await deps.webhooks.updateWebhook(request.params.id, request.body);
       await deps.audit.record({
@@ -272,6 +280,13 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
       },
     },
     async (request) => {
+      const overview = await deps.webhooks.getOverview();
+      const existingWh = overview.webhooks.find((w) => w.id === request.params.id);
+      if (existingWh?.postActionType === 'self_panel_update' && !request.actor?.isOwner) {
+        throw new ForbiddenError(
+          'Apenas o administrador principal (Owner) pode rotacionar o segredo de webhooks de auto-atualização do painel.',
+        );
+      }
       const res = await deps.webhooks.rotateSecret(request.params.id);
       await deps.audit.record({
         actorEmail: request.actor!.email,
@@ -312,6 +327,13 @@ export async function registerGitRoutes(app: FastifyInstance, deps: GitRoutesDep
       schema: { params: WebhookIdParamSchema },
     },
     async (request) => {
+      const overview = await deps.webhooks.getOverview();
+      const existingWh = overview.webhooks.find((w) => w.id === request.params.id);
+      if (existingWh?.postActionType === 'self_panel_update' && !request.actor?.isOwner) {
+        throw new ForbiddenError(
+          'Apenas o administrador principal (Owner) pode excluir webhooks de auto-atualização do painel.',
+        );
+      }
       await deps.webhooks.deleteWebhook(request.params.id);
       await deps.audit.record({
         actorEmail: request.actor!.email,
@@ -346,8 +368,8 @@ export async function registerPublicWebhookRoutes(
         if (raw.byteLength > 0) {
           try {
             parsed = JSON.parse(raw.toString('utf8'));
-          } catch (err) {
-            done(err as Error);
+          } catch {
+            done(new ValidationError('Payload JSON inválido no webhook.'));
             return;
           }
         }

@@ -28,14 +28,27 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     app.log.info({ signal }, 'Encerrando VM Control v2...');
-    backupService.stop();
-    alertsService.stop();
-    metricsCollector.stop();
-    healthCheckService.stop();
-    ptyManager.killAll();
-    await app.close();
-    await mongo.disconnect();
-    process.exit(0);
+    // Failsafe contra WebSockets/streams abertos impedindo encerramento limpo antes do SIGKILL do systemd
+    const forceExitTimer = setTimeout(() => {
+      app.log.warn('Timeout de shutdown gracioso atingido (10s); forçando encerramento.');
+      process.exit(0);
+    }, 10_000);
+    forceExitTimer.unref?.();
+
+    try {
+      backupService.stop();
+      alertsService.stop();
+      metricsCollector.stop();
+      healthCheckService.stop();
+      ptyManager.killAll();
+      await app.close();
+      await mongo.disconnect();
+    } catch (err) {
+      app.log.error({ err }, 'Erro durante shutdown gracioso');
+    } finally {
+      clearTimeout(forceExitTimer);
+      process.exit(0);
+    }
   };
 
   process.on('SIGINT', () => void shutdown('SIGINT'));

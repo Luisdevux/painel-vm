@@ -34,6 +34,7 @@ const DEFAULT_PIN_STATUS: EmailPinStatusLookup = {
 export class AllowedEmailsService {
   private readonly envEmails: ReadonlySet<string>;
   private readonly devOwnerEmail: string | null;
+  private dynamicOwnerEmail: string | null = null;
   private dynamicEmails = new Set<string>();
   private hydratedFromDb = false;
 
@@ -49,7 +50,10 @@ export class AllowedEmailsService {
     );
     const cleanDev = devOwnerEmail ? normalizeEmail(devOwnerEmail) : '';
     this.devOwnerEmail = cleanDev && SIMPLE_EMAIL_RE.test(cleanDev) ? cleanDev : null;
-    const local = this.localStore.read().allowedEmails ?? [];
+    const localData = this.localStore.read();
+    const storedOwner = localData.dynamicOwnerEmail ? normalizeEmail(localData.dynamicOwnerEmail) : '';
+    this.dynamicOwnerEmail = storedOwner && SIMPLE_EMAIL_RE.test(storedOwner) ? storedOwner : null;
+    const local = localData.allowedEmails ?? [];
     for (const email of local) {
       const clean = normalizeEmail(email);
       if (clean && SIMPLE_EMAIL_RE.test(clean) && !this.envEmails.has(clean)) {
@@ -73,6 +77,12 @@ export class AllowedEmailsService {
     }
     if (this.devOwnerEmail) {
       return clean === this.devOwnerEmail;
+    }
+    if (this.dynamicOwnerEmail) {
+      return clean === this.dynamicOwnerEmail;
+    }
+    if (this.dynamicEmails.size > 0) {
+      return false;
     }
     return true;
   }
@@ -170,6 +180,7 @@ export class AllowedEmailsService {
       allowedEmails: Array.from(this.dynamicEmails).sort(),
       allowedEmailsUpdatedAt:
         updatedAtIso !== undefined ? updatedAtIso : new Date().toISOString(),
+      dynamicOwnerEmail: this.dynamicOwnerEmail,
     });
   }
 
@@ -230,7 +241,9 @@ export class AllowedEmailsService {
         email,
         source: 'panel',
         isOwner: this.isOwner(email),
-        removable: !normalizedLocalOwner || email !== normalizedLocalOwner,
+        removable:
+          (!normalizedLocalOwner || email !== normalizedLocalOwner) &&
+          (!this.dynamicOwnerEmail || email !== this.dynamicOwnerEmail),
         pinConfigured: pinStatus.pinConfigured,
         pinResetRequired: pinStatus.pinResetRequired,
         pinUpdatedAt: pinStatus.pinUpdatedAt,
@@ -263,10 +276,16 @@ export class AllowedEmailsService {
     }
 
     // Anti-lockout: se a lista estava vazia e o operador adiciona outro e-mail, inclui automaticamente o próprio operador
+    // e fixa-o como dynamicOwnerEmail para impedir que convidados passem a ter privilégio Owner
     if (this.envEmails.size === 0 && this.dynamicEmails.size === 0 && actorEmail) {
       const actor = normalizeEmail(actorEmail);
-      if (actor && actor !== clean && SIMPLE_EMAIL_RE.test(actor)) {
-        this.dynamicEmails.add(actor);
+      if (actor && SIMPLE_EMAIL_RE.test(actor)) {
+        if (!this.localOwnerLookup?.() && !this.devOwnerEmail && !this.dynamicOwnerEmail) {
+          this.dynamicOwnerEmail = actor;
+        }
+        if (actor !== clean) {
+          this.dynamicEmails.add(actor);
+        }
       }
     }
 
@@ -293,6 +312,11 @@ export class AllowedEmailsService {
     if (localOwner && clean === normalizeEmail(localOwner)) {
       throw new ForbiddenError(
         `O e-mail Owner local ${clean} é protegido contra remoção para evitar bloqueio de acesso.`,
+      );
+    }
+    if (this.dynamicOwnerEmail && clean === this.dynamicOwnerEmail) {
+      throw new ForbiddenError(
+        `O e-mail Owner principal ${clean} é protegido contra remoção para evitar bloqueio de acesso.`,
       );
     }
     if (clean === actor) {

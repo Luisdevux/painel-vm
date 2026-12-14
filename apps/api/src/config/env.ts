@@ -7,44 +7,59 @@ import { z } from 'zod';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../../..');
 
-dotenv.config({ path: path.join(repoRoot, '.env') });
-dotenv.config();
+if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+  dotenv.config({ path: path.join(repoRoot, '.env') });
+  dotenv.config();
+}
 
 const defaultHome = os.homedir() || '/home/ubuntu';
 
-const EnvSchema = z.object({
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  HOST: z.string().min(1).default('127.0.0.1'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3006),
-  PUBLIC_ORIGIN: z.string().url().default('http://localhost:3006'),
+const emptyToUndefined = (val: unknown) => (typeof val === 'string' && val.trim() === '' ? undefined : val);
 
-  AUTH_MODE: z.enum(['cloudflare', 'local']).default('cloudflare'),
+const EnvSchema = z.object({
+  NODE_ENV: z.preprocess(emptyToUndefined, z.enum(['development', 'production', 'test']).default('development')),
+  HOST: z.preprocess(emptyToUndefined, z.string().min(1).default('127.0.0.1')),
+  PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(65535).default(3006)),
+  PUBLIC_ORIGIN: z.preprocess(emptyToUndefined, z.string().url().default('http://localhost:3006')),
+
+  AUTH_MODE: z.preprocess(emptyToUndefined, z.enum(['cloudflare', 'local']).default('cloudflare')),
   LOCAL_AUTH_EMAIL: z.string().default(''),
   LOCAL_AUTH_PASSWORD: z.string().default(''),
-  LOCAL_SESSION_TTL_SECONDS: z.coerce.number().int().min(900).max(2592000).default(7 * 86400),
+  LOCAL_SESSION_TTL_SECONDS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(900).max(2592000).default(7 * 86400),
+  ),
 
   CF_ACCESS_TEAM_DOMAIN: z.string().default(''),
   CF_ACCESS_AUD: z.string().default(''),
   CF_ACCESS_ALLOWED_EMAILS: z.string().default(''),
 
   DEV_AUTH_BYPASS: z
-    .enum(['true', 'false'])
-    .default('false')
+    .preprocess(emptyToUndefined, z.enum(['true', 'false']).default('false'))
     .transform((v) => v === 'true'),
-  DEV_USER_EMAIL: z.string().email().default('dev@local.vmcontrol'),
+  DEV_USER_EMAIL: z.preprocess(emptyToUndefined, z.string().email().default('dev@local.vmcontrol')),
 
-  SUDO_COOKIE_SECRET: z.string().min(16).default('dev-only-change-this-sudo-secret-key'),
-  SUDO_TTL_SECONDS: z.coerce.number().int().min(30).max(1800).default(300),
-  LOCAL_SECURITY_STORE: z.string().default('.vmcontrol/security.json'),
+  SUDO_COOKIE_SECRET: z.preprocess(
+    emptyToUndefined,
+    z.string().min(16).default('dev-only-change-this-sudo-secret-key'),
+  ),
+  SUDO_TTL_SECONDS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(30).max(3600).default(300)),
+  LOCAL_SECURITY_STORE: z.preprocess(emptyToUndefined, z.string().default('.vmcontrol/security.json')),
 
   MONGODB_URI: z.string().default(''),
 
-  APLICACOES_ROOT: z.string().default(path.join(defaultHome, 'aplicacoes')),
-  KUBECONFIG_PATH: z.string().default(path.join(defaultHome, '.kube', 'config')),
-  DOCKER_SOCKET_PATH: z.string().default('/var/run/docker.sock'),
-  PANEL_SERVICE_NAME: z.string().trim().min(1).max(128).default('vmcontrol.service'),
-  METRICS_COLLECT_INTERVAL_MS: z.coerce.number().int().min(2000).max(60000).default(5000),
-  METRICS_FLUSH_INTERVAL_MS: z.coerce.number().int().min(10000).max(300000).default(60000),
+  APLICACOES_ROOT: z.preprocess(emptyToUndefined, z.string().default(path.join(defaultHome, 'aplicacoes'))),
+  KUBECONFIG_PATH: z.preprocess(emptyToUndefined, z.string().default(path.join(defaultHome, '.kube', 'config'))),
+  DOCKER_SOCKET_PATH: z.preprocess(emptyToUndefined, z.string().default('/var/run/docker.sock')),
+  PANEL_SERVICE_NAME: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(128).default('vmcontrol.service')),
+  METRICS_COLLECT_INTERVAL_MS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(2000).max(60000).default(5000),
+  ),
+  METRICS_FLUSH_INTERVAL_MS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(10000).max(300000).default(60000),
+  ),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema> & {

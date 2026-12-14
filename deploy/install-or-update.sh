@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+run_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
 # Resolve dinamicamente o diretório raiz do repositório (funciona em qualquer usuário/caminho)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+RUN_USER="${SUDO_USER:-$(id -un)}"
+RUN_GROUP="$(id -gn "$RUN_USER")"
+USER_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6 || echo "${HOME:-/root}")"
 
 cd "$APP_DIR"
 
@@ -32,7 +43,7 @@ echo "➡️ [vmcontrol] Atualizando e compilando em $APP_DIR (serviço: $SERVIC
 chmod 600 .env
 
 # Carrega nvm se disponível (desativa nounset temporariamente pois nvm.sh usa variáveis não inicializadas)
-export NVM_DIR="$HOME/.nvm"
+export NVM_DIR="${USER_HOME}/.nvm"
 if [ -s "$NVM_DIR/nvm.sh" ]; then
   set +u
   # shellcheck disable=SC1090
@@ -53,15 +64,18 @@ fi
 echo "➡️ [build] Compilando shared, api e web..."
 npm run build
 
+# Se executado via sudo, devolve posse para RUN_USER para não quebrar self-updates futuros pela UI
+if [ "$(id -u)" -eq 0 ] && [ "$RUN_USER" != "root" ]; then
+  chown -R "${RUN_USER}:${RUN_GROUP}" "$APP_DIR"
+fi
+
 UNIT_PATH="/etc/systemd/system/$SERVICE_NAME"
 if [ ! -f "$UNIT_PATH" ] || [ "${1:-}" = "--reinstall-service" ]; then
-  RUN_USER="${SUDO_USER:-$(id -un)}"
-  RUN_GROUP="$(id -gn "$RUN_USER")"
   NODE_BIN="$(command -v node)"
   SYSLOG_ID="${SERVICE_NAME%.service}"
 
   echo "➡️ [systemd] Gerando unit dinâmica em $UNIT_PATH (user: $RUN_USER)..."
-  sudo tee "$UNIT_PATH" >/dev/null <<EOF
+  run_root tee "$UNIT_PATH" >/dev/null <<EOF
 [Unit]
 Description=VM Control v2 — Console Administrativo da VM (Fastify + React)
 Documentation=https://github.com/Luisdevux/painel-vm
@@ -96,9 +110,24 @@ EOF
 fi
 
 echo "➡️ [systemd] Recarregando e reiniciando $SERVICE_NAME..."
-sudo systemctl daemon-reload
-sudo systemctl enable "$SERVICE_NAME"
-sudo systemctl restart "$SERVICE_NAME"
+run_root systemctl daemon-reload
+run_root systemctl enable "$SERVICE_NAME"
+run_root systemctl restart "$SERVICE_NAME"
+
+ACTIVE_HOST="$(grep -E '^[[:space:]]*HOST=' .env | tail -n 1 | cut -d'=' -f2- | sed 's/[[:space:]]#.*//' | tr -d "\"'[:space:]" || true)"
+ACTIVE_PORT="$(grep -E '^[[:space:]]*PORT=' .env | tail -n 1 | cut -d'=' -f2- | sed 's/[[:space:]]#.*//' | tr -d "\"'[:space:]" || true)"
+CHECK_HOST="${ACTIVE_HOST:-127.0.0.1}"
+if [ "$CHECK_HOST" = "0.0.0.0" ] || [ "$CHECK_HOST" = "::" ]; then
+  CHECK_HOST="127.0.0.1"
+fi
+CHECK_PORT="${ACTIVE_PORT:-3006}"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if curl -sf --max-time 3 "http://${CHECK_HOST}:${CHECK_PORT}/api/health" >/dev/null 2>&1; then
+    echo "✅ [vmcontrol] Health-check OK em http://${CHECK_HOST}:${CHECK_PORT}/api/health"
+    break
+  fi
+  sleep 1
+done
 
 echo "✅ [vmcontrol] Deploy concluído! Status:"
-sudo systemctl status "$SERVICE_NAME" --no-pager -l -n 10 || true
+run_root systemctl status "$SERVICE_NAME" --no-pager -l -n 10 || true
