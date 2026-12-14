@@ -39,7 +39,7 @@ bash scripts/install.sh
 ```
 
 O script `scripts/install.sh` faz tudo automaticamente:
-1. Instala **Node.js 20 LTS**, `git`, `curl`, `openssl` e `python3` (se ainda não estiverem instalados).
+1. Instala **Node.js 22 LTS**, `git`, `curl`, `openssl` e `python3` (se ainda não estiverem instalados).
 2. Pergunta de forma simples:
    - **Endereço e Porta:** use `127.0.0.1` + `3006` se for expor via Cloudflare Tunnel ou Proxy Reverso, ou `0.0.0.0` + `3006` se for acessar direto por VPN/rede local.
    - **URL de acesso (`PUBLIC_ORIGIN`):** o endereço que você vai digitar no navegador (ex.: `https://painel.seudominio.com` ou `http://192.168.1.50:3006`).

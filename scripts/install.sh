@@ -105,24 +105,24 @@ if command -v apt-get >/dev/null 2>&1; then
   fi
 fi
 
-# 2. Verifica / instala Node.js 20+
+# 2. Verifica / instala Node.js 22+
 NEED_NODE=0
 if ! command -v node >/dev/null 2>&1; then
   NEED_NODE=1
 else
   NODE_MAJOR="$(node -v | sed 's/^v//' | cut -d. -f1)"
-  if [ "${NODE_MAJOR:-0}" -lt 20 ]; then
+  if [ "${NODE_MAJOR:-0}" -lt 22 ]; then
     NEED_NODE=1
   fi
 fi
 
 if [ "$NEED_NODE" = "1" ]; then
   if command -v apt-get >/dev/null 2>&1; then
-    echo "➡️ Instalando Node.js 20 LTS..."
-    curl -fsSL https://deb.nodesource.com/setup_20.x | run_root_preserve_env bash -
+    echo "➡️ Instalando Node.js 22 LTS..."
+    curl -fsSL https://deb.nodesource.com/setup_22.x | run_root_preserve_env bash -
     run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs
   else
-    echo "❌ Node.js 20+ é obrigatório. Instale Node.js 20+ manualmente e execute novamente."
+    echo "❌ Node.js 22+ é obrigatório (requerido pelo cliente Kubernetes/undici). Instale Node.js 22+ manualmente e execute novamente."
     exit 1
   fi
 fi
