@@ -27,6 +27,7 @@ import { QueryErrorCard } from '@/components/ui/query-error-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { ApiClientError } from '@/core/api/api-client';
+import { useDraftStatus } from '@/core/hooks/use-draft-status';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
@@ -82,7 +83,7 @@ export function MinecraftDiagnosticsPanel() {
 
   const [selectedCrash, setSelectedCrash] = useState<MinecraftCrashReportDetail | null>(null);
   const [jvmText, setJvmText] = useState('');
-  const [jvmDirty, setJvmDirty] = useState(false);
+  const jvmDraft = useDraftStatus();
   const [ramGb, setRamGb] = useState(8);
 
   const worldsQuery = useQuery({
@@ -101,13 +102,13 @@ export function MinecraftDiagnosticsPanel() {
   });
 
   useEffect(() => {
-    if (jvmQuery.data && !jvmDirty) {
+    if (jvmQuery.data && !jvmDraft.dirty) {
       setJvmText(jvmQuery.data.rawArgs);
       if (jvmQuery.data.xmxMb) {
         setRamGb(Math.max(2, Math.round(jvmQuery.data.xmxMb / 1024)));
       }
     }
-  }, [jvmQuery.data, jvmDirty]);
+  }, [jvmQuery.data, jvmDraft.dirty]);
 
   const toggleDatapackMutation = useMutation({
     mutationFn: ({ worldName, fileName, enable }: { worldName: string; fileName: string; enable: boolean }) =>
@@ -128,9 +129,10 @@ export function MinecraftDiagnosticsPanel() {
   });
 
   const saveJvmMutation = useMutation({
-    mutationFn: () => appsApi.updateJvmConfig(jvmText),
-    onSuccess: () => {
-      setJvmDirty(false);
+    mutationFn: (vars: { rawArgs: string; revision: number }) => appsApi.updateJvmConfig(vars.rawArgs),
+    onSuccess: (saved, vars) => {
+      qc.setQueryData(queryKeys.apps.minecraftJvm, saved);
+      jvmDraft.markSaved(vars.revision);
       toast.success('user_jvm_args.txt salvo! Reinicie o servidor para aplicar as novas flags JVM.');
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJvm });
     },
@@ -421,7 +423,7 @@ export function MinecraftDiagnosticsPanel() {
                       variant="outline"
                       className="h-7 text-xs"
                       onClick={() => {
-                        setJvmDirty(true);
+                        jvmDraft.touch();
                         setJvmText(buildAikarFlagsClient(ramGb));
                       }}
                     >
@@ -433,7 +435,7 @@ export function MinecraftDiagnosticsPanel() {
                       variant="outline"
                       className="h-7 text-xs"
                       onClick={() => {
-                        setJvmDirty(true);
+                        jvmDraft.touch();
                         setJvmText(buildZgcFlagsClient(ramGb));
                       }}
                     >
@@ -446,7 +448,7 @@ export function MinecraftDiagnosticsPanel() {
                   rows={9}
                   value={jvmText}
                   onChange={(e) => {
-                    setJvmDirty(true);
+                    jvmDraft.touch();
                     setJvmText(e.target.value);
                   }}
                   placeholder="# Flags JVM (uma por linha, ex: -Xmx8G)"
@@ -456,8 +458,10 @@ export function MinecraftDiagnosticsPanel() {
                 <div className="flex justify-end">
                   <Button
                     size="sm"
-                    disabled={saveJvmMutation.isPending || !jvmDirty}
-                    onClick={() => saveJvmMutation.mutate()}
+                    disabled={saveJvmMutation.isPending || !jvmDraft.dirty}
+                    onClick={() =>
+                      saveJvmMutation.mutate({ rawArgs: jvmText, revision: jvmDraft.currentRevision() })
+                    }
                   >
                     <Save className="h-3.5 w-3.5" />
                     {saveJvmMutation.isPending ? 'Salvando...' : 'Salvar user_jvm_args.txt (PIN)'}

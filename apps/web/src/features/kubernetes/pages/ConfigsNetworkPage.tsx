@@ -45,65 +45,14 @@ import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
 import { k8sApi } from '../api/k8s.api';
-
-interface KvEntry {
-  id: string;
-  key: string;
-  value: string;
-  visible?: boolean;
-}
-
-function recordToEntries(data: Record<string, string>, defaultVisible: boolean): KvEntry[] {
-  return Object.entries(data)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value], idx) => ({
-      id: `${idx}-${key}`,
-      key,
-      value,
-      visible: defaultVisible,
-    }));
-}
-
-function entriesToRecord(entries: KvEntry[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const item of entries) {
-    const k = item.key.trim();
-    if (!k) continue;
-    out[k] = item.value;
-  }
-  return out;
-}
-
-function parseDotEnv(text: string): Record<string, string> {
-  const parsed: Record<string, string> = {};
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const eqIdx = line.indexOf('=');
-    if (eqIdx <= 0) continue;
-    const key = line.slice(0, eqIdx).trim().replace(/^export\s+/, '');
-    let value = line.slice(eqIdx + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (key) parsed[key] = value;
-  }
-  return parsed;
-}
-
-function formatDotEnv(entries: KvEntry[]): string {
-  return entries
-    .filter((e) => e.key.trim().length > 0)
-    .map((e) => {
-      const needsQuotes = /[\s#"']/.test(e.value) || e.value.includes('\n');
-      const val = needsQuotes ? JSON.stringify(e.value) : e.value;
-      return `${e.key.trim()}=${val}`;
-    })
-    .join('\n');
-}
+import { SecretValueInput } from '../components/SecretValueInput';
+import {
+  entriesToRecord,
+  formatDotEnv,
+  parseDotEnv,
+  recordToEntries,
+  type KvEntry,
+} from '../lib/kv-entries';
 
 export function ConfigsNetworkPage() {
   const qc = useQueryClient();
@@ -227,6 +176,7 @@ export function ConfigsNetworkPage() {
   });
 
   const revealSecretMutation = useMutation({
+    gcTime: 0,
     mutationFn: (s: K8sSecretSummary) => k8sApi.revealSecret(s.namespace, s.name),
     onSuccess: (data) => {
       setRevealedSecret(data);
@@ -239,6 +189,7 @@ export function ConfigsNetworkPage() {
   });
 
   const updateSecretMutation = useMutation({
+    gcTime: 0,
     mutationFn: (vars: {
       namespace: string;
       name: string;
@@ -377,6 +328,8 @@ export function ConfigsNetworkPage() {
     setSecretEntries([]);
     setSecretEnvText('');
     setShowSecretImport(false);
+    revealSecretMutation.reset();
+    updateSecretMutation.reset();
   };
 
   const mergeDotEnv = (
@@ -1206,16 +1159,14 @@ export function ConfigsNetworkPage() {
                   placeholder="CHAVE"
                   className="font-mono text-xs"
                 />
-                <Input
-                  type={entry.visible ? 'text' : 'password'}
+                <SecretValueInput
                   value={entry.value}
-                  onChange={(e) =>
+                  visible={Boolean(entry.visible)}
+                  onChange={(value) =>
                     setSecretEntries((prev) =>
-                      prev.map((it, i) => (i === idx ? { ...it, value: e.target.value } : it)),
+                      prev.map((it, i) => (i === idx ? { ...it, value } : it)),
                     )
                   }
-                  placeholder="valor secreto"
-                  className="font-mono text-xs"
                 />
                 <div className="flex items-center gap-1">
                   <Button

@@ -339,6 +339,26 @@ export function FilesPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao criar item.'),
   });
 
+  const followRename = (fromPath: string, toPath: string) => {
+    if (!selectedFile) return;
+    const isExact = selectedFile === fromPath;
+    const isChild = selectedFile.startsWith(`${fromPath}/`);
+    if (!isExact && !isChild) return;
+
+    const nextPath = `${toPath}${selectedFile.slice(fromPath.length)}`;
+    const prevKey = `${rootMode ? 'root' : 'app'}:${selectedFile}`;
+    const nextKey = `${rootMode ? 'root' : 'app'}:${nextPath}`;
+    const cached = qc.getQueryData<FileReadResponse>(queryKeys.files.read(selectedFile, rootMode));
+    if (cached) {
+      qc.setQueryData(queryKeys.files.read(nextPath, rootMode), { ...cached, path: nextPath });
+    }
+    if (dirtyStateRef.current.loadedKey === prevKey) {
+      dirtyStateRef.current.loadedKey = nextKey;
+      setLoadedFileKey(nextKey);
+    }
+    setSelectedFile(nextPath);
+  };
+
   const renameMutation = useMutation({
     mutationFn: () => {
       const dir = renameTarget!.path.slice(0, renameTarget!.path.lastIndexOf('/')) || '/';
@@ -350,8 +370,8 @@ export function FilesPage() {
     },
     onSuccess: (res) => {
       toast.success(`Renomeado para ${res.toPath}.`);
-      if (selectedFile === renameTarget?.path && !dirtyStateRef.current.isDirty) {
-        setSelectedFile(res.toPath);
+      if (renameTarget?.path) {
+        followRename(renameTarget.path, res.toPath);
       }
       setRenameTarget(null);
       invalidateDir();
@@ -457,13 +477,14 @@ export function FilesPage() {
   };
 
   const handleUploadFiles = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList ?? []);
+    if (files.length === 0) return;
     if (!isSudoValid(session)) {
       const ok = await requestSudo();
       if (!ok) return;
     }
 
-    for (const file of Array.from(fileList)) {
+    for (const file of files) {
       setUploadProgress(0);
       try {
         const res = await filesApi.upload(currentPath, rootMode, file, setUploadProgress);

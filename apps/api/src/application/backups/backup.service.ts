@@ -30,6 +30,7 @@ import {
   isEncryptedBackupBuffer,
 } from '../../infrastructure/storage/s3-sigv4.client.js';
 import type { K8sClusterService } from '../k8s/k8s-cluster.service.js';
+import { isBackupDue } from './backup-schedule.js';
 
 const gzipAsync = promisify(zlib.gzip);
 
@@ -630,19 +631,7 @@ export class BackupService {
         if (!p.enabled || p.schedule === 'manual') continue;
         if (this.runningPolicies.has(p.id)) continue;
 
-        const lastMs = p.lastRunAt ? Date.parse(p.lastRunAt) : 0;
-        const elapsedHours = lastMs > 0 ? (now.getTime() - lastMs) / (1000 * 60 * 60) : Infinity;
-
-        let due = false;
-        if (p.schedule === 'every6h') {
-          due = elapsedHours >= 6;
-        } else if (p.schedule === 'daily') {
-          due = now.getUTCHours() === p.hourUtc && elapsedHours >= 20;
-        } else if (p.schedule === 'weekly') {
-          due = now.getUTCDay() === 0 && now.getUTCHours() === p.hourUtc && elapsedHours >= 144;
-        }
-
-        if (due) {
+        if (isBackupDue(p, now)) {
           await this.runPolicy(p.id).catch(() => undefined);
         }
       }

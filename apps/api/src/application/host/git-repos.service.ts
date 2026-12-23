@@ -52,6 +52,20 @@ function parseGitLogLines(stdout: string): GitCommit[] {
     .filter((c) => c.hash.length >= 7);
 }
 
+function parseBranchNames(stdout: string): string[] {
+  const names = new Set<string>();
+  for (const raw of stdout.split('\n')) {
+    const ref = raw.trim();
+    if (!ref || ref === 'refs/remotes/origin/HEAD') continue;
+    if (ref.startsWith('refs/heads/')) {
+      names.add(ref.slice('refs/heads/'.length));
+    } else if (ref.startsWith('refs/remotes/origin/')) {
+      names.add(ref.slice('refs/remotes/origin/'.length));
+    }
+  }
+  return Array.from(names).sort((a, b) => a.localeCompare(b));
+}
+
 function groupCommitsForChangelog(commits: GitCommit[]): ChangelogGroup[] {
   if (commits.length === 0) return [];
   const buckets: Record<string, GitCommit[]> = {
@@ -197,17 +211,19 @@ export class GitReposService {
     const entry = this.resolveRepo(name);
     const [repo, branchesRaw, commitsRaw, diffRaw] = await Promise.all([
       this.buildSummary(entry),
-      this.runGit(entry.absPath, ['branch', '--format=%(refname:short)']).catch(() => ''),
+      this.runGit(entry.absPath, [
+        'for-each-ref',
+        '--format=%(refname)',
+        'refs/heads',
+        'refs/remotes/origin',
+      ]).catch(() => ''),
       this.runGit(entry.absPath, ['log', '-n', '20', '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s']).catch(() => ''),
       this.runGit(entry.absPath, ['diff', '--stat', '-p', '--no-color']).catch(() => ''),
     ]);
 
     return {
       repo,
-      branches: branchesRaw
-        .split('\n')
-        .map((b) => b.trim())
-        .filter(Boolean),
+      branches: parseBranchNames(branchesRaw),
       commits: parseGitLogLines(commitsRaw),
       diff: diffRaw.slice(0, 120_000),
     };
@@ -398,10 +414,19 @@ export class GitReposService {
 
     const changelogGroups = groupCommitsForChangelog(pendingCommits);
 
+    // Depois de voltar uma versão, os commits mais novos continuam visíveis a partir do remoto
+    const isBehind =
+      Boolean(remoteHash) &&
+      pendingCommits.length > 0 &&
+      (await this.runGit(this.selfRepoReal, ['merge-base', '--is-ancestor', 'HEAD', remoteRef]).then(
+        () => true,
+        () => false,
+      ));
     const recentRaw = await this.runGit(this.selfRepoReal, [
       'log',
+      isBehind ? remoteRef : 'HEAD',
       '-n',
-      '12',
+      String(12 + (isBehind ? pendingCommits.length : 0)),
       '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s',
     ]).catch(() => '');
     const recentCommits = parseGitLogLines(recentRaw);

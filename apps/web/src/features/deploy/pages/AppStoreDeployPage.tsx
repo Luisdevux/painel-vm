@@ -60,6 +60,7 @@ import { cn } from '@/core/utils/cn';
 import { usePanelPreferences } from '@/features/overview/hooks/use-overview';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
 import { deployApi } from '../api/deploy.api';
+import { parseAccessEmails } from '../lib/app-store';
 
 const PRESET_CARDS: Array<{
   id: ResourcePreset;
@@ -393,13 +394,7 @@ export function AppStoreDeployPage() {
       createDnsCname,
       createHealthCheck,
       protectWithAccess: Boolean(exposePublic && protectWithAccess),
-      accessAllowedEmails:
-        exposePublic && protectWithAccess
-          ? accessEmailsText
-              .split(/[\s,;]+/)
-              .map((s) => s.trim().toLowerCase())
-              .filter((s) => s.includes('@'))
-          : [],
+      accessAllowedEmails: exposePublic && protectWithAccess ? parsedAccessEmails.emails : [],
     };
   };
 
@@ -487,7 +482,17 @@ export function AppStoreDeployPage() {
       (f) => !f.required || f.autoGenerateSecret || Boolean((fieldValues[f.key] ?? '').trim()),
     );
 
-  const canProceedStep3 = !exposePublic || Boolean(resolvedHostname);
+  const parsedAccessEmails = useMemo(() => parseAccessEmails(accessEmailsText), [accessEmailsText]);
+  const accessEmailsError =
+    exposePublic && protectWithAccess
+      ? parsedAccessEmails.invalid.length > 0
+        ? `E-mail(s) inválido(s): ${parsedAccessEmails.invalid.slice(0, 3).join(', ')}`
+        : parsedAccessEmails.emails.length === 0
+          ? 'Informe ao menos um e-mail autorizado para ativar o Cloudflare Access.'
+          : null
+      : null;
+
+  const canProceedStep3 = !exposePublic || (Boolean(resolvedHostname) && !accessEmailsError);
 
   return (
     <div>
@@ -1351,7 +1356,11 @@ export function AppStoreDeployPage() {
                                 onChange={(e) => setAccessEmailsText(e.target.value)}
                                 placeholder="admin@exemplo.com, equipe@exemplo.com"
                                 className="h-8 font-mono text-xs"
+                                aria-invalid={Boolean(accessEmailsError)}
                               />
+                              {accessEmailsError && (
+                                <p className="text-[11px] text-rose-500">{accessEmailsError}</p>
+                              )}
                             </div>
                           )}
                         </div>

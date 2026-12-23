@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ApiClientError } from '@/core/api/api-client';
+import { useDraftStatus } from '@/core/hooks/use-draft-status';
 import { queryKeys } from '@/core/query/query-client';
 import { appsApi } from '../api/apps.api';
 
@@ -228,7 +229,7 @@ export function MinecraftIdentityPanel({
   const [motdLine1, setMotdLine1] = useState('');
   const [motdLine2, setMotdLine2] = useState('');
   const [activeLine, setActiveLine] = useState<1 | 2>(1);
-  const [motdDirty, setMotdDirty] = useState(false);
+  const motdDraft = useDraftStatus();
 
   const currentPropsMotd = useMemo(() => {
     const raw = properties?.entries.find((e) => e.key === 'motd')?.value ?? '';
@@ -236,12 +237,12 @@ export function MinecraftIdentityPanel({
   }, [properties]);
 
   useEffect(() => {
-    if (!motdDirty && properties) {
+    if (!motdDraft.dirty && properties) {
       const [l1 = '', l2 = ''] = currentPropsMotd.split('\n');
       setMotdLine1(l1);
       setMotdLine2(l2);
     }
-  }, [currentPropsMotd, motdDirty, properties]);
+  }, [currentPropsMotd, motdDraft.dirty, properties]);
 
   useEffect(() => {
     if (!selectedFile) return;
@@ -289,14 +290,19 @@ export function MinecraftIdentityPanel({
   });
 
   const saveMotdMutation = useMutation({
-    mutationFn: () => {
-      const combined = motdLine2.length > 0 ? `${motdLine1}\n${motdLine2}` : motdLine1;
-      const encoded = encodePropertiesMotd(combined);
+    mutationFn: (vars: { encoded: string; revision: number }) =>
       // Usa merge: true para atualizar exclusivamente 'motd' sem risco de apagar outras chaves de server.properties
-      return appsApi.updateProperties([{ key: 'motd', value: encoded }], { merge: true });
-    },
-    onSuccess: () => {
-      setMotdDirty(false);
+      appsApi.updateProperties([{ key: 'motd', value: vars.encoded }], { merge: true }),
+    onSuccess: (_, vars) => {
+      qc.setQueryData<MinecraftPropertiesResponse>(queryKeys.apps.minecraftProperties, (prev) => {
+        if (!prev) return prev;
+        const hasMotd = prev.entries.some((e) => e.key === 'motd');
+        const entries = hasMotd
+          ? prev.entries.map((e) => (e.key === 'motd' ? { ...e, value: vars.encoded } : e))
+          : [...prev.entries, { key: 'motd', value: vars.encoded }];
+        return { ...prev, entries };
+      });
+      motdDraft.markSaved(vars.revision);
       toast.success('MOTD salvo em server.properties! Reinicie o servidor para aplicar.');
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPing });
@@ -313,7 +319,7 @@ export function MinecraftIdentityPanel({
     const start = input?.selectionStart ?? currentVal.length;
     const end = input?.selectionEnd ?? currentVal.length;
     const nextVal = `${currentVal.slice(0, start)}${token}${currentVal.slice(end)}`;
-    setMotdDirty(true);
+    motdDraft.touch();
     setter(nextVal);
     window.requestAnimationFrame(() => {
       input?.focus();
@@ -546,7 +552,7 @@ export function MinecraftIdentityPanel({
                 value={motdLine1}
                 onFocus={() => setActiveLine(1)}
                 onChange={(e) => {
-                  setMotdDirty(true);
+                  motdDraft.touch();
                   setMotdLine1(e.target.value);
                 }}
                 placeholder="Linha 1 — ex: §6§lValley SMP §7• §a1.20.1"
@@ -557,7 +563,7 @@ export function MinecraftIdentityPanel({
                 value={motdLine2}
                 onFocus={() => setActiveLine(2)}
                 onChange={(e) => {
-                  setMotdDirty(true);
+                  motdDraft.touch();
                   setMotdLine2(e.target.value);
                 }}
                 placeholder="Linha 2 (opcional) — ex: §7Sobrevivência com mods & eventos"
@@ -572,8 +578,14 @@ export function MinecraftIdentityPanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={saveMotdMutation.isPending || !motdDirty || !properties}
-                onClick={() => saveMotdMutation.mutate()}
+                disabled={saveMotdMutation.isPending || !motdDraft.dirty || !properties}
+                onClick={() => {
+                  const combined = motdLine2.length > 0 ? `${motdLine1}\n${motdLine2}` : motdLine1;
+                  saveMotdMutation.mutate({
+                    encoded: encodePropertiesMotd(combined),
+                    revision: motdDraft.currentRevision(),
+                  });
+                }}
               >
                 <Save className="h-3.5 w-3.5" />
                 {saveMotdMutation.isPending ? 'Salvando...' : 'Salvar MOTD (PIN)'}

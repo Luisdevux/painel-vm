@@ -48,6 +48,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiClientError, apiClient } from '@/core/api/api-client';
+import { useDraftStatus } from '@/core/hooks/use-draft-status';
 import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
@@ -127,11 +128,11 @@ export function MinecraftHubPage() {
 
   // Properties & JSON config editors
   const [propEntries, setPropEntries] = useState<PropRow[]>([]);
-  const [propsDirty, setPropsDirty] = useState(false);
+  const propsDraft = useDraftStatus();
   const [propFilter, setPropFilter] = useState('');
   const [selectedJsonFile, setSelectedJsonFile] = useState<MinecraftJsonConfigName>('ops.json');
   const [jsonText, setJsonText] = useState('[]\n');
-  const [jsonDirty, setJsonDirty] = useState(false);
+  const jsonDraft = useDraftStatus();
   const loadedJsonFileRef = useRef<MinecraftJsonConfigName | null>(null);
 
   const snippetsQuery = useQuery({
@@ -184,7 +185,7 @@ export function MinecraftHubPage() {
   });
 
   useEffect(() => {
-    if (propertiesQuery.data && !propsDirty) {
+    if (propertiesQuery.data && !propsDraft.dirty) {
       setPropEntries(
         propertiesQuery.data.entries.map((e, idx) => ({
           rowId: `prop-${idx}-${e.key}`,
@@ -193,18 +194,18 @@ export function MinecraftHubPage() {
         })),
       );
     }
-  }, [propertiesQuery.data, propsDirty]);
+  }, [propertiesQuery.data, propsDraft.dirty]);
 
   useEffect(() => {
     if (jsonQuery.data && jsonQuery.data.fileName === selectedJsonFile) {
-      if (loadedJsonFileRef.current === selectedJsonFile && jsonDirty) {
+      if (loadedJsonFileRef.current === selectedJsonFile && jsonDraft.dirty) {
         return;
       }
       loadedJsonFileRef.current = selectedJsonFile;
       setJsonText(jsonQuery.data.raw);
-      setJsonDirty(false);
+      jsonDraft.discard();
     }
-  }, [jsonQuery.data, selectedJsonFile, jsonDirty]);
+  }, [jsonQuery.data, selectedJsonFile, jsonDraft.dirty]);
 
   // Coordenadas do pod para o painel isolado de logs (montado apenas na aba Console)
   const podNs = activeConfig?.namespace;
@@ -339,14 +340,11 @@ export function MinecraftHubPage() {
   });
 
   const savePropertiesMutation = useMutation({
-    mutationFn: () => {
-      const cleaned = propEntries
-        .map((e) => ({ key: e.key.trim(), value: e.value }))
-        .filter((e) => e.key.length > 0);
-      return appsApi.updateProperties(cleaned);
-    },
-    onSuccess: () => {
-      setPropsDirty(false);
+    mutationFn: (vars: { entries: Array<{ key: string; value: string }>; revision: number }) =>
+      appsApi.updateProperties(vars.entries),
+    onSuccess: (saved, vars) => {
+      qc.setQueryData(queryKeys.apps.minecraftProperties, saved);
+      propsDraft.markSaved(vars.revision);
       toast.success('server.properties salvo com sucesso.');
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftProperties });
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPlayers });
@@ -356,10 +354,13 @@ export function MinecraftHubPage() {
   });
 
   const saveJsonMutation = useMutation({
-    mutationFn: (vars: { fileName: MinecraftJsonConfigName; raw: string }) =>
+    mutationFn: (vars: { fileName: MinecraftJsonConfigName; raw: string; revision: number }) =>
       appsApi.updateJsonConfig(vars.fileName, vars.raw),
-    onSuccess: (_, vars) => {
-      setJsonDirty(false);
+    onSuccess: (saved, vars) => {
+      qc.setQueryData(queryKeys.apps.minecraftJson(vars.fileName), saved);
+      if (loadedJsonFileRef.current === vars.fileName) {
+        jsonDraft.markSaved(vars.revision);
+      }
       toast.success(`${vars.fileName} salvo com sucesso.`);
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftJson(vars.fileName) });
       void qc.invalidateQueries({ queryKey: queryKeys.apps.minecraftPlayers });
@@ -972,7 +973,7 @@ export function MinecraftHubPage() {
                           variant="outline"
                           onClick={() => {
                             setPropFilter('');
-                            setPropsDirty(true);
+                            propsDraft.touch();
                             setPropEntries((prev) => [
                               { rowId: `new-${Date.now()}-${Math.random()}`, key: '', value: '' },
                               ...prev,
@@ -990,7 +991,15 @@ export function MinecraftHubPage() {
                             !propertiesQuery.data ||
                             propEntries.filter((e) => e.key.trim().length > 0).length === 0
                           }
-                          onClick={() => savePropertiesMutation.mutate()}
+                          onClick={() => {
+                            const cleaned = propEntries
+                              .map((e) => ({ key: e.key.trim(), value: e.value }))
+                              .filter((e) => e.key.length > 0);
+                            savePropertiesMutation.mutate({
+                              entries: cleaned,
+                              revision: propsDraft.currentRevision(),
+                            });
+                          }}
                         >
                           <Save className="h-3.5 w-3.5" /> Salvar
                         </Button>
@@ -1018,7 +1027,7 @@ export function MinecraftHubPage() {
                           <Input
                             value={item.key}
                             onChange={(e) => {
-                              setPropsDirty(true);
+                              propsDraft.touch();
                               setPropEntries((prev) =>
                                 prev.map((p) => (p.rowId === item.rowId ? { ...p, key: e.target.value } : p)),
                               );
@@ -1029,7 +1038,7 @@ export function MinecraftHubPage() {
                           <Input
                             value={item.value}
                             onChange={(e) => {
-                              setPropsDirty(true);
+                              propsDraft.touch();
                               setPropEntries((prev) =>
                                 prev.map((p) => (p.rowId === item.rowId ? { ...p, value: e.target.value } : p)),
                               );
@@ -1044,7 +1053,7 @@ export function MinecraftHubPage() {
                             className="h-8 w-8 text-rose-500"
                             title="Remover propriedade"
                             onClick={() => {
-                              setPropsDirty(true);
+                              propsDraft.touch();
                               setPropEntries((prev) => prev.filter((p) => p.rowId !== item.rowId));
                             }}
                           >
@@ -1071,7 +1080,7 @@ export function MinecraftHubPage() {
                             className="h-7 px-2 font-mono text-[11px]"
                             onClick={async () => {
                               if (name === selectedJsonFile) return;
-                              if (jsonDirty) {
+                              if (jsonDraft.dirty) {
                                 const ok = await confirm({
                                   title: 'Descartar alterações não salvas?',
                                   description: `Você possui edições não salvas em ${selectedJsonFile}. Deseja descartar e abrir ${name}?`,
@@ -1079,7 +1088,7 @@ export function MinecraftHubPage() {
                                 });
                                 if (!ok) return;
                               }
-                              setJsonDirty(false);
+                              jsonDraft.discard();
                               loadedJsonFileRef.current = null;
                               setSelectedJsonFile(name);
                             }}
@@ -1091,7 +1100,13 @@ export function MinecraftHubPage() {
                       <Button
                         size="sm"
                         disabled={!jsonReady || saveJsonMutation.isPending}
-                        onClick={() => saveJsonMutation.mutate({ fileName: selectedJsonFile, raw: jsonText })}
+                        onClick={() =>
+                          saveJsonMutation.mutate({
+                            fileName: selectedJsonFile,
+                            raw: jsonText,
+                            revision: jsonDraft.currentRevision(),
+                          })
+                        }
                       >
                         <Save className="h-3.5 w-3.5" /> Salvar JSON
                       </Button>
@@ -1116,7 +1131,7 @@ export function MinecraftHubPage() {
                         height="415px"
                         themeMode={theme}
                         onChange={(val) => {
-                          setJsonDirty(true);
+                          jsonDraft.touch();
                           setJsonText(val);
                         }}
                         className="text-xs"
