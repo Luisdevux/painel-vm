@@ -38,8 +38,23 @@ import { CommandPalette } from './CommandPalette';
 import { NAV_SECTIONS } from './navigation';
 import { SidebarNav } from './SidebarNav';
 
-const FULL_BLEED_ROUTES = ['/map'];
-const WIDE_ROUTES = ['/files', '/logs', '/k8s/yaml', '/host/terminal'];
+const CONTENT_WIDTH_CLASSES = {
+  standard: 'max-w-7xl',
+  wide: 'max-w-[1600px]',
+  full: 'max-w-none',
+} as const;
+
+const CONTENT_DENSITY_CLASSES = {
+  compact: 'p-3 lg:p-4',
+  comfortable: 'p-4 lg:p-6',
+  spacious: 'p-5 lg:p-8',
+} as const;
+
+const SIDEBAR_SURFACE_CLASSES = {
+  default: 'bg-card/50',
+  solid: 'bg-card',
+  transparent: 'bg-background',
+} as const;
 
 const SIDEBAR_STORAGE_KEY = 'vmcontrol-sidebar-collapsed-v1';
 
@@ -57,7 +72,7 @@ function readCollapsedSections(): Record<string, boolean> {
 export function AppShell({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const location = useLocation();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, appearance } = useTheme();
   const { requestSudo, lockSudo } = useSudo();
   const { data: session } = useAuthSession();
   const logoutLocal = useLogoutLocalMutation();
@@ -252,7 +267,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-screen bg-background text-foreground">
       {/* Sidebar Desktop */}
-      <aside className="hidden w-64 shrink-0 border-r bg-card/50 lg:block">
+      <aside className={cn('hidden w-64 shrink-0 border-r lg:block', SIDEBAR_SURFACE_CLASSES[appearance.sidebarStyle])}>
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
@@ -451,12 +466,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <main
           className={cn(
-            'mx-auto w-full flex-1 p-4 lg:p-6',
-            FULL_BLEED_ROUTES.some((r) => location.pathname === r)
-              ? 'max-w-none'
-              : WIDE_ROUTES.some((r) => location.pathname.startsWith(r))
-                ? 'max-w-[1600px]'
-                : 'max-w-7xl',
+            'mx-auto w-full flex-1',
+            CONTENT_WIDTH_CLASSES[appearance.contentWidth],
+            CONTENT_DENSITY_CLASSES[appearance.density],
           )}
         >
           {children}

@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { useTheme } from '@/app/providers/ThemeProvider';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTip } from '@/components/ui/info-tip';
@@ -32,14 +33,20 @@ import { formatOciCurrency, ociApi } from '@/features/oci/api/oci.api';
 import { useLatestMetrics, useSystemStatus } from '../hooks/use-overview';
 
 function MeterBar({ percent, tone = 'default' }: { percent: number; tone?: 'default' | 'auto' }) {
+  const { appearance } = useTheme();
   const clamped = Math.max(0, Math.min(100, percent));
+  const barStyle = appearance.barStyle;
   const color =
     tone === 'auto'
       ? clamped >= 85
         ? 'bg-rose-500'
         : clamped >= 65
           ? 'bg-amber-500'
-          : 'bg-emerald-500'
+          : barStyle === 'primary'
+            ? 'bg-primary'
+            : barStyle === 'neutral'
+              ? 'bg-foreground/80'
+              : 'bg-emerald-500'
       : 'bg-primary';
   return (
     <div className="h-2 w-full overflow-hidden rounded-full bg-muted">

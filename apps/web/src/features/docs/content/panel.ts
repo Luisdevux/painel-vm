@@ -28,7 +28,7 @@ export const panelTopic: DocTopic = {
       blocks: [
         {
           type: 'text',
-          text: 'Na [Visão Geral](/), clique em **Temas & Estilo** para escolher entre 8 paletas de cores (incluindo **Original (Zinc)**, claro e escuro), 6 estilos visuais (`Cards`, `Original`, `Clássico`, `Minimalista`, `Vidro` e `Compacto NOC`), 3 raios de borda e 6 presets prontos de layout — incluindo o **Original VM Control** (visual exato pré-reforma com barrinhas verdes). Clique em **Personalizar** para reordenar, redimensionar (`P`/`M`/`G`) ou escolher os widgets exibidos. As mesmas opções também estão em [Configurações](/settings) na aba **Aparência & Temas**, junto da aba **Menu Lateral** para ocultar grupos não utilizados (acessíveis pelo `Ctrl+K`).',
+          text: 'Na [Visão Geral](/), clique em **Temas & Estilo** para escolher entre 8 paletas prontas (incluindo **Original (Zinc)**, claro e escuro), criar um tema **Personalizado** (cores individuais com contraste WCAG automático, raio em `px` e exportar/importar JSON), ajustar largura das páginas, densidade, tipografia, barra lateral e cor das barrinhas, além de 6 estilos visuais e 6 presets prontos — incluindo o **Original VM Control**. Clique em **Personalizar** para reordenar, redimensionar (`P`/`M`/`G`) ou escolher os widgets exibidos. As mesmas opções também estão em [Configurações](/settings) na aba **Aparência & Temas**, junto da aba **Menu Lateral** (itens ocultos continuam acessíveis pelo `Ctrl+K`).',
         },
       ],
     },

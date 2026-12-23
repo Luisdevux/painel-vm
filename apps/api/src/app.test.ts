@@ -1634,6 +1634,59 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(putAppearance.statusCode).toBe(503);
 
+    const invalidCustomHex = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/appearance',
+      payload: {
+        appearance: {
+          mode: 'dark',
+          palette: 'custom',
+          surfaceStyle: 'cards',
+          radius: 'default',
+          customTheme: {
+            background: 'vermelho',
+            card: '#111116',
+            foreground: '#f4f4f6',
+            mutedForeground: '#a0a0ab',
+            primary: '#38bdf8',
+            accent: '#1e293b',
+            border: '#22222a',
+            radiusPx: 10,
+          },
+        },
+      },
+    });
+    expect(invalidCustomHex.statusCode).toBe(400);
+
+    const validCustomAppearance = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/appearance',
+      payload: {
+        appearance: {
+          mode: 'dark',
+          palette: 'custom',
+          surfaceStyle: 'cards',
+          radius: 'default',
+          contentWidth: 'standard',
+          density: 'comfortable',
+          fontFamily: 'mono',
+          sidebarStyle: 'solid',
+          barStyle: 'emerald',
+          customTheme: {
+            background: '#0c0c0f',
+            card: '#111116',
+            foreground: '#f4f4f6',
+            mutedForeground: '#a0a0ab',
+            primary: '#38bdf8',
+            accent: '#1e293b',
+            border: '#22222a',
+            radiusPx: 12,
+          },
+        },
+      },
+    });
+    expect(validCustomAppearance.statusCode).toBe(503);
+
     const garageServers = await ctx.app.inject({ method: 'GET', url: '/api/garage/servers' });
     expect(garageServers.statusCode).toBe(200);
     expect(garageServers.json()).toEqual([]);

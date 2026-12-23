@@ -31,6 +31,18 @@ export function Bar({ percent, tone }: { percent: number; tone?: Tone }) {
   const isClassic =
     appearance.surfaceStyle === 'classic' || appearance.surfaceStyle === 'original';
   const isCompact = appearance.surfaceStyle === 'compact';
+  const barStyle = appearance.barStyle;
+  const fillClass = tone
+    ? DOT[tone]
+    : barStyle === 'emerald'
+      ? 'bg-emerald-500'
+      : barStyle === 'primary'
+        ? 'bg-primary'
+        : barStyle === 'neutral'
+          ? 'bg-foreground/80'
+          : isClassic
+            ? 'bg-emerald-500'
+            : 'bg-foreground/80';
   return (
     <div
       aria-hidden="true"
@@ -42,7 +54,7 @@ export function Bar({ percent, tone }: { percent: number; tone?: Tone }) {
       <div
         className={cn(
           'h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none',
-          tone ? DOT[tone] : isClassic ? 'bg-emerald-500' : 'bg-foreground/80',
+          fillClass,
         )}
         style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
       />

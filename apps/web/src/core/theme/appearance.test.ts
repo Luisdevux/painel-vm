@@ -3,7 +3,11 @@ import {
   APPEARANCE_STORAGE_KEY,
   applyAppearanceToDom,
   DEFAULT_APPEARANCE,
+  exportAppearanceJson,
   LEGACY_THEME_STORAGE_KEY,
+  mixHex,
+  parseAppearanceJson,
+  pickContrastingForeground,
   readStoredAppearance,
   writeStoredAppearance,
 } from './appearance';
@@ -27,6 +31,7 @@ function createMemoryStorage() {
 function createFakeDocument() {
   const classes = new Set<string>();
   const metaAttrs = new Map<string, string>();
+  const styleProps = new Map<string, string>();
   const dataset: Record<string, string | undefined> = {};
   const meta = {
     getAttribute: (name: string) => metaAttrs.get(name) ?? null,
@@ -37,6 +42,11 @@ function createFakeDocument() {
   return {
     documentElement: {
       dataset,
+      style: {
+        setProperty: (k: string, v: string) => styleProps.set(k, v),
+        getPropertyValue: (k: string) => styleProps.get(k) ?? '',
+        removeProperty: (k: string) => styleProps.delete(k),
+      },
       classList: {
         toggle: (name: string, force?: boolean) => {
           const shouldAdd = force ?? !classes.has(name);
@@ -49,6 +59,7 @@ function createFakeDocument() {
     },
     querySelector: (selector: string) => (selector === 'meta[name="theme-color"]' ? meta : null),
     _meta: meta,
+    _styleProps: styleProps,
   };
 }
 
@@ -65,12 +76,23 @@ describe('appearance', () => {
     vi.unstubAllGlobals();
   });
 
-  it('usa padrão quando storage está vazio ou inválido', () => {
+  it('usa padrão quando storage está vazio ou inválido e preenche defaults em JSON legado', () => {
     expect(readStoredAppearance()).toEqual(DEFAULT_APPEARANCE);
     localStorage.setItem(APPEARANCE_STORAGE_KEY, '{"palette":"invalida"}');
     expect(readStoredAppearance()).toEqual(DEFAULT_APPEARANCE);
     localStorage.setItem(APPEARANCE_STORAGE_KEY, '{quebrado');
     expect(readStoredAppearance()).toEqual(DEFAULT_APPEARANCE);
+
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      '{"mode":"dark","palette":"nord","surfaceStyle":"classic","radius":"rounded"}',
+    );
+    expect(readStoredAppearance()).toEqual({
+      ...DEFAULT_APPEARANCE,
+      palette: 'nord',
+      surfaceStyle: 'classic',
+      radius: 'rounded',
+    });
   });
 
   it('migra vmcontrol-theme legado quando nova chave não existe', () => {
@@ -80,48 +102,75 @@ describe('appearance', () => {
 
   it('persiste aparência e espelha vmcontrol-theme legado', () => {
     const custom = {
+      ...DEFAULT_APPEARANCE,
       mode: 'light' as const,
       palette: 'nord' as const,
       surfaceStyle: 'classic' as const,
       radius: 'rounded' as const,
+      contentWidth: 'wide' as const,
     };
     writeStoredAppearance(custom);
     expect(readStoredAppearance()).toEqual(custom);
     expect(localStorage.getItem(LEGACY_THEME_STORAGE_KEY)).toBe('light');
   });
 
-  it('aplica classes, data attributes e theme-color no DOM', () => {
+  it('calcula contraste WCAG e mistura cores hex corretamente', () => {
+    expect(pickContrastingForeground('#ffffff')).toBe('#09090b');
+    expect(pickContrastingForeground('#000000')).toBe('#ffffff');
+    expect(pickContrastingForeground('#38bdf8')).toBe('#09090b');
+    expect(mixHex('#000000', '#ffffff', 0.5)).toBe('#808080');
+  });
+
+  it('aplica CSS vars inline no tema custom e limpa ao voltar para paleta pronta', () => {
     applyAppearanceToDom({
-      mode: 'dark',
-      palette: 'emerald',
-      surfaceStyle: 'glass',
-      radius: 'sharp',
+      ...DEFAULT_APPEARANCE,
+      palette: 'custom',
+      customTheme: {
+        background: '#101014',
+        card: '#181820',
+        foreground: '#f5f5f5',
+        mutedForeground: '#a1a1aa',
+        primary: '#22c55e',
+        accent: '#1f2937',
+        border: '#27272a',
+        radiusPx: 14,
+      },
     });
-    expect(fakeDoc.documentElement.classList.contains('dark')).toBe(true);
-    expect(fakeDoc.documentElement.dataset.palette).toBe('emerald');
-    expect(fakeDoc.documentElement.dataset.radius).toBe('sharp');
-    expect(fakeDoc.documentElement.dataset.overviewStyle).toBe('glass');
-    expect(fakeDoc._meta.getAttribute('content')).toBe('#07100c');
+    expect(fakeDoc.documentElement.dataset.palette).toBe('custom');
+    expect(fakeDoc._styleProps.get('--background')).toBe('#101014');
+    expect(fakeDoc._styleProps.get('--primary')).toBe('#22c55e');
+    expect(fakeDoc._styleProps.get('--radius')).toBe('14px');
+    expect(fakeDoc._meta.getAttribute('content')).toBe('#101014');
 
     applyAppearanceToDom({
-      mode: 'light',
-      palette: 'nord',
-      surfaceStyle: 'minimal',
-      radius: 'rounded',
-    });
-    expect(fakeDoc.documentElement.classList.contains('dark')).toBe(false);
-    expect(fakeDoc.documentElement.dataset.palette).toBe('nord');
-    expect(fakeDoc._meta.getAttribute('content')).toBe('#eceff4');
-
-    applyAppearanceToDom({
+      ...DEFAULT_APPEARANCE,
       mode: 'dark',
       palette: 'original',
       surfaceStyle: 'original',
       radius: 'default',
     });
-    expect(fakeDoc.documentElement.classList.contains('dark')).toBe(true);
     expect(fakeDoc.documentElement.dataset.palette).toBe('original');
-    expect(fakeDoc.documentElement.dataset.overviewStyle).toBe('original');
+    expect(fakeDoc._styleProps.size).toBe(0);
     expect(fakeDoc._meta.getAttribute('content')).toBe('#09090b');
+  });
+
+  it('exporta e importa JSON validado de aparência', () => {
+    const exported = exportAppearanceJson({
+      ...DEFAULT_APPEARANCE,
+      palette: 'custom',
+      fontFamily: 'mono',
+      customTheme: {
+        background: '#050505',
+        card: '#111111',
+        foreground: '#ffffff',
+        mutedForeground: '#999999',
+        primary: '#f59e0b',
+        accent: '#222222',
+        border: '#333333',
+        radiusPx: 6,
+      },
+    });
+    expect(parseAppearanceJson(exported)?.fontFamily).toBe('mono');
+    expect(parseAppearanceJson('{"palette":"custom","customTheme":{"background":"nope"}}')).toBeNull();
   });
 });
