@@ -15,7 +15,8 @@
     "dev:api": "npm run dev --workspace=@vmcontrol/api",
     "dev:web": "npm run dev --workspace=@vmcontrol/web",
     "typecheck": "npm run typecheck --workspace=@vmcontrol/shared && npm run typecheck --workspace=@vmcontrol/api && npm run typecheck --workspace=@vmcontrol/web",
-    "test": "npm run test --workspace=@vmcontrol/api && npm run test --workspace=@vmcontrol/web"
+    "test": "npm run test --workspace=@vmcontrol/api && npm run test --workspace=@vmcontrol/web",
+    "docs": "npm run test --workspace=@vmcontrol/web -- -u src/features/docs"
   },
   "engines": {
     "node": ">=22.19.0"

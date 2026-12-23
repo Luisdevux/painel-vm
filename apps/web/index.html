@@ -12,6 +12,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
     <link rel="shortcut icon" href="/favicon.svg" />
+    <link rel="describedby" type="text/markdown" href="/llms.txt" />
     <title>VM Control — Console de Operações</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,6 +23,12 @@
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-primary/20">
     <div id="root"></div>
+    <noscript>
+      <p>
+        VM Control requer JavaScript. Para leitura em texto ou por agentes, acesse
+        <a href="/llms.txt">/llms.txt</a> ou a documentação em <a href="/docs">/docs</a>.
+      </p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

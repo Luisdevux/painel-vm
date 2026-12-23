@@ -34,8 +34,12 @@ import { ReverseProxyService } from './application/host/reverse-proxy.service.js
 import { SystemdService } from './application/host/systemd.service.js';
 import { K8sClusterService } from './application/k8s/k8s-cluster.service.js';
 import { K8sConfigNetworkService } from './application/k8s/k8s-config-network.service.js';
+import { K8sDependencyService } from './application/k8s/k8s-dependency.service.js';
+import { K8sStartService } from './application/k8s/k8s-start.service.js';
 import { K8sWorkloadService } from './application/k8s/k8s-workload.service.js';
 import { K8sYamlService } from './application/k8s/k8s-yaml.service.js';
+import { LiveConnectionsService } from './application/map/live-connections.service.js';
+import { SystemMapService } from './application/map/system-map.service.js';
 import { MetricsCollector } from './application/metrics/metrics.collector.js';
 import { AlertsService } from './application/monitoring/alerts.service.js';
 import { CloudflareApiService } from './application/monitoring/cloudflare-api.service.js';
@@ -50,9 +54,14 @@ import { LogExplorerService } from './application/monitoring/log-explorer.servic
 import { OciCostService } from './application/monitoring/oci-cost.service.js';
 import { SnippetsService } from './application/snippets/snippets.service.js';
 import { BucketsService } from './application/storage/buckets.service.js';
+import { createK8sGarageAccessResolver } from './application/storage/garage-admin.service.js';
+import { GarageServersService } from './application/storage/garage-servers.service.js';
+import { S3AccountsService } from './application/storage/s3-accounts.service.js';
+import { OverviewLayoutService } from './application/system/overview-layout.service.js';
 import { PanelConfigTransferService } from './application/system/panel-config-transfer.service.js';
 import { PanelDatabaseService } from './application/system/panel-database.service.js';
 import { PanelPreferencesService } from './application/system/panel-preferences.service.js';
+import { SidebarLayoutService } from './application/system/sidebar-layout.service.js';
 import { SystemStatusService } from './application/system/system-status.service.js';
 import type { AppEnv } from './config/env.js';
 import { ForbiddenError } from './domain/errors/app-error.js';
@@ -78,6 +87,8 @@ import { registerAuditRoutes } from './presentation/routes/audit.routes.js';
 import { registerAuthRoutes, registerPublicAuthRoutes } from './presentation/routes/auth.routes.js';
 import { registerBackupsRoutes } from './presentation/routes/backups.routes.js';
 import { registerBucketsRoutes } from './presentation/routes/buckets.routes.js';
+import { registerGarageRoutes } from './presentation/routes/garage.routes.js';
+import { registerS3AccountsRoutes } from './presentation/routes/s3-accounts.routes.js';
 import { registerDatabasesRoutes } from './presentation/routes/databases.routes.js';
 import { registerDeployRoutes } from './presentation/routes/deploy.routes.js';
 import { registerDockerRoutes } from './presentation/routes/docker.routes.js';
@@ -88,6 +99,7 @@ import { registerHostRoutes } from './presentation/routes/host.routes.js';
 import { registerImageUpdatesRoutes } from './presentation/routes/image-updates.routes.js';
 import { registerK8sRoutes } from './presentation/routes/k8s.routes.js';
 import { registerLogsRoutes } from './presentation/routes/logs.routes.js';
+import { registerMapRoutes } from './presentation/routes/map.routes.js';
 import { registerMetricsRoutes } from './presentation/routes/metrics.routes.js';
 import { registerOciRoutes } from './presentation/routes/oci.routes.js';
 import { registerProxyRoutes } from './presentation/routes/proxy.routes.js';
@@ -300,7 +312,10 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       reply.header('Pragma', 'no-cache');
     } else if (pathname.startsWith('/assets/')) {
-      reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+      reply.header(
+        'Cache-Control',
+        reply.statusCode < 400 ? 'public, max-age=31536000, immutable' : 'no-store',
+      );
     } else if (
       pathname === '/' ||
       pathname === '/index.html' ||
@@ -418,6 +433,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   const k8sWorkloads = new K8sWorkloadService(k8sProvider);
   const k8sConfigNet = new K8sConfigNetworkService(k8sProvider, runner);
   const k8sYaml = new K8sYamlService(k8sProvider);
+  const k8sDependencies = new K8sDependencyService(k8sProvider);
+  const k8sStart = new K8sStartService(k8sDependencies, k8sWorkloads);
   const healthCheckService = new HealthCheckService(mongo, 60_000, {
     publicOrigin: env.PUBLIC_ORIGIN,
     listenHost: env.HOST,
@@ -485,6 +502,19 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     minecraftService,
   );
   const bucketsService = new BucketsService(encryptedSettings);
+  const garageServers = new GarageServersService(
+    encryptedSettings,
+    createK8sGarageAccessResolver(k8sProvider, {
+      namespace: env.GARAGE_NAMESPACE,
+      service: env.GARAGE_SERVICE,
+      secret: env.GARAGE_SECRET,
+      s3PublicUrl: env.GARAGE_S3_PUBLIC_URL,
+    }),
+    bucketsService,
+    cloudflareApiService,
+  );
+  bucketsService.publicEndpointFor = (url) => garageServers.publicS3For(url);
+  const s3AccountsService = new S3AccountsService(encryptedSettings, bucketsService);
   const databaseService = new DatabaseService(k8sProvider, dockerService, backupService);
   const deployWebhooksService = new DeployWebhooksService({
     vault: encryptedSettings,
@@ -510,6 +540,27 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     dockerClient,
     dockerService,
   );
+  const liveConnections = new LiveConnectionsService(runner);
+  const systemMapService = new SystemMapService({
+    workloads: k8sWorkloads,
+    dependencies: k8sDependencies,
+    configNet: k8sConfigNet,
+    connections: liveConnections,
+    systemd: systemdService,
+    network: networkSecurityService,
+    cloudflare: cloudflareApiService,
+    backups: backupService,
+    garage: garageServers,
+    metrics: metricsCollector,
+    isDatabaseConnected: () => mongo.isConnected(),
+    panel: {
+      service: env.PANEL_SERVICE_NAME,
+      port: env.PORT,
+      aud: env.CF_ACCESS_AUD || undefined,
+      origin: env.PUBLIC_ORIGIN || undefined,
+      requiresLogin: env.NODE_ENV === 'production' || !env.DEV_AUTH_BYPASS,
+    },
+  });
   resetOciOnDbChange = () => ociCostService.clearCache();
   resetMinecraftOnDbChange = () => minecraftService.clearCache();
   const alertsService = new AlertsService({
@@ -536,6 +587,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     webhooks: deployWebhooksService,
     snippets,
   });
+  const overviewLayoutService = new OverviewLayoutService(mongo);
+  const sidebarLayoutService = new SidebarLayoutService(mongo);
 
   // Rotas públicas de liveness, status page (opt-in), webhooks assinados e autenticação local (AUTH_MODE=local)
   await registerHealthRoutes(app);
@@ -574,6 +627,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       preferences: panelPreferences,
       panelDatabase,
       configTransfer: panelConfigTransfer,
+      overviewLayout: overviewLayoutService,
+      sidebarLayout: sidebarLayoutService,
       audit,
     });
     await registerMetricsRoutes(protectedApp, {
@@ -605,12 +660,23 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
     await registerLogsRoutes(protectedApp, {
       logExplorer: logExplorerService,
     });
+    await registerMapRoutes(protectedApp, {
+      map: systemMapService,
+    });
     await registerBackupsRoutes(protectedApp, {
       backups: backupService,
       audit,
     });
     await registerBucketsRoutes(protectedApp, {
       buckets: bucketsService,
+      audit,
+    });
+    await registerGarageRoutes(protectedApp, {
+      garage: garageServers,
+      audit,
+    });
+    await registerS3AccountsRoutes(protectedApp, {
+      accounts: s3AccountsService,
       audit,
     });
     await registerDatabasesRoutes(protectedApp, {
@@ -642,6 +708,8 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       workloads: k8sWorkloads,
       configNet: k8sConfigNet,
       yaml: k8sYaml,
+      dependencies: k8sDependencies,
+      start: k8sStart,
       audit,
       repoRoot: env.repoRoot,
       kubeconfigPath: env.KUBECONFIG_PATH,
@@ -693,7 +761,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       const pathname = request.url.split('?')[0] ?? '';
       const isStaticAssetPath =
         pathname.startsWith('/assets/') ||
-        /\.(?:js|mjs|css|map|png|jpg|jpeg|svg|ico|webp|woff2?|json|webmanifest)$/i.test(pathname);
+        /\.(?:js|mjs|css|map|png|jpg|jpeg|svg|ico|webp|woff2?|json|webmanifest|md|txt)$/i.test(pathname);
       if (
         pathname === '/api' ||
         pathname.startsWith('/api/') ||

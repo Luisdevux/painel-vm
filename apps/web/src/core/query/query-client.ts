@@ -34,6 +34,8 @@ export const queryKeys = {
     status: ['system', 'status'] as const,
     preferences: ['system', 'preferences'] as const,
     database: ['system', 'database'] as const,
+    overviewLayout: ['system', 'overview-layout'] as const,
+    sidebarLayout: ['system', 'sidebar-layout'] as const,
   },
   metrics: {
     latest: ['metrics', 'latest'] as const,
@@ -61,6 +63,7 @@ export const queryKeys = {
       ['monitoring', 'image-updates', includeSystem] as const,
     logSources: ['monitoring', 'logs', 'sources'] as const,
   },
+  map: ['map'] as const,
   backups: {
     overview: ['backups', 'overview'] as const,
     remote: ['backups', 'remote'] as const,
@@ -72,9 +75,18 @@ export const queryKeys = {
     head: (connectionId: string, key: string) =>
       ['buckets', 'head', connectionId, key] as const,
   },
+  garage: {
+    servers: ['garage', 'servers'] as const,
+    overview: (id: string) => ['garage', 'overview', id] as const,
+  },
+  s3Accounts: {
+    all: ['s3-accounts'] as const,
+    buckets: (id: string) => ['s3-accounts', id, 'buckets'] as const,
+  },
   databases: {
     instances: ['databases', 'instances'] as const,
     inspect: (id: string) => ['databases', 'inspect', id] as const,
+    model: (id: string, db: string) => ['databases', 'model', id, db] as const,
   },
   host: {
     processes: ['host', 'processes'] as const,

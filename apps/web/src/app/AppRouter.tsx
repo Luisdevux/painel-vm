@@ -119,6 +119,12 @@ const AuditPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('@/features/settings/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
 );
+const MapPage = lazy(() =>
+  import('@/features/map/pages/MapPage').then((m) => ({ default: m.MapPage })),
+);
+const DocsPage = lazy(() =>
+  import('@/features/docs/pages/DocsPage').then((m) => ({ default: m.DocsPage })),
+);
 
 function RouteFallback() {
   return (
@@ -136,6 +142,8 @@ function RoutedContent() {
       <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/" element={<OverviewPage />} />
+          <Route path="/map" element={<MapPage />} />
+          <Route path="/docs" element={<DocsPage />} />
           <Route path="/monitoring" element={<MonitoringPage />} />
           <Route path="/logs" element={<LogExplorerPage />} />
           <Route path="/domains" element={<DomainsCloudflarePage />} />

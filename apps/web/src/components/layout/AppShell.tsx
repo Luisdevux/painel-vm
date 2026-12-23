@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
-  ChevronDown,
-  ChevronRight,
   Database,
   Lock,
   LogOut,
@@ -34,8 +32,13 @@ import {
 import { dockerApi } from '@/features/docker/api/docker.api';
 import { useAlertsOverview } from '@/features/monitoring/hooks/use-monitoring';
 import { useLatestMetrics, useSystemStatus } from '@/features/overview/hooks/use-overview';
+import { AgentAccess } from '@/features/agents/components/AgentAccess';
 import { CommandPalette } from './CommandPalette';
 import { NAV_SECTIONS } from './navigation';
+import { SidebarNav } from './SidebarNav';
+
+const FULL_BLEED_ROUTES = ['/map'];
+const WIDE_ROUTES = ['/files', '/logs', '/k8s/yaml', '/host/terminal'];
 
 const SIDEBAR_STORAGE_KEY = 'vmcontrol-sidebar-collapsed-v1';
 
@@ -175,69 +178,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </div>
 
-      <nav aria-label="Navegação principal" className="flex-1 space-y-3 overflow-y-auto px-3 py-3.5">
-        {NAV_SECTIONS.map((section) => {
-          const isCollapsed = Boolean(collapsedSections[section.id]);
-          const isDockerSection = section.id === 'docker';
-          return (
-            <div key={section.id}>
-              <button
-                type="button"
-                onClick={() => toggleSection(section.id)}
-                aria-expanded={!isCollapsed}
-                className="mb-1 flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/85 transition-colors hover:bg-accent/40 hover:text-foreground cursor-pointer"
-              >
-                <span className="flex items-center gap-1.5 truncate">
-                  {isCollapsed ? (
-                    <ChevronRight className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <ChevronDown className="h-3 w-3 shrink-0" />
-                  )}
-                  <span className="truncate">{section.title}</span>
-                </span>
-                {isDockerSection && dockerAvailable === false && (
-                  <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[9px] lowercase">
-                    off
-                  </Badge>
-                )}
-              </button>
-
-              {!isCollapsed && (
-                <div className="space-y-0.5 pl-1">
-                  {section.items.map((item) => {
-                    const Icon = item.icon;
-                    const showAlertsBadge = item.path === '/monitoring' && firingCount > 0;
-                    return (
-                      <NavLink
-                        key={item.path}
-                        to={item.path}
-                        end={item.path === '/'}
-                        onClick={() => setMobileMenuOpen(false)}
-                        className={({ isActive }) =>
-                          cn(
-                            'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors',
-                            isActive
-                              ? 'bg-accent text-accent-foreground'
-                              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
-                          )
-                        }
-                      >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span className="flex-1 truncate">{item.label}</span>
-                        {showAlertsBadge && (
-                          <Badge variant="destructive" className="h-4 px-1.5 font-mono text-[10px]">
-                            {firingCount}
-                          </Badge>
-                        )}
-                      </NavLink>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </nav>
+      <SidebarNav
+        collapsedSections={collapsedSections}
+        onToggleSection={toggleSection}
+        onNavigate={() => setMobileMenuOpen(false)}
+        firingCount={firingCount}
+        dockerAvailable={dockerAvailable}
+      />
 
       <div className="border-t p-3">
         <div className="rounded-lg border bg-muted/40 px-3 py-2 text-xs">
@@ -501,9 +448,21 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6">{children}</main>
+        <main
+          className={cn(
+            'mx-auto w-full flex-1 p-4 lg:p-6',
+            FULL_BLEED_ROUTES.some((r) => location.pathname === r)
+              ? 'max-w-none'
+              : WIDE_ROUTES.some((r) => location.pathname.startsWith(r))
+                ? 'max-w-[1600px]'
+                : 'max-w-7xl',
+          )}
+        >
+          {children}
+        </main>
       </div>
 
+      <AgentAccess />
       <CommandPalette
         open={commandOpen}
         onOpenChange={setCommandOpen}

@@ -1563,4 +1563,109 @@ describe('API Integration (Fase 1)', () => {
     expect(deletedMaint.statusCode).toBe(200);
     expect(deletedMaint.json()).toEqual({ ok: true });
   });
+
+  it('expõe /api/map genérico, layouts de usuário, Garage/S3 accounts, start-plan e modelo ER com trava PIN', async () => {
+    const mapRes = await ctx.app.inject({ method: 'GET', url: '/api/map' });
+    expect(mapRes.statusCode).toBe(200);
+    const mapBody = mapRes.json() as {
+      nodes: Array<{ name: string }>;
+      edges: unknown[];
+      findings: unknown[];
+      unavailable: string[];
+    };
+    expect(Array.isArray(mapBody.nodes)).toBe(true);
+    expect(Array.isArray(mapBody.edges)).toBe(true);
+    expect(Array.isArray(mapBody.findings)).toBe(true);
+    expect(Array.isArray(mapBody.unavailable)).toBe(true);
+    const names = mapBody.nodes.map((n) => n.name);
+    expect(names).not.toContain('VPS Oracle');
+    expect(names).not.toContain('VPS Manager');
+
+    const getOverviewLayout = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/system/overview-layout',
+    });
+    expect(getOverviewLayout.statusCode).toBe(200);
+    expect(getOverviewLayout.json()).toEqual({ widgets: null });
+
+    const putOverviewLayout = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/overview-layout',
+      payload: { widgets: [{ id: 'cpu', size: 1 }] },
+    });
+    expect(putOverviewLayout.statusCode).toBe(503);
+
+    const getSidebarLayout = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/system/sidebar-layout',
+    });
+    expect(getSidebarLayout.statusCode).toBe(200);
+    expect(getSidebarLayout.json()).toEqual({ hidden: null });
+
+    const putSidebarLayout = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/sidebar-layout',
+      payload: { hidden: ['docker'] },
+    });
+    expect(putSidebarLayout.statusCode).toBe(503);
+
+    const garageServers = await ctx.app.inject({ method: 'GET', url: '/api/garage/servers' });
+    expect(garageServers.statusCode).toBe(200);
+    expect(garageServers.json()).toEqual([]);
+
+    const blockedGarageCreate = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/garage/servers',
+      payload: {
+        name: 'Garage Test',
+        adminUrl: 'https://garage-admin.example.com',
+        adminToken: 'token-123',
+        s3Url: 'https://s3.example.com',
+        region: 'garage',
+      },
+    });
+    expect(blockedGarageCreate.statusCode).toBe(403);
+    expect(blockedGarageCreate.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const s3Accounts = await ctx.app.inject({ method: 'GET', url: '/api/s3-accounts' });
+    expect(s3Accounts.statusCode).toBe(200);
+    expect(s3Accounts.json()).toEqual([]);
+
+    const blockedS3Create = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/s3-accounts',
+      payload: {
+        name: 'R2 Test',
+        provider: 'r2',
+        endpoint: 'https://acct.r2.cloudflarestorage.com',
+        region: 'auto',
+        accessKeyId: 'AKIA123',
+        secretAccessKey: 'SECRET123',
+      },
+    });
+    expect(blockedS3Create.statusCode).toBe(403);
+    expect(blockedS3Create.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const startPlan = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/k8s/workloads/deployment/default/demo/start-plan',
+    });
+    expect(startPlan.statusCode).toBe(200);
+    expect(startPlan.json()).toEqual({ dependencies: [], missing: [] });
+
+    const blockedStart = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/k8s/workloads/deployment/default/demo/start',
+      payload: { action: 'scale', replicas: 1, dependencies: [], disks: [] },
+    });
+    expect(blockedStart.statusCode).toBe(403);
+    expect(blockedStart.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedModel = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/databases/instances/demo/model?db=app',
+    });
+    expect(blockedModel.statusCode).toBe(403);
+    expect(blockedModel.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+  });
 });
