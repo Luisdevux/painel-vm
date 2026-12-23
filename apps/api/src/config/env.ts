@@ -52,6 +52,10 @@ const EnvSchema = z.object({
   KUBECONFIG_PATH: z.preprocess(emptyToUndefined, z.string().default(path.join(defaultHome, '.kube', 'config'))),
   DOCKER_SOCKET_PATH: z.preprocess(emptyToUndefined, z.string().default('/var/run/docker.sock')),
   PANEL_SERVICE_NAME: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(128).default('vmcontrol.service')),
+  GARAGE_NAMESPACE: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(63).default('garage-prod')),
+  GARAGE_SERVICE: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(63).default('garage-service')),
+  GARAGE_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(63).default('garage-secrets')),
+  GARAGE_S3_PUBLIC_URL: z.string().default(''),
   METRICS_COLLECT_INTERVAL_MS: z.preprocess(
     emptyToUndefined,
     z.coerce.number().int().min(2000).max(60000).default(5000),

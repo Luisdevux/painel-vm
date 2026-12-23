@@ -57,9 +57,11 @@ import { usePagination } from '@/core/hooks/use-pagination';
 import { queryKeys } from '@/core/query/query-client';
 import { cn } from '@/core/utils/cn';
 import { formatBytes, formatDateTime } from '@/core/utils/format';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { bucketsApi } from '../api/buckets.api';
 import { BucketConnectionDialog } from '../components/BucketConnectionDialog';
 import { BucketPreviewDialog } from '../components/BucketPreviewDialog';
+import { StorageServersPanel } from '../components/StorageServersPanel';
 
 const PROVIDER_LABELS: Record<BucketProvider, string> = {
   garage: 'Garage',
@@ -97,6 +99,7 @@ export function BucketsPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadMoreSeqRef = useRef(0);
 
+  const [tab, setTab] = useState<'servers' | 'files'>('servers');
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [prefix, setPrefix] = useState('');
   const [search, setSearch] = useState('');
@@ -441,34 +444,56 @@ export function BucketsPage() {
     <div className="space-y-4">
       <PageHeader
         title="Buckets S3 & Object Storage"
-        description="Conecte e manipule visualmente buckets Garage, MinIO, Cloudflare R2, AWS S3 e Backblaze B2 direto pelo painel."
+        description={
+          tab === 'servers'
+            ? 'Administração nativa de servidores Garage, MinIO, Cloudflare R2, AWS S3 e Backblaze B2.'
+            : 'Navegue por pastas, visualize imagens/PDFs, suba e baixe objetos dos buckets conectados.'
+        }
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              onClick={() => {
-                setEditingConn(null);
-                setConnDialogOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" /> Nova Conexão (PIN)
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              aria-label="Atualizar conexões"
-              onClick={() => {
-                void qc.invalidateQueries({ queryKey: queryKeys.buckets.connections });
-                refreshObjects();
-              }}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </Button>
-          </div>
+          tab === 'files' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => {
+                  setEditingConn(null);
+                  setConnDialogOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" /> Nova Conexão (PIN)
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label="Atualizar conexões"
+                onClick={() => {
+                  void qc.invalidateQueries({ queryKey: queryKeys.buckets.connections });
+                  refreshObjects();
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )
         }
       />
 
-      {connectionsQuery.isError ? (
+      <Tabs value={tab} onValueChange={(v) => setTab(v as 'servers' | 'files')}>
+        <TabsList>
+          <TabsTrigger value="servers">Servidores</TabsTrigger>
+          <TabsTrigger value="files">Arquivos</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      {tab === 'servers' ? (
+        <StorageServersPanel
+          onOpenFiles={(id) => {
+            setSelectedConnId(id);
+            setPrefix('');
+            setSearch('');
+            setTab('files');
+          }}
+        />
+      ) : connectionsQuery.isError ? (
         <QueryErrorCard
           error={connectionsQuery.error}
           title="Erro ao carregar conexões de buckets"

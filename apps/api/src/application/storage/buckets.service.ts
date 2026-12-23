@@ -39,6 +39,13 @@ interface StoredBucketConnection {
   updatedAt: string;
 }
 
+export interface BucketConnectionRef {
+  id: string;
+  name: string;
+  bucket: string;
+  endpointUrl: string;
+}
+
 const VAULT_BUCKETS_KEY = 'buckets:connections';
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB por objeto
 const MAX_PREVIEW_BYTES = 25 * 1024 * 1024; // 25 MiB para preview inline
@@ -212,6 +219,9 @@ async function readStreamWithLimit(stream: Readable, maxBytes: number): Promise<
 }
 
 export class BucketsService {
+  /** Resolvido por GarageServersService para assinar URLs pré-assinadas com endpoint público. */
+  publicEndpointFor: (endpointUrl: string) => Promise<string | null> = async () => null;
+
   constructor(private readonly vault: EncryptedSettingsService) {}
 
   private async getStoredConnections(): Promise<StoredBucketConnection[]> {
@@ -291,6 +301,29 @@ export class BucketsService {
     return list
       .map((c) => this.toPublic(c))
       .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async connectionsByAccessKey(): Promise<Map<string, BucketConnectionRef[]>> {
+    const result = new Map<string, BucketConnectionRef[]>();
+    for (const conn of await this.getStoredConnections()) {
+      const { id, name, bucket, resolvedEndpointUrl: endpointUrl } = this.toPublic(conn);
+      const ref = { id, name, bucket, endpointUrl };
+      result.set(conn.accessKeyId, [...(result.get(conn.accessKeyId) ?? []), ref]);
+    }
+    return result;
+  }
+
+  /** Só troca uma URL pública listada em `from`, para não apagar a que o usuário definiu. */
+  async replacePublicUrl(connectionIds: string[], from: string[], to: string): Promise<void> {
+    const list = await this.getStoredConnections();
+    const matches = (c: StoredBucketConnection) =>
+      connectionIds.includes(c.id) && from.includes(c.publicUrl);
+    if (!list.some(matches)) return;
+    const publicUrl = normalizePublicUrl(to);
+    const updatedAt = new Date().toISOString();
+    await this.saveStoredConnections(
+      list.map((c) => (matches(c) ? { ...c, publicUrl, updatedAt } : c)),
+    );
   }
 
   async upsertConnection(input: BucketConnectionInput): Promise<BucketConnectionPublic> {
@@ -660,8 +693,20 @@ export class BucketsService {
     rawKey: string,
     expiresInSeconds = 900,
   ): Promise<BucketPresignResponse> {
-    const { client } = await this.requireConnection(connectionId);
+    const { conn, client } = await this.requireConnection(connectionId);
     const key = sanitizeObjectKey(rawKey);
-    return client.buildPresignedGetUrl(key, expiresInSeconds);
+    const publicEndpoint = await this.publicEndpointFor(
+      resolveS3EndpointUrl(conn.endpoint, conn.useSsl, conn.port),
+    ).catch(() => null);
+    const signer = publicEndpoint
+      ? this.createClientFromStored({
+          ...conn,
+          endpoint: publicEndpoint,
+          useSsl: publicEndpoint.startsWith('https:'),
+          port: null,
+          forcePathStyle: true,
+        })
+      : client;
+    return signer.buildPresignedGetUrl(key, expiresInSeconds);
   }
 }

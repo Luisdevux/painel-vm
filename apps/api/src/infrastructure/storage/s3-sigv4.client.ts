@@ -620,6 +620,19 @@ export class S3SigV4Client {
     return parseS3ListBucketsXml(xml);
   }
 
+  async createBucket(locationConstraint?: string): Promise<void> {
+    const body = locationConstraint
+      ? Buffer.from(
+          `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${locationConstraint}</LocationConstraint></CreateBucketConfiguration>`,
+        )
+      : undefined;
+    await this.request({ method: 'PUT', body, timeoutMs: 25_000, discardBody: true });
+  }
+
+  async deleteBucket(): Promise<void> {
+    await this.request({ method: 'DELETE', timeoutMs: 25_000, discardBody: true });
+  }
+
   async listObjectsPage(opts?: {
     prefix?: string;
     delimiter?: string;
