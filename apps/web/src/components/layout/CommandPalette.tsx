@@ -9,7 +9,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { NAV_SECTIONS } from './navigation';
+import { FIXED_BOTTOM_NAV, FIXED_TOP_NAV, NAV_SECTIONS } from './navigation';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -52,6 +52,12 @@ export function CommandPalette({
     navigate(path);
   };
 
+  const groups = [
+    { title: 'Principal', items: FIXED_TOP_NAV },
+    ...NAV_SECTIONS.map((s) => ({ title: s.title, items: s.items })),
+    { title: 'Ajuda & Painel', items: FIXED_BOTTOM_NAV },
+  ];
+
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
       <CommandInput placeholder="Buscar páginas, módulos ou ações rápidas..." />
@@ -91,14 +97,14 @@ export function CommandPalette({
           </CommandItem>
         </CommandGroup>
 
-        {NAV_SECTIONS.map((section) => (
-          <CommandGroup key={section.title} heading={section.title}>
-            {section.items.map((item) => {
+        {groups.map((group) => (
+          <CommandGroup key={group.title} heading={group.title}>
+            {group.items.map((item) => {
               const Icon = item.icon;
               return (
                 <CommandItem
                   key={item.path}
-                  value={`${item.label} ${(item.keywords ?? []).join(' ')}`}
+                  value={`${item.label} ${item.description} ${(item.keywords ?? []).join(' ')}`}
                   onSelect={() => go(item.path)}
                 >
                   <Icon className="h-4 w-4 text-muted-foreground" />

@@ -6,6 +6,7 @@ import type {
   ImportConfigApplyBody,
   ImportConfigApplyResult,
   ImportConfigPreviewBody,
+  OverviewLayout,
   PanelDatabaseImportBody,
   PanelDatabaseMigrateBody,
   PanelDatabaseMigrateResult,
@@ -44,4 +45,7 @@ export const overviewApi = {
     apiClient.post<ConfigBundleSummary>('/api/system/config/import/preview', body),
   applyConfigImport: (body: ImportConfigApplyBody) =>
     apiClient.post<ImportConfigApplyResult>('/api/system/config/import/apply', body),
+  getLayout: () => apiClient.get<OverviewLayout>('/api/system/overview-layout'),
+  saveLayout: (layout: OverviewLayout) =>
+    apiClient.put<OverviewLayout>('/api/system/overview-layout', layout),
 };

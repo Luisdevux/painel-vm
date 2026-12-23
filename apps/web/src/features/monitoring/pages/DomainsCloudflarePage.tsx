@@ -1,5 +1,7 @@
 import { Activity, Globe, Server, Store } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { PROXY_TAB_ID } from '@/components/layout/navigation';
+import { useSidebarLayout } from '@/components/layout/use-sidebar-layout';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Button } from '@/components/ui/button';
 import { InfoTip } from '@/components/ui/info-tip';
@@ -11,8 +13,10 @@ const VALID_TABS = new Set(['cloudflare', 'proxy']);
 
 export function DomainsCloudflarePage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { hidden } = useSidebarLayout();
   const rawTab = searchParams.get('tab') ?? 'cloudflare';
   const activeTab = VALID_TABS.has(rawTab) ? rawTab : 'cloudflare';
+  const showProxyTab = !hidden.includes(PROXY_TAB_ID) || activeTab === 'proxy';
 
   const handleTabChange = (next: string) => {
     setSearchParams(next === 'cloudflare' ? {} : { tab: next }, { replace: true });
@@ -47,10 +51,12 @@ export function DomainsCloudflarePage() {
             <Globe className="h-3.5 w-3.5" />
             Cloudflare Tunnel &amp; DNS
           </TabsTrigger>
-          <TabsTrigger value="proxy" className="gap-1.5">
-            <Server className="h-3.5 w-3.5" />
-            Proxy Reverso (Caddy / Nginx)
-          </TabsTrigger>
+          {showProxyTab && (
+            <TabsTrigger value="proxy" className="gap-1.5">
+              <Server className="h-3.5 w-3.5" />
+              Proxy Reverso (Caddy / Nginx)
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="cloudflare" className="space-y-4">

@@ -8,6 +8,7 @@ import {
   ImportConfigApplyBodySchema,
   ImportConfigApplyResultSchema,
   ImportConfigPreviewBodySchema,
+  OverviewLayoutSchema,
   PanelDatabaseImportBodySchema,
   PanelDatabaseMigrateBodySchema,
   PanelDatabaseMigrateResultSchema,
@@ -15,13 +16,16 @@ import {
   PanelDatabaseTestResultSchema,
   PanelDatabaseUriBodySchema,
   PanelPreferencesSchema,
+  SidebarLayoutSchema,
   SystemStatusSchema,
   UpdatePanelPreferencesBodySchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
+import type { OverviewLayoutService } from '../../application/system/overview-layout.service.js';
 import type { PanelConfigTransferService } from '../../application/system/panel-config-transfer.service.js';
 import type { PanelDatabaseService } from '../../application/system/panel-database.service.js';
 import type { PanelPreferencesService } from '../../application/system/panel-preferences.service.js';
+import type { SidebarLayoutService } from '../../application/system/sidebar-layout.service.js';
 import type { SystemStatusService } from '../../application/system/system-status.service.js';
 import {
   requireOwnerMiddleware,
@@ -33,6 +37,8 @@ export interface SystemRoutesDeps {
   preferences: PanelPreferencesService;
   panelDatabase: PanelDatabaseService;
   configTransfer: PanelConfigTransferService;
+  overviewLayout: OverviewLayoutService;
+  sidebarLayout: SidebarLayoutService;
   audit: AuditService;
 }
 
@@ -48,6 +54,30 @@ export async function registerSystemRoutes(
       schema: { response: { 200: SystemStatusSchema } },
     },
     async () => deps.systemStatus.getStatus(),
+  );
+
+  typed.get(
+    '/api/system/overview-layout',
+    { schema: { response: { 200: OverviewLayoutSchema } } },
+    async (request) => deps.overviewLayout.get(request.actor!.email),
+  );
+
+  typed.put(
+    '/api/system/overview-layout',
+    { schema: { body: OverviewLayoutSchema, response: { 200: OverviewLayoutSchema } } },
+    async (request) => deps.overviewLayout.save(request.actor!.email, request.body),
+  );
+
+  typed.get(
+    '/api/system/sidebar-layout',
+    { schema: { response: { 200: SidebarLayoutSchema } } },
+    async (request) => deps.sidebarLayout.get(request.actor!.email),
+  );
+
+  typed.put(
+    '/api/system/sidebar-layout',
+    { schema: { body: SidebarLayoutSchema, response: { 200: SidebarLayoutSchema } } },
+    async (request) => deps.sidebarLayout.save(request.actor!.email, request.body),
   );
 
   typed.get(

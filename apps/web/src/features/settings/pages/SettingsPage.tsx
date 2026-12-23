@@ -68,6 +68,7 @@ import {
 import { snippetsApi } from '../api/snippets.api';
 import { PanelConfigTransferTab } from '../components/PanelConfigTransferTab';
 import { PanelDatabaseTab } from '../components/PanelDatabaseTab';
+import { SettingsSidebarTab } from '../components/SettingsSidebarTab';
 
 const COMMON_TIMEZONES = [
   'America/Sao_Paulo',
@@ -426,6 +427,9 @@ export function SettingsPage() {
           </TabsTrigger>
           <TabsTrigger value="config-backup" className="gap-1.5">
             <FileKey2 className="h-3.5 w-3.5" /> Backup de Config
+          </TabsTrigger>
+          <TabsTrigger value="sidebar" className="gap-1.5">
+            <SlidersHorizontal className="h-3.5 w-3.5" /> Menu Lateral
           </TabsTrigger>
           <TabsTrigger value="snippets" className="gap-1.5">
             <Terminal className="h-3.5 w-3.5" /> Snippets & Integrações
@@ -1496,6 +1500,7 @@ export function SettingsPage() {
         <TabsContent value="config-backup">
           <PanelConfigTransferTab isOwner={Boolean(session?.isOwner)} />
         </TabsContent>
+        <SettingsSidebarTab />
       </Tabs>
     </div>
   );

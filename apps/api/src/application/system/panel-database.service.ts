@@ -27,6 +27,7 @@ export const PANEL_COLLECTIONS: readonly PanelCollectionDescriptor[] = [
   { name: 'service_health', label: 'Histórico de Checks SLA' },
   { name: 'alert_events', label: 'Histórico de Alertas / Incidentes' },
   { name: 'backup_runs', label: 'Histórico de Backups S3/R2' },
+  { name: 'user_layouts', label: 'Layouts Personalizados (Visão Geral e Menu)' },
   { name: 'host_metrics', label: 'Telemetria Histórica (CPU/RAM/Disco)', isMetrics: true },
 ];
 
