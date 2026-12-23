@@ -210,6 +210,64 @@ export const ScaleWorkloadBodySchema = z.object({
   replicas: z.number().int().min(0).max(50),
 });
 
+export const K8sWorkloadRefSchema = z.object({
+  kind: z.enum(['deployment', 'statefulset', 'daemonset']),
+  namespace: z.string().min(1).max(63),
+  name: z.string().min(1).max(253),
+});
+
+export const K8sDependencySchema = K8sWorkloadRefSchema.extend({
+  state: z.enum(['stopped', 'unhealthy']),
+  desiredReplicas: z.number().int(),
+  readyReplicas: z.number().int(),
+  foundIn: z.array(z.string()),
+  requiredBy: z.string(),
+});
+
+export const K8sMissingResourceSchema = z.object({
+  kind: z.enum(['pvc', 'secret', 'configmap']),
+  namespace: z.string(),
+  name: z.string(),
+  requiredBy: z.string(),
+});
+
+export const K8sStartPlanSchema = z.object({
+  dependencies: z.array(K8sDependencySchema),
+  missing: z.array(K8sMissingResourceSchema),
+});
+
+export const StartWorkloadBodySchema = z
+  .object({
+    action: z.enum(['scale', 'restart', 'none']),
+    replicas: z.number().int().min(1).max(50).optional(),
+    dependencies: z.array(K8sWorkloadRefSchema).max(30),
+    disks: z
+      .array(
+        z.object({
+          namespace: z.string().min(1).max(63),
+          name: z.string().min(1).max(253),
+          sizeGi: z.number().int().min(1).max(50),
+        }),
+      )
+      .max(10),
+  })
+  .refine((b) => b.action !== 'scale' || b.replicas !== undefined, {
+    message: 'Informe as réplicas.',
+    path: ['replicas'],
+  });
+
+export const K8sStartRunSchema = z.object({
+  id: z.string(),
+  status: z.enum(['running', 'done', 'failed']),
+  steps: z.array(
+    z.object({
+      label: z.string(),
+      status: z.enum(['pending', 'running', 'done', 'failed']),
+      detail: z.string().nullable(),
+    }),
+  ),
+});
+
 export const UpdateWorkloadImageBodySchema = z.object({
   containerName: z.string().trim().min(1).max(63),
   image: z.string().trim().min(1).max(256),
@@ -381,6 +439,12 @@ export type K8sSecretRevealed = z.infer<typeof K8sSecretRevealedSchema>;
 export type K8sPvc = z.infer<typeof K8sPvcSchema>;
 export type CreateNamespaceBody = z.infer<typeof CreateNamespaceBodySchema>;
 export type ScaleWorkloadBody = z.infer<typeof ScaleWorkloadBodySchema>;
+export type K8sWorkloadRef = z.infer<typeof K8sWorkloadRefSchema>;
+export type K8sDependency = z.infer<typeof K8sDependencySchema>;
+export type K8sMissingResource = z.infer<typeof K8sMissingResourceSchema>;
+export type K8sStartPlan = z.infer<typeof K8sStartPlanSchema>;
+export type StartWorkloadBody = z.infer<typeof StartWorkloadBodySchema>;
+export type K8sStartRun = z.infer<typeof K8sStartRunSchema>;
 export type UpdateWorkloadImageBody = z.infer<typeof UpdateWorkloadImageBodySchema>;
 export type RollbackWorkloadBody = z.infer<typeof RollbackWorkloadBodySchema>;
 export type UpsertKeyValueBody = z.infer<typeof UpsertKeyValueBodySchema>;

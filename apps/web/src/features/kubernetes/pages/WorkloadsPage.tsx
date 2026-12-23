@@ -58,6 +58,7 @@ import { k8sApi } from '../api/k8s.api';
 import { DeployWizardDialog } from '../components/DeployWizardDialog';
 import { PodDescribeDialog } from '../components/PodDescribeDialog';
 import { PodLogsDialog, type WorkloadLogsTarget } from '../components/PodLogsDialog';
+import { useStartWorkload } from '../start/StartWorkloadProvider';
 
 const PodExecDialog = lazy(() =>
   import('../components/PodExecDialog').then((m) => ({ default: m.PodExecDialog })),
@@ -76,6 +77,7 @@ export function WorkloadsPage() {
   const { data: session } = useAuthSession();
   const { requestSudo } = useSudo();
   const confirm = useConfirm();
+  const { checkDependencies, checking } = useStartWorkload();
   const [selectedNs, setSelectedNs] = useState('all');
   const [workloadSearch, setWorkloadSearch] = useState('');
   const [podSearch, setPodSearch] = useState('');
@@ -225,6 +227,20 @@ export function WorkloadsPage() {
     },
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : 'Erro ao excluir Job.'),
   });
+
+  const handleScale = async (w: K8sWorkload, replicas: number) => {
+    if (replicas > w.desiredReplicas && w.desiredReplicas === 0) {
+      const ok = await checkDependencies(w, { action: 'scale', replicas });
+      if (!ok) return;
+    }
+    scaleMutation.mutate({ w, replicas });
+  };
+
+  const handleRestart = async (w: K8sWorkload) => {
+    const ok = await checkDependencies(w, { action: 'restart' });
+    if (!ok) return;
+    restartMutation.mutate(w);
+  };
 
   const handleOpenExec = async (pod: K8sPod) => {
     if (!isSudoValid(session)) {
@@ -422,8 +438,8 @@ export function WorkloadsPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7"
-                              disabled={scaleMutation.isPending}
-                              onClick={() => scaleMutation.mutate({ w, replicas: w.desiredReplicas + 1 })}
+                              disabled={scaleMutation.isPending || checking}
+                              onClick={() => void handleScale(w, w.desiredReplicas + 1)}
                               title="Aumentar réplica"
                             >
                               <Plus className="h-3 w-3" />
@@ -436,8 +452,8 @@ export function WorkloadsPage() {
                             size="sm"
                             variant="outline"
                             className="h-7 px-2 text-xs"
-                            disabled={restartMutation.isPending}
-                            onClick={() => restartMutation.mutate(w)}
+                            disabled={restartMutation.isPending || checking}
+                            onClick={() => void handleRestart(w)}
                           >
                             <RotateCw className="h-3 w-3" /> Restart
                           </Button>

@@ -36,6 +36,7 @@ import { queryKeys } from '@/core/query/query-client';
 import { triggerBlobDownload } from '@/core/utils/download';
 import { computeLcsLineDiff } from '@/core/utils/diff';
 import { k8sApi } from '../api/k8s.api';
+import { useStartWorkload } from '../start/StartWorkloadProvider';
 
 const RESOURCE_KINDS: K8sYamlQuery['kind'][] = [
   'Deployment',
@@ -140,6 +141,7 @@ const YAML_EDITOR_EXTENSIONS = [yamlLang()];
 export function YamlEditorPage() {
   const qc = useQueryClient();
   const { theme } = useTheme();
+  const { checkApplied } = useStartWorkload();
   const [searchParams, setSearchParams] = useSearchParams();
   const lastLoadedQueryKeyRef = useRef<string | null>(null);
 
@@ -258,6 +260,7 @@ export function YamlEditorPage() {
         toast.success(`Apply concluído: ${res.applied.length} recurso(s) aplicado(s) no cluster.`);
         void qc.invalidateQueries({ queryKey: ['k8s'] });
         void qc.invalidateQueries({ queryKey: queryKeys.apps.projects });
+        void checkApplied(res.applied);
       }
     },
     onError: (err) => {

@@ -25,19 +25,25 @@ import {
   K8sSecretRevealedSchema,
   K8sSecretSummarySchema,
   K8sServiceSchema,
+  K8sStartPlanSchema,
+  K8sStartRunSchema,
   K8sWorkloadKindSchema,
+  K8sWorkloadRefSchema,
   K8sWorkloadRevisionSchema,
   K8sWorkloadSchema,
   K8sYamlDiffResponseSchema,
   K8sYamlQuerySchema,
   RollbackWorkloadBodySchema,
   ScaleWorkloadBodySchema,
+  StartWorkloadBodySchema,
   UpdateWorkloadImageBodySchema,
   UpsertKeyValueBodySchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
 import type { K8sClusterService } from '../../application/k8s/k8s-cluster.service.js';
 import type { K8sConfigNetworkService } from '../../application/k8s/k8s-config-network.service.js';
+import type { K8sDependencyService } from '../../application/k8s/k8s-dependency.service.js';
+import type { K8sStartService } from '../../application/k8s/k8s-start.service.js';
 import type { K8sWorkloadService } from '../../application/k8s/k8s-workload.service.js';
 import type { K8sYamlService } from '../../application/k8s/k8s-yaml.service.js';
 import { requireOwnerMiddleware, requireSudoMiddleware } from '../middlewares/auth.middleware.js';
@@ -47,6 +53,8 @@ export interface K8sRoutesDeps {
   workloads: K8sWorkloadService;
   configNet: K8sConfigNetworkService;
   yaml: K8sYamlService;
+  dependencies: K8sDependencyService;
+  start: K8sStartService;
   audit: AuditService;
   repoRoot: string;
   kubeconfigPath: string;
@@ -212,6 +220,47 @@ export async function registerK8sRoutes(app: FastifyInstance, deps: K8sRoutesDep
       },
     },
     async (request) => deps.workloads.listWorkloads(request.query.ns || undefined),
+  );
+
+  const startTargetParams = z.object({
+    kind: K8sWorkloadRefSchema.shape.kind,
+    ns: z.string().min(1).max(63),
+    name: z.string().min(1).max(253),
+  });
+
+  typed.get(
+    '/api/k8s/workloads/:kind/:ns/:name/start-plan',
+    { schema: { params: startTargetParams, response: { 200: K8sStartPlanSchema } } },
+    async (request) => {
+      const { kind, ns, name } = request.params;
+      return deps.dependencies.plan({ kind, namespace: ns, name });
+    },
+  );
+
+  typed.post(
+    '/api/k8s/workloads/:kind/:ns/:name/start',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: startTargetParams,
+        body: StartWorkloadBodySchema,
+        response: { 200: K8sStartRunSchema },
+      },
+    },
+    async (request) => {
+      const { kind, ns, name } = request.params;
+      const actorEmail = request.actor!.email;
+      const ip = request.ip;
+      return deps.start.start({ kind, namespace: ns, name }, request.body, (event) =>
+        deps.audit.record({ ...event, actorEmail, ip, elevated: true }),
+      );
+    },
+  );
+
+  typed.get(
+    '/api/k8s/start-runs/:id',
+    { schema: { params: z.object({ id: z.string().uuid() }), response: { 200: K8sStartRunSchema } } },
+    async (request) => deps.start.get(request.params.id),
   );
 
   typed.post(

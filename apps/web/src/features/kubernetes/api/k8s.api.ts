@@ -18,11 +18,15 @@ import type {
   K8sSecretRevealed,
   K8sSecretSummary,
   K8sService,
+  K8sStartPlan,
+  K8sStartRun,
   K8sWorkload,
   K8sWorkloadKind,
+  K8sWorkloadRef,
   K8sWorkloadRevision,
   K8sYamlDiffResponse,
   K8sYamlQuery,
+  StartWorkloadBody,
   UpsertKeyValueBody,
 } from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
@@ -51,6 +55,17 @@ export const k8sApi = {
     apiClient.delete<{ ok: boolean }>(`/api/k8s/namespaces/${encodeURIComponent(name)}`),
 
   getWorkloads: (ns?: string) => apiClient.get<K8sWorkload[]>(`/api/k8s/workloads${nsQuery(ns)}`),
+  getStartPlan: (ref: K8sWorkloadRef) =>
+    apiClient.get<K8sStartPlan>(
+      `/api/k8s/workloads/${ref.kind}/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.name)}/start-plan`,
+    ),
+  startWorkload: (ref: K8sWorkloadRef, body: StartWorkloadBody) =>
+    apiClient.post<K8sStartRun>(
+      `/api/k8s/workloads/${ref.kind}/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.name)}/start`,
+      body,
+    ),
+  getStartRun: (id: string) =>
+    apiClient.get<K8sStartRun>(`/api/k8s/start-runs/${encodeURIComponent(id)}`),
   scaleWorkload: (kind: K8sWorkloadKind, ns: string, name: string, replicas: number) =>
     apiClient.post<{ ok: boolean }>(
       `/api/k8s/workloads/${kind}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/scale`,
