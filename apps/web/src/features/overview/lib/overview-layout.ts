@@ -1,5 +1,7 @@
 import {
   OverviewLayoutSchema,
+  type BorderRadius,
+  type ColorPalette,
   type OverviewLayout,
   type OverviewSurfaceStyle,
   type OverviewWidget,
@@ -25,18 +27,39 @@ export const DEFAULT_WIDGETS: OverviewWidget[] = [
 ];
 
 export interface OverviewPreset {
-  id: 'classic' | 'balanced' | 'minimal' | 'noc' | 'apps';
+  id: 'original' | 'classic' | 'balanced' | 'minimal' | 'noc' | 'apps';
   name: string;
   description: string;
   surfaceStyle: OverviewSurfaceStyle;
+  palette?: ColorPalette;
+  radius?: BorderRadius;
   widgets: OverviewWidget[];
 }
 
 export const OVERVIEW_PRESETS: ReadonlyArray<OverviewPreset> = [
   {
+    id: 'original',
+    name: 'Original VM Control',
+    description: 'Visual exato de antes: cores Zinc, faixa de saúde, cards com ícones, RX/TX e barrinhas verdes.',
+    surfaceStyle: 'original',
+    palette: 'original',
+    radius: 'default',
+    widgets: [
+      item('saude-rapida', 4),
+      item('oracle', 4),
+      item('cpu', 1),
+      item('memoria', 1),
+      item('disco', 1),
+      item('carga', 1),
+      item('nucleos', 4),
+      item('saude', 2),
+      item('servicos', 2),
+    ],
+  },
+  {
     id: 'classic',
-    name: 'Clássico VM Control',
-    description: 'Faixa de saúde rápida, custos OCI, recursos e serviços principais.',
+    name: 'Clássico Modular',
+    description: 'Visual clássico em widgets arrastáveis e redimensionáveis com barrinhas grossas.',
     surfaceStyle: 'classic',
     widgets: [
       item('saude-rapida', 4),

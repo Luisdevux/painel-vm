@@ -112,5 +112,16 @@ describe('appearance', () => {
     expect(fakeDoc.documentElement.classList.contains('dark')).toBe(false);
     expect(fakeDoc.documentElement.dataset.palette).toBe('nord');
     expect(fakeDoc._meta.getAttribute('content')).toBe('#eceff4');
+
+    applyAppearanceToDom({
+      mode: 'dark',
+      palette: 'original',
+      surfaceStyle: 'original',
+      radius: 'default',
+    });
+    expect(fakeDoc.documentElement.classList.contains('dark')).toBe(true);
+    expect(fakeDoc.documentElement.dataset.palette).toBe('original');
+    expect(fakeDoc.documentElement.dataset.overviewStyle).toBe('original');
+    expect(fakeDoc._meta.getAttribute('content')).toBe('#09090b');
   });
 });

@@ -18,6 +18,7 @@ const SPAN = {
 
 const GRID_STYLE: Record<OverviewSurfaceStyle, string> = {
   cards: 'mt-5 gap-3.5 min-[901px]:gap-4',
+  original: 'mt-5 gap-4 min-[901px]:gap-4',
   classic: 'mt-5 gap-4 min-[901px]:gap-4',
   minimal: 'mt-6 gap-x-6 gap-y-7',
   glass: 'mt-5 gap-3.5 min-[901px]:gap-4',
@@ -26,6 +27,7 @@ const GRID_STYLE: Record<OverviewSurfaceStyle, string> = {
 
 const CARD_STYLE: Record<OverviewSurfaceStyle, string> = {
   cards: 'rounded-xl border bg-card p-4',
+  original: 'rounded-xl border bg-card p-4 shadow-xs',
   classic: 'rounded-xl border bg-card p-4 shadow-xs',
   minimal: 'border-0 bg-transparent p-1',
   glass:

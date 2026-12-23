@@ -28,20 +28,21 @@ export function usageTone(percent: number): Tone | undefined {
 
 export function Bar({ percent, tone }: { percent: number; tone?: Tone }) {
   const { appearance } = useTheme();
-  const isClassic = appearance.surfaceStyle === 'classic';
+  const isClassic =
+    appearance.surfaceStyle === 'classic' || appearance.surfaceStyle === 'original';
   const isCompact = appearance.surfaceStyle === 'compact';
   return (
     <div
       aria-hidden="true"
       className={cn(
-        'overflow-hidden rounded-full bg-border',
-        isClassic ? 'h-2' : isCompact ? 'h-[3px]' : 'h-[4px]',
+        'overflow-hidden rounded-full',
+        isClassic ? 'h-2 bg-muted' : isCompact ? 'h-[3px] bg-border' : 'h-[4px] bg-border',
       )}
     >
       <div
         className={cn(
           'h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none',
-          tone ? DOT[tone] : isClassic ? 'bg-primary' : 'bg-foreground/80',
+          tone ? DOT[tone] : isClassic ? 'bg-emerald-500' : 'bg-foreground/80',
         )}
         style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
       />

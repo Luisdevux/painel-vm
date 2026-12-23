@@ -42,6 +42,24 @@ function SurfacePreview({ style }: { style: OverviewSurfaceStyle }) {
       </div>
     );
   }
+  if (style === 'original') {
+    return (
+      <div aria-hidden="true" className="flex h-12 flex-col justify-between gap-1 rounded-md bg-background p-1.5">
+        <div className="grid grid-cols-4 gap-1">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-2.5 rounded-xs border bg-card" />
+          ))}
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex flex-col justify-end rounded-xs border bg-card p-1">
+              <div className="h-1.5 w-full rounded-full bg-emerald-500" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   if (style === 'classic') {
     return (
       <div aria-hidden="true" className="grid h-12 grid-cols-3 gap-1.5 rounded-md bg-background p-2">
@@ -107,7 +125,11 @@ export function AppearanceControls({
   const isDefault = sameAppearance(appearance, DEFAULT_APPEARANCE);
 
   const handleApplyPreset = (preset: OverviewPreset) => {
-    patchAppearance({ surfaceStyle: preset.surfaceStyle });
+    patchAppearance({
+      surfaceStyle: preset.surfaceStyle,
+      ...(preset.palette ? { palette: preset.palette } : {}),
+      ...(preset.radius ? { radius: preset.radius } : {}),
+    });
     onApplyPreset?.(preset);
     toast.success(`Preset "${preset.name}" aplicado.`);
   };
@@ -313,7 +335,8 @@ export function AppearanceControls({
                 preset.surfaceStyle;
               const isCurrent =
                 appearance.surfaceStyle === preset.surfaceStyle &&
-                sameWidgets(activeWidgets, preset.widgets);
+                (!preset.palette || appearance.palette === preset.palette) &&
+                (preset.surfaceStyle === 'original' || sameWidgets(activeWidgets, preset.widgets));
               return (
                 <button
                   key={preset.id}

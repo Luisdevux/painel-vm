@@ -37,6 +37,15 @@ export const PALETTE_OPTIONS: ReadonlyArray<PaletteOption> = [
     lightThemeColor: '#ffffff',
   },
   {
+    id: 'original',
+    label: 'Original (Zinc)',
+    description: 'Esquema original do painel com cards elevados e bordas marcadas',
+    darkSwatches: ['#09090b', '#141418', '#fafafa'],
+    lightSwatches: ['#fcfcfc', '#ffffff', '#18181b'],
+    darkThemeColor: '#09090b',
+    lightThemeColor: '#ffffff',
+  },
+  {
     id: 'midnight',
     label: 'Midnight Blue',
     description: 'Ardósia azulada com destaque ciano',
@@ -103,6 +112,11 @@ export const SURFACE_STYLE_OPTIONS: ReadonlyArray<SurfaceStyleOption> = [
     id: 'cards',
     label: 'Cards Modernos',
     description: 'Bordas limpas e espaçamento equilibrado',
+  },
+  {
+    id: 'original',
+    label: 'Original (Clássico Exato)',
+    description: 'Layout original completo: saúde rápida, cards com ícones, RX/TX e barrinhas verdes',
   },
   {
     id: 'classic',

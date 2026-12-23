@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const ThemeModeSchema = z.enum(['dark', 'light']);
 export const ColorPaletteSchema = z.enum([
   'charcoal',
+  'original',
   'midnight',
   'emerald',
   'amber',
@@ -12,6 +13,7 @@ export const ColorPaletteSchema = z.enum([
 ]);
 export const OverviewSurfaceStyleSchema = z.enum([
   'cards',
+  'original',
   'classic',
   'minimal',
   'glass',
