@@ -5,6 +5,7 @@ import type {
   DatabaseEngine,
   DatabaseInspect,
   DatabaseInstance,
+  DatabaseModel,
   DatabaseQueryBody,
   DatabaseQueryResult,
   DatabaseSchemaEntity,
@@ -15,6 +16,12 @@ import type { K8sClientProvider } from '../../infrastructure/k8s/k8s-client.js';
 import { buildSafeSubprocessEnv } from '../../infrastructure/os/command-runner.js';
 import type { BackupService } from '../backups/backup.service.js';
 import type { DockerService } from '../docker/docker.service.js';
+import {
+  MAX_MODEL_TABLES,
+  MONGO_MODEL_SCRIPT,
+  parseModel,
+  POSTGRES_MODEL_SQL,
+} from './database-model.js';
 
 const SAFE_DB_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SAFE_COLLECTION_RE = /^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/;
@@ -707,6 +714,44 @@ export class DatabaseService {
     throw new ValidationError(
       'Restauração direta via upload ainda é suportada para MongoDB (.archive.gz) e PostgreSQL (.dump).',
     );
+  }
+
+  /** Tabelas, colunas e chaves de um banco. Não lê nem devolve dados. */
+  async describeModel(id: string, rawDatabaseName: string): Promise<DatabaseModel> {
+    const inst = await this.findInstance(id);
+    const database = assertSafeDbName(rawDatabaseName) ?? 'postgres';
+    const limits = { timeoutMs: 30_000, maxOutputBytes: 8 * 1024 * 1024 };
+
+    if (inst.engine === 'postgres') {
+      const { stdout } = await this.execInInstance(
+        inst,
+        [
+          'sh',
+          '-c',
+          `export PGPASSWORD="\${POSTGRES_PASSWORD:-}"; psql -X -q -At -v ON_ERROR_STOP=1 -U "\${POSTGRES_USER:-postgres}" -d "${database}"`,
+        ],
+        { ...limits, stdin: Buffer.from(POSTGRES_MODEL_SQL, 'utf8') },
+      );
+      return { engine: inst.engine, database, ...parseModel(stdout.toString('utf8')) };
+    }
+
+    if (inst.engine === 'mongodb') {
+      const script = `
+        set --
+        if [ -n "$MONGO_INITDB_ROOT_USERNAME" ] && [ -n "$MONGO_INITDB_ROOT_PASSWORD" ]; then
+          set -- -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
+        fi
+        mongosh --quiet "$@" --eval '${MONGO_MODEL_SCRIPT.replace(/\n/g, ' ').replace(/'/g, "'\\''")}'
+      `;
+      const spec = JSON.stringify({ db: database, maxTables: MAX_MODEL_TABLES });
+      const { stdout } = await this.execInInstance(inst, ['sh', '-c', script], {
+        ...limits,
+        stdin: Buffer.from(spec, 'utf8'),
+      });
+      return { engine: inst.engine, database, ...parseModel(stdout.toString('utf8')) };
+    }
+
+    throw new ValidationError('O Redis guarda chaves soltas: não tem tabelas para desenhar.');
   }
 
   async browseSchema(

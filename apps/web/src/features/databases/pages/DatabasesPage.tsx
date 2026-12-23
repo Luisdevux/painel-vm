@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CloudUpload,
@@ -34,6 +34,8 @@ import { isSudoValid, useAuthSession } from '@/features/auth/hooks/use-session';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { databasesApi } from '../api/databases.api';
 import { DatabaseExplorerPanel } from '../components/DatabaseExplorerPanel';
+
+const DatabaseModelPanel = lazy(() => import('../components/DatabaseModelPanel'));
 
 export function DatabasesPage() {
   const qc = useQueryClient();
@@ -236,10 +238,13 @@ export function DatabasesPage() {
                   isRetrying={inspectQuery.isFetching}
                 />
               ) : inspectQuery.data ? (
-                <Tabs defaultValue="summary" className="space-y-4">
+                <Tabs key={selectedId} defaultValue="summary" className="space-y-4">
                   <TabsList className="flex-wrap">
                     <TabsTrigger value="summary">Resumo & Dump</TabsTrigger>
                     <TabsTrigger value="explorer">Explorar Dados (Read-Only)</TabsTrigger>
+                    {inspectQuery.data.instance.engine !== 'redis' && (
+                      <TabsTrigger value="model">Visualização (ER)</TabsTrigger>
+                    )}
                   </TabsList>
 
                   <TabsContent value="summary" className="space-y-4">
@@ -336,6 +341,14 @@ export function DatabasesPage() {
                   <TabsContent value="explorer">
                     <DatabaseExplorerPanel inspect={inspectQuery.data} />
                   </TabsContent>
+
+                  {inspectQuery.data.instance.engine !== 'redis' && (
+                    <TabsContent value="model">
+                      <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+                        <DatabaseModelPanel inspect={inspectQuery.data} />
+                      </Suspense>
+                    </TabsContent>
+                  )}
                 </Tabs>
               ) : null}
             </CardContent>

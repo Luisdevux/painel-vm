@@ -53,6 +53,40 @@ export const DatabaseSchemaResponseSchema = z.object({
   nextCursor: z.string().nullable().optional(),
 });
 
+/** Tabelas (ou coleções), colunas e ligações de um banco, para o desenho do modelo ER. */
+export const DatabaseModelSchema = z.object({
+  engine: DatabaseEngineSchema,
+  database: z.string(),
+  tables: z.array(
+    z.object({
+      id: z.string(),
+      schema: z.string().nullable(),
+      name: z.string(),
+      rowCount: z.number().nonnegative().nullable(),
+      columns: z.array(
+        z.object({
+          name: z.string(),
+          type: z.string(),
+          isNullable: z.boolean(),
+          isPrimary: z.boolean(),
+          isUnique: z.boolean(),
+        }),
+      ),
+    }),
+  ),
+  relations: z.array(
+    z.object({
+      name: z.string(),
+      from: z.string(),
+      fromColumns: z.array(z.string()),
+      to: z.string(),
+      toColumns: z.array(z.string()),
+      isInferred: z.boolean(),
+    }),
+  ),
+  isTruncated: z.boolean(),
+});
+
 export const DatabaseQueryBodySchema = z.object({
   database: z.string().trim().max(128).optional(),
   // Postgres SQL (somente leitura: SELECT / WITH / EXPLAIN / SHOW)
@@ -93,5 +127,8 @@ export type DatabaseInspect = z.infer<typeof DatabaseInspectSchema>;
 export type DatabaseBackupToS3Body = z.infer<typeof DatabaseBackupToS3BodySchema>;
 export type DatabaseSchemaEntity = z.infer<typeof DatabaseSchemaEntitySchema>;
 export type DatabaseSchemaResponse = z.infer<typeof DatabaseSchemaResponseSchema>;
+export type DatabaseModel = z.infer<typeof DatabaseModelSchema>;
+export type DatabaseModelTable = DatabaseModel['tables'][number];
+export type DatabaseModelRelation = DatabaseModel['relations'][number];
 export type DatabaseQueryBody = z.infer<typeof DatabaseQueryBodySchema>;
 export type DatabaseQueryResult = z.infer<typeof DatabaseQueryResultSchema>;

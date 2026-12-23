@@ -5,6 +5,7 @@ import {
   DatabaseBackupToS3BodySchema,
   DatabaseInspectSchema,
   DatabaseInstanceSchema,
+  DatabaseModelSchema,
   DatabaseQueryBodySchema,
   DatabaseQueryResultSchema,
   DatabaseSchemaResponseSchema,
@@ -58,6 +59,19 @@ export async function registerDatabasesRoutes(
         pattern: request.query.pattern,
         cursor: request.query.cursor,
       }),
+  );
+
+  typed.get(
+    '/api/databases/instances/:id/model',
+    {
+      preHandler: [requireSudoMiddleware],
+      schema: {
+        params: z.object({ id: z.string().min(3).max(200) }),
+        querystring: z.object({ db: z.string().min(1).max(128) }),
+        response: { 200: DatabaseModelSchema },
+      },
+    },
+    async (request) => deps.databases.describeModel(request.params.id, request.query.db),
   );
 
   typed.post(

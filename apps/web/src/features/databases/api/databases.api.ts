@@ -1,6 +1,7 @@
 import type {
   DatabaseInspect,
   DatabaseInstance,
+  DatabaseModel,
   DatabaseQueryBody,
   DatabaseQueryResult,
   DatabaseSchemaResponse,
@@ -24,6 +25,10 @@ export const databasesApi = {
       `/api/databases/instances/${encodeURIComponent(id)}/schema${qs ? `?${qs}` : ''}`,
     );
   },
+  describeModel: (id: string, db: string) =>
+    apiClient.get<DatabaseModel>(
+      `/api/databases/instances/${encodeURIComponent(id)}/model?db=${encodeURIComponent(db)}`,
+    ),
   runReadOnlyQuery: (id: string, body: DatabaseQueryBody) =>
     apiClient.post<DatabaseQueryResult>(
       `/api/databases/instances/${encodeURIComponent(id)}/query`,
