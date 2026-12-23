@@ -1,0 +1,164 @@
+/* Mapa da VPS: movimentos curtos, e nenhum para quem pede menos movimento. */
+.map-world {
+  --map-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --map-line: color-mix(in oklab, var(--muted-foreground) 55%, var(--background));
+  --map-flow: #15803d;
+}
+.dark .map-world {
+  --map-flow: #34d399;
+}
+.map-grid {
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.map-glide {
+  transition: transform 0.42s var(--map-ease);
+}
+
+.map-box {
+  transition:
+    left 0.42s var(--map-ease),
+    top 0.42s var(--map-ease),
+    width 0.42s var(--map-ease),
+    height 0.42s var(--map-ease),
+    opacity 0.26s ease-out;
+  animation: map-enter 0.42s var(--map-ease) backwards;
+}
+.map-lines {
+  animation: map-fade 0.3s ease-out 0.24s backwards;
+}
+.map-lines-first {
+  animation-duration: 0.5s;
+  animation-delay: 0.62s;
+}
+.map-side {
+  animation: map-side 0.26s var(--map-ease);
+}
+
+.map-line {
+  fill: none;
+  stroke: var(--map-line);
+  stroke-width: 1.3;
+  transition: opacity 0.18s;
+}
+.map-line[data-guess] {
+  stroke-dasharray: 2 5;
+}
+.map-line[data-on] {
+  stroke: var(--foreground);
+  stroke-width: 1.7;
+}
+.map-line[data-dim] {
+  opacity: 0.13;
+}
+.map-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+  cursor: pointer;
+  outline: 0;
+}
+.map-hit:hover + .map-line,
+.map-hit:focus-visible + .map-line {
+  stroke: var(--foreground);
+  stroke-width: 2.2;
+  opacity: 1;
+}
+.map-dashes {
+  fill: none;
+  stroke: var(--background);
+  stroke-width: 1.8;
+  stroke-dasharray: 3 15;
+  animation: map-dashes 1.1s linear infinite;
+}
+.map-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  fill: var(--foreground);
+  paint-order: stroke;
+  stroke: var(--background);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+
+.map-pod {
+  animation: map-breathe 4.5s ease-in-out infinite;
+}
+.map-ripple {
+  position: relative;
+}
+.map-ripple::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+  animation: map-ripple 3.2s ease-out infinite;
+}
+
+@keyframes map-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+@keyframes map-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes map-side {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+@keyframes map-dashes {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+@keyframes map-breathe {
+  50% {
+    opacity: 0.74;
+  }
+}
+@keyframes map-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  55%,
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 1023px) {
+  @keyframes map-side {
+    from {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-glide,
+  .map-box,
+  .map-line {
+    transition: none;
+  }
+  .map-box,
+  .map-lines,
+  .map-side,
+  .map-dashes,
+  .map-pod,
+  .map-ripple::after {
+    animation: none;
+  }
+  .map-ripple::after {
+    content: none;
+  }
+}
