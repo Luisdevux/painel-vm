@@ -1,4 +1,9 @@
-import { OverviewLayoutSchema, type OverviewLayout, type OverviewWidget } from '@vmcontrol/shared';
+import {
+  OverviewLayoutSchema,
+  type OverviewLayout,
+  type OverviewSurfaceStyle,
+  type OverviewWidget,
+} from '@vmcontrol/shared';
 import { findWidget, type WidgetId } from './widget-catalog';
 
 export const SIZE_NAMES = { 1: 'P', 2: 'M', 4: 'G' } as const;
@@ -17,6 +22,94 @@ export const DEFAULT_WIDGETS: OverviewWidget[] = [
   item('alertas', 2),
   item('bancos', 2),
   item('radar', 2),
+];
+
+export interface OverviewPreset {
+  id: 'classic' | 'balanced' | 'minimal' | 'noc' | 'apps';
+  name: string;
+  description: string;
+  surfaceStyle: OverviewSurfaceStyle;
+  widgets: OverviewWidget[];
+}
+
+export const OVERVIEW_PRESETS: ReadonlyArray<OverviewPreset> = [
+  {
+    id: 'classic',
+    name: 'Clássico VM Control',
+    description: 'Faixa de saúde rápida, custos OCI, recursos e serviços principais.',
+    surfaceStyle: 'classic',
+    widgets: [
+      item('saude-rapida', 4),
+      item('oracle', 4),
+      item('cpu', 1),
+      item('memoria', 1),
+      item('disco', 1),
+      item('carga', 1),
+      item('nucleos', 4),
+      item('saude', 2),
+      item('servicos', 2),
+    ],
+  },
+  {
+    id: 'balanced',
+    name: 'Moderno Equilibrado',
+    description: 'Layout padrão com métricas, projetos, alertas, bancos e radar.',
+    surfaceStyle: 'cards',
+    widgets: DEFAULT_WIDGETS,
+  },
+  {
+    id: 'minimal',
+    name: 'Minimalista Editorial',
+    description: 'Visual limpo sem molduras com foco em recursos e projetos.',
+    surfaceStyle: 'minimal',
+    widgets: [
+      item('cpu', 1),
+      item('memoria', 1),
+      item('disco', 1),
+      item('carga', 1),
+      item('saude', 2),
+      item('servicos', 2),
+      item('projetos', 2),
+      item('atalhos', 2),
+    ],
+  },
+  {
+    id: 'noc',
+    name: 'NOC / Observabilidade',
+    description: 'Grid compacto com gráfico de CPU, logs, túnel, radar e auditoria.',
+    surfaceStyle: 'compact',
+    widgets: [
+      item('cpu', 1),
+      item('memoria', 1),
+      item('disco', 1),
+      item('carga', 1),
+      item('grafico', 4),
+      item('nucleos', 4),
+      item('alertas', 2),
+      item('logs', 2),
+      item('tunel', 2),
+      item('rotas', 2),
+      item('radar', 2),
+      item('auditoria', 2),
+    ],
+  },
+  {
+    id: 'apps',
+    name: 'Apps & Minecraft',
+    description: 'Focado em projetos K3s, servidor Minecraft, bancos, Docker e S3.',
+    surfaceStyle: 'cards',
+    widgets: [
+      item('projetos', 2),
+      item('mine', 2),
+      item('bancos', 2),
+      item('docker', 2),
+      item('garage', 2),
+      item('buckets', 2),
+      item('git', 2),
+      item('oracle', 2),
+      item('atalhos', 4),
+    ],
+  },
 ];
 
 export function resolveWidgets(layout: OverviewLayout | undefined): OverviewWidget[] {

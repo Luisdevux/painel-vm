@@ -3,10 +3,12 @@ import {
   cycleWidgetSize,
   DEFAULT_WIDGETS,
   moveWidget,
+  OVERVIEW_PRESETS,
   parseStoredLayout,
   resolveWidgets,
   toggleWidget,
 } from './overview-layout';
+import { findWidget } from './widget-catalog';
 
 describe('overview-layout', () => {
   it('usa padrão quando layout está vazio e ignora widgets desconhecidos', () => {
@@ -34,5 +36,17 @@ describe('overview-layout', () => {
   it('valida JSON salvo localmente', () => {
     expect(parseStoredLayout('{"widgets":[{"id":"cpu","size":1}]}')?.widgets).toHaveLength(1);
     expect(parseStoredLayout('invalido')).toBeNull();
+  });
+
+  it('garante que todos os presets usam apenas widgets e tamanhos válidos do catálogo', () => {
+    expect(OVERVIEW_PRESETS.length).toBeGreaterThanOrEqual(5);
+    for (const preset of OVERVIEW_PRESETS) {
+      expect(preset.widgets.length).toBeGreaterThan(0);
+      for (const w of preset.widgets) {
+        const info = findWidget(w.id);
+        expect(info, `widget "${w.id}" ausente no catálogo`).toBeDefined();
+        expect(info!.sizes, `tamanho ${w.size} inválido para "${w.id}"`).toContain(w.size);
+      }
+    }
   });
 });

@@ -1,41 +1,94 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-
-type Theme = 'dark' | 'light';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import type { ThemeMode, UserAppearance } from '@vmcontrol/shared';
+import {
+  applyAppearanceToDom,
+  DEFAULT_APPEARANCE,
+  readStoredAppearance,
+  sameAppearance,
+  writeStoredAppearance,
+} from '@/core/theme/appearance';
 
 interface ThemeContextValue {
-  theme: Theme;
+  /** Atalho legado compatível com consumidores que leem apenas dark/light. */
+  theme: ThemeMode;
   toggleTheme: () => void;
+  appearance: UserAppearance;
+  setAppearance: (next: UserAppearance) => void;
+  patchAppearance: (patch: Partial<UserAppearance>) => void;
+  resetAppearance: () => void;
+  /** Hidrata valor salvo na conta sem disparar re-save para o servidor. */
+  hydrateFromServer: (next: UserAppearance) => void;
+  /** Incrementado apenas em mudanças locais do usuário (sync com API). */
+  version: number;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<Theme>(() => {
-    try {
-      const saved = localStorage.getItem('vmcontrol-theme');
-      return saved === 'light' || saved === 'dark' ? saved : 'dark';
-    } catch {
-      return 'dark';
-    }
-  });
+  const [appearance, setAppearanceState] = useState<UserAppearance>(readStoredAppearance);
+  const [version, setVersion] = useState(0);
 
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', theme === 'dark');
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#09090b' : '#ffffff');
-    }
-    try {
-      localStorage.setItem('vmcontrol-theme', theme);
-    } catch {
-      // Safari private mode / storage bloqueado
-    }
-  }, [theme]);
+  useLayoutEffect(() => {
+    applyAppearanceToDom(appearance);
+    writeStoredAppearance(appearance);
+  }, [appearance]);
 
-  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  const setAppearance = useCallback((next: UserAppearance) => {
+    setAppearanceState((prev) => {
+      if (sameAppearance(prev, next)) return prev;
+      return next;
+    });
+    setVersion((v) => v + 1);
+  }, []);
 
-  return <ThemeContext.Provider value={{ theme, toggleTheme }}>{children}</ThemeContext.Provider>;
+  const patchAppearance = useCallback((patch: Partial<UserAppearance>) => {
+    setAppearanceState((prev) => {
+      const next = { ...prev, ...patch };
+      return sameAppearance(prev, next) ? prev : next;
+    });
+    setVersion((v) => v + 1);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setAppearanceState((prev) => ({
+      ...prev,
+      mode: prev.mode === 'dark' ? 'light' : 'dark',
+    }));
+    setVersion((v) => v + 1);
+  }, []);
+
+  const resetAppearance = useCallback(() => {
+    setAppearanceState(DEFAULT_APPEARANCE);
+    setVersion((v) => v + 1);
+  }, []);
+
+  const hydrateFromServer = useCallback((next: UserAppearance) => {
+    setAppearanceState((prev) => (sameAppearance(prev, next) ? prev : next));
+  }, []);
+
+  const value = useMemo<ThemeContextValue>(
+    () => ({
+      theme: appearance.mode,
+      toggleTheme,
+      appearance,
+      setAppearance,
+      patchAppearance,
+      resetAppearance,
+      hydrateFromServer,
+      version,
+    }),
+    [appearance, toggleTheme, setAppearance, patchAppearance, resetAppearance, hydrateFromServer, version],
+  );
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

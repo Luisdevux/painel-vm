@@ -20,6 +20,7 @@ export * from './schemas/s3-accounts.schema.js';
 export * from './schemas/map.schema.js';
 export * from './schemas/overview-layout.schema.js';
 export * from './schemas/sidebar-layout.schema.js';
+export * from './schemas/appearance.schema.js';
 export * from './schemas/logs.schema.js';
 export * from './schemas/oci.schema.js';
 export * from './schemas/image-updates.schema.js';

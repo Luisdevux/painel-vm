@@ -36,6 +36,7 @@ export const queryKeys = {
     database: ['system', 'database'] as const,
     overviewLayout: ['system', 'overview-layout'] as const,
     sidebarLayout: ['system', 'sidebar-layout'] as const,
+    appearance: ['system', 'appearance'] as const,
   },
   metrics: {
     latest: ['metrics', 'latest'] as const,

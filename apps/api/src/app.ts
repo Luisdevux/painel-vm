@@ -57,6 +57,7 @@ import { BucketsService } from './application/storage/buckets.service.js';
 import { createK8sGarageAccessResolver } from './application/storage/garage-admin.service.js';
 import { GarageServersService } from './application/storage/garage-servers.service.js';
 import { S3AccountsService } from './application/storage/s3-accounts.service.js';
+import { AppearanceService } from './application/system/appearance.service.js';
 import { OverviewLayoutService } from './application/system/overview-layout.service.js';
 import { PanelConfigTransferService } from './application/system/panel-config-transfer.service.js';
 import { PanelDatabaseService } from './application/system/panel-database.service.js';
@@ -589,6 +590,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
   });
   const overviewLayoutService = new OverviewLayoutService(mongo);
   const sidebarLayoutService = new SidebarLayoutService(mongo);
+  const appearanceService = new AppearanceService(mongo);
 
   // Rotas públicas de liveness, status page (opt-in), webhooks assinados e autenticação local (AUTH_MODE=local)
   await registerHealthRoutes(app);
@@ -629,6 +631,7 @@ export async function buildApp(env: AppEnv, opts?: { logger?: boolean }): Promis
       configTransfer: panelConfigTransfer,
       overviewLayout: overviewLayoutService,
       sidebarLayout: sidebarLayoutService,
+      appearance: appearanceService,
       audit,
     });
     await registerMetricsRoutes(protectedApp, {

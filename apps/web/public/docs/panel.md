@@ -8,9 +8,9 @@ Cada usuário autenticado configura um **PIN pessoal** para desbloquear o Modo E
 - Segredos em cofres são criptografados em repouso com AES-256-GCM e jamais enviados sem solicitação explícita.
 - Gerencie usuários autorizados, banco MongoDB do painel e backups de configuração em [Configurações](/settings).
 
-## Visão Geral e Menu Lateral personalizáveis
+## Aparência, Temas e Visão Geral personalizáveis
 
-Na [Visão Geral](/), clique em **Personalizar** para reordenar, redimensionar (`P`/`M`/`G`) ou escolher os widgets exibidos. Em [Configurações](/settings), use a aba **Menu Lateral** para ocultar grupos não utilizados (eles continuam acessíveis pelo `Ctrl+K`).
+Na [Visão Geral](/), clique em **Temas & Estilo** para escolher entre 7 paletas de cores (claro e escuro), 5 estilos visuais (`Cards`, `Clássico VM Control`, `Minimalista`, `Vidro` e `Compacto NOC`), 3 raios de borda e 5 presets prontos de layout. Clique em **Personalizar** para reordenar, redimensionar (`P`/`M`/`G`) ou escolher os widgets exibidos. As mesmas opções também estão em [Configurações](/settings) na aba **Aparência & Temas**, junto da aba **Menu Lateral** para ocultar grupos não utilizados (acessíveis pelo `Ctrl+K`).
 
 ## Acesso por agentes (llms.txt e WebMCP)
 

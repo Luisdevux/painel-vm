@@ -1,13 +1,22 @@
 import { useState } from 'react';
-import { KeyRound, LayoutDashboard } from 'lucide-react';
+import { KeyRound, LayoutDashboard, Palette } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useSudo } from '@/app/providers/SudoProvider';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Notice } from '@/components/shared/Notice';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatUptimeDetailed } from '@/core/utils/format';
 import { useAuthSession } from '@/features/auth/hooks/use-session';
+import { AppearanceControls } from '@/features/settings/components/AppearanceControls';
 import { WidgetGrid } from '../components/WidgetGrid';
 import { WidgetPicker } from '../components/WidgetPicker';
 import { useSystemStatus } from '../hooks/use-overview';
@@ -20,6 +29,7 @@ export function OverviewPage() {
   const { requestSudo } = useSudo();
   const layout = useOverviewLayout();
   const [editing, setEditing] = useState(false);
+  const [themesOpen, setThemesOpen] = useState(false);
 
   const needsPin = session && !session.pinConfigured;
 
@@ -62,6 +72,10 @@ export function OverviewPage() {
                   Configurar PIN
                 </Button>
               )}
+              <Button variant="outline" size="sm" onClick={() => setThemesOpen(true)}>
+                <Palette className="h-3.5 w-3.5" />
+                Temas & Estilo
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -126,6 +140,45 @@ export function OverviewPage() {
       ) : (
         <WidgetGrid widgets={layout.widgets} editing={editing} onChange={layout.change} />
       )}
+
+      <Dialog open={themesOpen} onOpenChange={setThemesOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Palette className="h-4 w-4 text-primary" />
+              Temas, Cores & Presets
+            </DialogTitle>
+            <DialogDescription>
+              As mudanças são aplicadas na hora com preview ao vivo e salvas automaticamente na sua
+              conta.
+            </DialogDescription>
+          </DialogHeader>
+          <AppearanceControls
+            showPresets
+            activeWidgets={layout.widgets}
+            onApplyPreset={(preset) => {
+              layout.change(preset.widgets);
+              layout.flush();
+            }}
+          />
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setThemesOpen(false);
+                if (!layout.isLoading && !layout.loadFailed) setEditing(true);
+              }}
+            >
+              <LayoutDashboard className="h-3.5 w-3.5" />
+              Ajustar widgets manualmente
+            </Button>
+            <Button type="button" onClick={() => setThemesOpen(false)}>
+              Concluir
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

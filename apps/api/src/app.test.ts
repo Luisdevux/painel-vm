@@ -1609,6 +1609,31 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(putSidebarLayout.statusCode).toBe(503);
 
+    const getAppearance = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/system/appearance',
+    });
+    expect(getAppearance.statusCode).toBe(200);
+    expect(getAppearance.json()).toEqual({ appearance: null });
+
+    const invalidAppearance = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/appearance',
+      payload: {
+        appearance: { mode: 'dark', palette: 'neon-invalido', surfaceStyle: 'cards', radius: 'default' },
+      },
+    });
+    expect(invalidAppearance.statusCode).toBe(400);
+
+    const putAppearance = await ctx.app.inject({
+      method: 'PUT',
+      url: '/api/system/appearance',
+      payload: {
+        appearance: { mode: 'dark', palette: 'nord', surfaceStyle: 'classic', radius: 'rounded' },
+      },
+    });
+    expect(putAppearance.statusCode).toBe(503);
+
     const garageServers = await ctx.app.inject({ method: 'GET', url: '/api/garage/servers' });
     expect(garageServers.statusCode).toBe(200);
     expect(garageServers.json()).toEqual([]);

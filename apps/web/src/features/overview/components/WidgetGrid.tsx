@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
 import { ChevronLeft, ChevronRight, GripVertical, Minus } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import type { OverviewWidget } from '@vmcontrol/shared';
+import type { OverviewSurfaceStyle, OverviewWidget } from '@vmcontrol/shared';
+import { useTheme } from '@/app/providers/ThemeProvider';
 import { InfoTip } from '@/components/ui/info-tip';
 import { cn } from '@/core/utils/cn';
 import { useWidgetDrag } from '../hooks/use-widget-drag';
@@ -15,7 +16,24 @@ const SPAN = {
   4: 'col-span-2 min-[901px]:col-span-4',
 } as const;
 
-function WidgetBody({ info }: { info: WidgetInfo }) {
+const GRID_STYLE: Record<OverviewSurfaceStyle, string> = {
+  cards: 'mt-5 gap-3.5 min-[901px]:gap-4',
+  classic: 'mt-5 gap-4 min-[901px]:gap-4',
+  minimal: 'mt-6 gap-x-6 gap-y-7',
+  glass: 'mt-5 gap-3.5 min-[901px]:gap-4',
+  compact: 'mt-4 gap-2.5',
+};
+
+const CARD_STYLE: Record<OverviewSurfaceStyle, string> = {
+  cards: 'rounded-xl border bg-card p-4',
+  classic: 'rounded-xl border bg-card p-4 shadow-xs',
+  minimal: 'border-0 bg-transparent p-1',
+  glass:
+    'relative overflow-hidden rounded-xl border border-foreground/10 bg-card/70 p-4 shadow-sm backdrop-blur-md before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-gradient-to-r before:from-transparent before:via-primary/50 before:to-transparent',
+  compact: 'rounded-lg border bg-card p-3',
+};
+
+function WidgetBody({ info, surfaceStyle }: { info: WidgetInfo; surfaceStyle: OverviewSurfaceStyle }) {
   const Content = WIDGET_CONTENT[info.id as keyof typeof WIDGET_CONTENT];
   if (!Content) return null;
   const title = (
@@ -26,9 +44,21 @@ function WidgetBody({ info }: { info: WidgetInfo }) {
   if (info.metric) {
     return (
       <>
-        <h2 className="mb-2 flex min-h-5 items-center gap-1 text-xs font-medium text-muted-foreground">
-          {title}
-          {info.tip && <InfoTip text={info.tip} />}
+        <h2
+          className={cn(
+            'mb-2 flex min-h-5 items-center gap-1 text-xs font-medium text-muted-foreground',
+            surfaceStyle === 'classic' && 'justify-between uppercase tracking-wider',
+            surfaceStyle === 'minimal' && 'border-b border-border/50 pb-1.5',
+            surfaceStyle === 'compact' && 'mb-1.5 text-[11px]',
+          )}
+        >
+          <span className="flex items-center gap-1">
+            {title}
+            {info.tip && <InfoTip text={info.tip} />}
+          </span>
+          {surfaceStyle === 'classic' && (
+            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-primary/70" />
+          )}
         </h2>
         <Content />
       </>
@@ -36,7 +66,19 @@ function WidgetBody({ info }: { info: WidgetInfo }) {
   }
   return (
     <>
-      <h2 className="border-b border-border/70 pb-2.5 text-sm font-semibold">{title}</h2>
+      <h2
+        className={cn(
+          'border-b border-border/70 pb-2.5 text-sm font-semibold',
+          surfaceStyle === 'classic' && 'flex items-center justify-between uppercase tracking-wide text-xs text-muted-foreground',
+          surfaceStyle === 'minimal' && 'border-border/50 pb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground',
+          surfaceStyle === 'compact' && 'pb-1.5 text-xs font-semibold',
+        )}
+      >
+        {title}
+        {surfaceStyle === 'classic' && (
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary/60" />
+        )}
+      </h2>
       <Content />
     </>
   );
@@ -64,6 +106,8 @@ interface WidgetGridProps {
 }
 
 export function WidgetGrid({ widgets, editing, onChange }: WidgetGridProps) {
+  const { appearance } = useTheme();
+  const surfaceStyle = appearance.surfaceStyle;
   const gridRef = useRef<HTMLDivElement>(null);
   const refocus = useRef<{ id: string; action: string } | null>(null);
   const [message, setMessage] = useState('');
@@ -94,7 +138,10 @@ export function WidgetGrid({ widgets, editing, onChange }: WidgetGridProps) {
     <>
       <div
         ref={gridRef}
-        className="mt-5 grid grid-cols-2 items-stretch gap-3.5 min-[901px]:grid-cols-4 min-[901px]:gap-4"
+        className={cn(
+          'grid grid-cols-2 items-stretch min-[901px]:grid-cols-4',
+          GRID_STYLE[surfaceStyle],
+        )}
       >
         {widgets.map((widget, index) => {
           const info = findWidget(widget.id);
@@ -107,9 +154,10 @@ export function WidgetGrid({ widgets, editing, onChange }: WidgetGridProps) {
               aria-label={info.title}
               onPointerDown={editing ? (e) => drag.start(e, widget.id) : undefined}
               className={cn(
-                'min-w-0 rounded-xl border bg-card p-4 transition-colors',
+                'min-w-0 transition-colors',
+                CARD_STYLE[surfaceStyle],
                 SPAN[widget.size],
-                editing && 'cursor-grab select-none border-dashed',
+                editing && 'cursor-grab select-none rounded-xl border border-dashed bg-card p-3',
                 editing && (isTarget ? 'border-solid border-foreground' : 'border-muted-foreground/50'),
                 drag.draggedId === widget.id && 'cursor-grabbing opacity-40',
               )}
@@ -156,7 +204,7 @@ export function WidgetGrid({ widgets, editing, onChange }: WidgetGridProps) {
                 </div>
               )}
               <div inert={editing}>
-                <WidgetBody info={info} />
+                <WidgetBody info={info} surfaceStyle={surfaceStyle} />
               </div>
             </section>
           );

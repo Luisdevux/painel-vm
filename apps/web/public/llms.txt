@@ -15,7 +15,7 @@
 - [Git & CI/CD](/docs/cicd.md): Repositórios Git e Webhooks HMAC; Atualização do próprio painel
 - [Host Linux](/docs/host.md): Firewall UFW, SSH e Fail2ban; Serviços, Pacotes e Manutenção; Hub Minecraft
 - [Problemas Comuns](/docs/problems.md): OOMKilled (Memória insuficiente); CrashLoopBackOff; ImagePullBackOff / ErrImagePull; 502 Bad Gateway / Erro DNS
-- [Sobre o Painel](/docs/panel.md): PIN, Owners e Auditoria; Visão Geral e Menu Lateral personalizáveis; Acesso por agentes (llms.txt e WebMCP)
+- [Sobre o Painel](/docs/panel.md): PIN, Owners e Auditoria; Aparência, Temas e Visão Geral personalizáveis; Acesso por agentes (llms.txt e WebMCP)
 
 ## Consultas Somente Leitura
 

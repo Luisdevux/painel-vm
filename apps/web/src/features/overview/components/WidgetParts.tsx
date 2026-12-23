@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { useTheme } from '@/app/providers/ThemeProvider';
 import { InfoTip } from '@/components/ui/info-tip';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/core/utils/cn';
@@ -26,12 +27,21 @@ export function usageTone(percent: number): Tone | undefined {
 }
 
 export function Bar({ percent, tone }: { percent: number; tone?: Tone }) {
+  const { appearance } = useTheme();
+  const isClassic = appearance.surfaceStyle === 'classic';
+  const isCompact = appearance.surfaceStyle === 'compact';
   return (
-    <div aria-hidden="true" className="h-[4px] overflow-hidden rounded-full bg-border">
+    <div
+      aria-hidden="true"
+      className={cn(
+        'overflow-hidden rounded-full bg-border',
+        isClassic ? 'h-2' : isCompact ? 'h-[3px]' : 'h-[4px]',
+      )}
+    >
       <div
         className={cn(
           'h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none',
-          tone ? DOT[tone] : 'bg-foreground/80',
+          tone ? DOT[tone] : isClassic ? 'bg-primary' : 'bg-foreground/80',
         )}
         style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
       />
@@ -48,14 +58,31 @@ interface MetricProps {
 }
 
 export function Metric({ value, percent, tone, line1, line2 }: MetricProps) {
+  const { appearance } = useTheme();
+  const style = appearance.surfaceStyle;
   return (
-    <div className="flex flex-col gap-2">
-      <div className="font-mono text-[26px] font-semibold leading-[1.1] tracking-[-0.02em] tabular-nums">
+    <div className={cn('flex flex-col', style === 'compact' ? 'gap-1.5' : 'gap-2')}>
+      <div
+        className={cn(
+          'font-mono font-semibold leading-[1.1] tracking-[-0.02em] tabular-nums',
+          style === 'minimal'
+            ? 'text-[30px]'
+            : style === 'compact'
+              ? 'text-[22px]'
+              : 'text-[26px]',
+        )}
+      >
         {value}
       </div>
       <Bar percent={percent} tone={tone} />
-      <div className="text-xs text-foreground/80">{line1}</div>
-      {line2 && <div className="text-xs text-muted-foreground">{line2}</div>}
+      <div className={cn('text-foreground/80', style === 'compact' ? 'text-[11px]' : 'text-xs')}>
+        {line1}
+      </div>
+      {line2 && (
+        <div className={cn('text-muted-foreground', style === 'compact' ? 'text-[11px]' : 'text-xs')}>
+          {line2}
+        </div>
+      )}
     </div>
   );
 }
@@ -135,12 +162,20 @@ interface RowsProps {
 }
 
 export function Rows({ rows, more, limit = 6 }: RowsProps) {
+  const { appearance } = useTheme();
+  const isCompact = appearance.surfaceStyle === 'compact';
   const hidden = rows.length - limit;
   return (
     <>
       <ul>
         {rows.slice(0, limit).map((row) => (
-          <li key={row.key ?? row.name} className="flex items-center gap-2.5 border-b border-border/60 py-2.5 text-xs last:border-b-0">
+          <li
+            key={row.key ?? row.name}
+            className={cn(
+              'flex items-center gap-2.5 border-b border-border/60 text-xs last:border-b-0',
+              isCompact ? 'py-1.5' : 'py-2.5',
+            )}
+          >
             <span aria-hidden="true" className={cn('h-2 w-2 shrink-0 rounded-full', DOT[row.tone])} />
             <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
               <span className="flex min-w-0 max-w-full flex-[0_1_180px] items-center gap-1 font-medium">

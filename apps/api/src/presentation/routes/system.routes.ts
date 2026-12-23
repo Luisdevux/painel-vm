@@ -19,8 +19,10 @@ import {
   SidebarLayoutSchema,
   SystemStatusSchema,
   UpdatePanelPreferencesBodySchema,
+  UserAppearanceResponseSchema,
 } from '@vmcontrol/shared';
 import type { AuditService } from '../../application/audit/audit.service.js';
+import type { AppearanceService } from '../../application/system/appearance.service.js';
 import type { OverviewLayoutService } from '../../application/system/overview-layout.service.js';
 import type { PanelConfigTransferService } from '../../application/system/panel-config-transfer.service.js';
 import type { PanelDatabaseService } from '../../application/system/panel-database.service.js';
@@ -39,6 +41,7 @@ export interface SystemRoutesDeps {
   configTransfer: PanelConfigTransferService;
   overviewLayout: OverviewLayoutService;
   sidebarLayout: SidebarLayoutService;
+  appearance: AppearanceService;
   audit: AuditService;
 }
 
@@ -78,6 +81,23 @@ export async function registerSystemRoutes(
     '/api/system/sidebar-layout',
     { schema: { body: SidebarLayoutSchema, response: { 200: SidebarLayoutSchema } } },
     async (request) => deps.sidebarLayout.save(request.actor!.email, request.body),
+  );
+
+  typed.get(
+    '/api/system/appearance',
+    { schema: { response: { 200: UserAppearanceResponseSchema } } },
+    async (request) => deps.appearance.get(request.actor!.email),
+  );
+
+  typed.put(
+    '/api/system/appearance',
+    {
+      schema: {
+        body: UserAppearanceResponseSchema,
+        response: { 200: UserAppearanceResponseSchema },
+      },
+    },
+    async (request) => deps.appearance.save(request.actor!.email, request.body),
   );
 
   typed.get(

@@ -24,11 +24,11 @@ export const panelTopic: DocTopic = {
     },
     {
       id: 'customization',
-      title: 'Visão Geral e Menu Lateral personalizáveis',
+      title: 'Aparência, Temas e Visão Geral personalizáveis',
       blocks: [
         {
           type: 'text',
-          text: 'Na [Visão Geral](/), clique em **Personalizar** para reordenar, redimensionar (`P`/`M`/`G`) ou escolher os widgets exibidos. Em [Configurações](/settings), use a aba **Menu Lateral** para ocultar grupos não utilizados (eles continuam acessíveis pelo `Ctrl+K`).',
+          text: 'Na [Visão Geral](/), clique em **Temas & Estilo** para escolher entre 7 paletas de cores (claro e escuro), 5 estilos visuais (`Cards`, `Clássico VM Control`, `Minimalista`, `Vidro` e `Compacto NOC`), 3 raios de borda e 5 presets prontos de layout. Clique em **Personalizar** para reordenar, redimensionar (`P`/`M`/`G`) ou escolher os widgets exibidos. As mesmas opções também estão em [Configurações](/settings) na aba **Aparência & Temas**, junto da aba **Menu Lateral** para ocultar grupos não utilizados (acessíveis pelo `Ctrl+K`).',
         },
       ],
     },

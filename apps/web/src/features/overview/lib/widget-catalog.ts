@@ -27,6 +27,7 @@ export const WIDGET_SECTIONS: ReadonlyArray<WidgetSection> = [
       {
         name: 'Resumo',
         widgets: [
+          { id: 'saude-rapida', label: 'Saúde rápida', title: 'Saúde rápida', path: '/monitoring', sizes: [4] },
           { id: 'saude', label: 'Saúde do servidor', title: 'Saúde do servidor', path: '/monitoring', sizes: [2, 4] },
           { id: 'servicos', label: 'Serviços principais', title: 'Serviços principais', path: '/host/services', sizes: [2, 4] },
           { id: 'atalhos', label: 'Atalhos rápidos', title: 'Atalhos rápidos', path: '/deploy', sizes: [2, 4] },
@@ -56,6 +57,7 @@ export const WIDGET_SECTIONS: ReadonlyArray<WidgetSection> = [
           { id: 'oracle', label: 'Custos OCI', title: 'Oracle Cloud (custos)', path: '/oracle', sizes: [2, 4] },
           { id: 'projecao', label: 'Projeção OCI', title: 'Projeção do mês (OCI)', path: '/oracle', sizes: [1, 2], metric: true },
           { id: 'auditoria', label: 'Auditoria', title: 'Auditoria recente', path: '/audit', sizes: [2, 4] },
+          { id: 'pacotes', label: 'Pacotes APT', title: 'Pacotes APT', path: '/host/packages', sizes: [1, 2], metric: true },
         ],
       },
       {
@@ -91,6 +93,7 @@ export const WIDGET_SECTIONS: ReadonlyArray<WidgetSection> = [
           { id: 'bancos', label: 'Bancos de dados', title: 'Bancos descobertos', path: '/databases', sizes: [2, 4] },
           { id: 'garage', label: 'Garage S3', title: 'Servidores Garage', path: '/buckets', sizes: [2, 4] },
           { id: 'buckets', label: 'Conexões S3', title: 'Buckets conectados', path: '/buckets', sizes: [1, 2], metric: true },
+          { id: 'backups', label: 'Backups S3/R2', title: 'Backups S3/R2', path: '/backups', sizes: [2, 4] },
         ],
       },
     ],
@@ -98,6 +101,7 @@ export const WIDGET_SECTIONS: ReadonlyArray<WidgetSection> = [
 ];
 
 export type WidgetId =
+  | 'saude-rapida'
   | 'saude'
   | 'servicos'
   | 'atalhos'
@@ -112,6 +116,7 @@ export type WidgetId =
   | 'oracle'
   | 'projecao'
   | 'auditoria'
+  | 'pacotes'
   | 'tunel'
   | 'rotas'
   | 'projetos'
@@ -121,7 +126,8 @@ export type WidgetId =
   | 'git'
   | 'bancos'
   | 'garage'
-  | 'buckets';
+  | 'buckets'
+  | 'backups';
 
 const ALL_WIDGETS: WidgetInfo[] = WIDGET_SECTIONS.flatMap((s) => s.tabs.flatMap((t) => t.widgets));
 

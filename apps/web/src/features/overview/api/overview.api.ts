@@ -15,6 +15,7 @@ import type {
   PanelPreferences,
   SystemStatus,
   UpdatePanelPreferencesBody,
+  UserAppearanceResponse,
 } from '@vmcontrol/shared';
 import { apiClient } from '@/core/api/api-client';
 
@@ -48,4 +49,7 @@ export const overviewApi = {
   getLayout: () => apiClient.get<OverviewLayout>('/api/system/overview-layout'),
   saveLayout: (layout: OverviewLayout) =>
     apiClient.put<OverviewLayout>('/api/system/overview-layout', layout),
+  getAppearance: () => apiClient.get<UserAppearanceResponse>('/api/system/appearance'),
+  saveAppearance: (body: UserAppearanceResponse) =>
+    apiClient.put<UserAppearanceResponse>('/api/system/appearance', body),
 };

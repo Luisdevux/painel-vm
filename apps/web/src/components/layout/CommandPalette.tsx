@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { Lock, Moon, Palette, ShieldCheck, Sun } from 'lucide-react';
 import {
   CommandDialog,
   CommandEmpty,
@@ -94,6 +94,10 @@ export function CommandPalette({
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             <span>Alternar para tema {theme === 'dark' ? 'claro' : 'escuro'}</span>
+          </CommandItem>
+          <CommandItem onSelect={() => go('/settings?tab=appearance')}>
+            <Palette className="h-4 w-4" />
+            <span>Personalizar temas, cores e aparência</span>
           </CommandItem>
         </CommandGroup>
 

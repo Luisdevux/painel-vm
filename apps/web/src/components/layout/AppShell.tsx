@@ -33,6 +33,7 @@ import { dockerApi } from '@/features/docker/api/docker.api';
 import { useAlertsOverview } from '@/features/monitoring/hooks/use-monitoring';
 import { useLatestMetrics, useSystemStatus } from '@/features/overview/hooks/use-overview';
 import { AgentAccess } from '@/features/agents/components/AgentAccess';
+import { AppearanceSync } from './AppearanceSync';
 import { CommandPalette } from './CommandPalette';
 import { NAV_SECTIONS } from './navigation';
 import { SidebarNav } from './SidebarNav';
@@ -462,6 +463,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </main>
       </div>
 
+      <AppearanceSync />
       <AgentAccess />
       <CommandPalette
         open={commandOpen}

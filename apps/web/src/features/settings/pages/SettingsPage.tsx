@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
@@ -15,6 +15,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  Palette,
   Pencil,
   Plus,
   RotateCcw,
@@ -68,6 +69,7 @@ import {
 import { snippetsApi } from '../api/snippets.api';
 import { PanelConfigTransferTab } from '../components/PanelConfigTransferTab';
 import { PanelDatabaseTab } from '../components/PanelDatabaseTab';
+import { SettingsAppearanceTab } from '../components/SettingsAppearanceTab';
 import { SettingsSidebarTab } from '../components/SettingsSidebarTab';
 
 const COMMON_TIMEZONES = [
@@ -89,7 +91,21 @@ const SUDO_TTL_OPTIONS = [
 
 const RETENTION_OPTIONS = [7, 14, 30, 60, 90];
 
+const VALID_SETTINGS_TABS = new Set([
+  'account',
+  'users',
+  'preferences',
+  'appearance',
+  'database',
+  'config-backup',
+  'sidebar',
+  'snippets',
+]);
+
 export function SettingsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab') ?? 'account';
+  const activeTab = VALID_SETTINGS_TABS.has(requestedTab) ? requestedTab : 'account';
   const qc = useQueryClient();
   const confirm = useConfirm();
   const { requestSudo, lockSudo } = useSudo();
@@ -406,7 +422,16 @@ export function SettingsPage() {
         description="Gerencie seu PIN pessoal, usuários autorizados (Zero Trust), preferências globais e snippets."
       />
 
-      <Tabs defaultValue="account" className="space-y-4">
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => {
+          const next = new URLSearchParams(searchParams);
+          if (value === 'account') next.delete('tab');
+          else next.set('tab', value);
+          setSearchParams(next, { replace: true });
+        }}
+        className="space-y-4"
+      >
         <TabsList>
           <TabsTrigger value="account" className="gap-1.5">
             <KeyRound className="h-3.5 w-3.5" /> Minha Conta & PIN
@@ -421,6 +446,9 @@ export function SettingsPage() {
           </TabsTrigger>
           <TabsTrigger value="preferences" className="gap-1.5">
             <SlidersHorizontal className="h-3.5 w-3.5" /> Preferências
+          </TabsTrigger>
+          <TabsTrigger value="appearance" className="gap-1.5">
+            <Palette className="h-3.5 w-3.5" /> Aparência & Temas
           </TabsTrigger>
           <TabsTrigger value="database" className="gap-1.5">
             <Database className="h-3.5 w-3.5" /> Banco do Painel
@@ -1491,6 +1519,10 @@ export function SettingsPage() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+        {/* ABA: APARÊNCIA & TEMAS */}
+        <TabsContent value="appearance">
+          <SettingsAppearanceTab />
         </TabsContent>
         {/* ABA 5: BANCO DE DADOS DO PAINEL (MONGODB) */}
         <TabsContent value="database">
