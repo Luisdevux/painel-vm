@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BarChart3,
   Cloud,
+  FileJson,
   Globe,
   KeyRound,
   Lock,
@@ -33,6 +34,7 @@ import { monitoringApi } from '../api/monitoring.api';
 import { useCloudflareStatus } from '../hooks/use-monitoring';
 import { CloudflareAccessTab } from './CloudflareAccessTab';
 import { CloudflareAnalyticsTab } from './CloudflareAnalyticsTab';
+import { CloudflareBlueprintPanel } from './CloudflareBlueprintPanel';
 import { CloudflareEdgeControlTab } from './CloudflareEdgeControlTab';
 
 export function CloudflareTunnelPanel() {
@@ -40,7 +42,7 @@ export function CloudflareTunnelPanel() {
   const confirm = useConfirm();
   const { data, isLoading, isError, error, refetch, isFetching } = useCloudflareStatus();
   const [activeSection, setActiveSection] = useState<
-    'status' | 'analytics' | 'routes' | 'dns' | 'access' | 'edge' | 'config'
+    'status' | 'analytics' | 'routes' | 'dns' | 'access' | 'edge' | 'blueprint' | 'config'
   >('status');
   const [showLogs, setShowLogs] = useState(false);
 
@@ -255,6 +257,7 @@ export function CloudflareTunnelPanel() {
               { id: 'dns', label: `DNS Records (${dnsQuery.data?.records.length ?? 0})`, icon: Globe },
               { id: 'access', label: 'Access (Zero Trust)', icon: Lock },
               { id: 'edge', label: 'Cache, SSL & Firewall', icon: Shield },
+              { id: 'blueprint', label: 'Blueprint / Clonar', icon: FileJson },
               { id: 'config', label: 'Config API', icon: KeyRound },
             ] as const
           ).map((sec) => {
@@ -638,6 +641,14 @@ export function CloudflareTunnelPanel() {
         {/* CACHE, SSL/TLS & FIREWALL NA BORDA */}
         {activeSection === 'edge' && (
           <CloudflareEdgeControlTab apiConfigured={apiConfigured} />
+        )}
+
+        {/* BLUEPRINT / CLONAR JSON */}
+        {activeSection === 'blueprint' && (
+          <CloudflareBlueprintPanel
+            apiConfigured={apiConfigured}
+            zoneName={apiConfigQuery.data?.zoneName ?? ''}
+          />
         )}
 
         {/* CONFIG API CLOUDFLARE */}

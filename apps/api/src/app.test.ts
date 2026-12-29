@@ -1745,5 +1745,29 @@ describe('API Integration (Fase 1)', () => {
     });
     expect(blockedModel.statusCode).toBe(403);
     expect(blockedModel.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
+
+    const blockedCfBlueprintImport = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/monitoring/cloudflare/api/blueprint/import',
+      payload: {
+        blueprint: {
+          schemaVersion: 1,
+          exportedAt: new Date().toISOString(),
+          templatized: true,
+          sourceDomainHint: null,
+          tunnel: { routes: [], catchAllService: 'http_status:404', warpRoutingEnabled: null },
+          dnsRecords: [],
+          zoneSettings: null,
+          accessApps: [],
+          firewallRules: [],
+          wafRules: [],
+          warnings: [],
+        },
+        mode: 'merge',
+        sections: ['tunnelRoutes'],
+      },
+    });
+    expect(blockedCfBlueprintImport.statusCode).toBe(403);
+    expect(blockedCfBlueprintImport.json()).toMatchObject({ code: 'SUDO_REQUIRED' });
   });
 });

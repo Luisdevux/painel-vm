@@ -423,6 +423,159 @@ export const CreateCloudflareFirewallRuleBodySchema = z.object({
   notes: z.string().trim().max(200).default(''),
 });
 
+// --- Cloudflare Blueprint (Export / Preview / Import JSON) ---
+export const CloudflareBlueprintSectionSchema = z.enum([
+  'tunnelRoutes',
+  'dnsRecords',
+  'zoneSettings',
+  'accessApps',
+  'firewallRules',
+  'wafRules',
+]);
+
+export const CloudflareBlueprintTunnelRouteSchema = z.object({
+  hostname: z.string().trim().min(1).max(255),
+  service: z.string().trim().min(1).max(300),
+  path: z.string().trim().max(200).optional(),
+  originRequest: z.record(z.unknown()).optional(),
+});
+
+export const CloudflareBlueprintDnsRecordSchema = z.object({
+  type: z.string().trim().min(1).max(16),
+  name: z.string().trim().min(1).max(255),
+  content: z.string().trim().min(1).max(2048),
+  proxied: z.boolean().default(false),
+  ttl: z.number().int().min(1).max(86400).default(1),
+  isTunnelCname: z.boolean().default(false),
+});
+
+export const CloudflareBlueprintZoneSettingsSchema = z.object({
+  ssl: CloudflareSslModeSchema.optional(),
+  alwaysUseHttps: z.boolean().optional(),
+  securityLevel: CloudflareSecurityLevelSchema.optional(),
+  http3: z.boolean().optional(),
+  brotli: z.boolean().optional(),
+  minTlsVersion: z.enum(['1.0', '1.1', '1.2', '1.3']).optional(),
+  automaticHttpsRewrites: z.boolean().optional(),
+  tls13: z.string().optional(),
+  zeroRtt: z.boolean().optional(),
+  alwaysOnline: z.boolean().optional(),
+  browserCacheTtl: z.number().int().nonnegative().optional(),
+});
+
+export const CloudflareBlueprintAccessAppSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  domain: z.string().trim().min(1).max(255),
+  type: z.string().default('self_hosted'),
+  sessionDuration: z.string().default('24h'),
+  isPanelApp: z.boolean().default(false),
+  allowedEmails: z.array(z.string()).default([]),
+  allowedEmailDomains: z.array(z.string()).default([]),
+});
+
+export const CloudflareBlueprintFirewallRuleSchema = z.object({
+  mode: z.string().trim().min(1).max(40),
+  target: z.string().trim().min(1).max(32),
+  value: z.string().trim().min(1).max(128),
+  notes: z.string().max(200).default(''),
+});
+
+export const CloudflareBlueprintWafRuleSchema = z.object({
+  description: z.string().max(200).default(''),
+  expression: z.string().min(1).max(4096),
+  action: z.string().min(1).max(64),
+  enabled: z.boolean().default(true),
+});
+
+export const CloudflareBlueprintSchema = z.object({
+  schemaVersion: z.literal(1),
+  exportedAt: z.string(),
+  templatized: z.boolean(),
+  sourceDomainHint: z.string().nullable(),
+  tunnel: z.object({
+    routes: z.array(CloudflareBlueprintTunnelRouteSchema),
+    catchAllService: z.string().default('http_status:404'),
+    warpRoutingEnabled: z.boolean().nullable().default(null),
+  }),
+  dnsRecords: z.array(CloudflareBlueprintDnsRecordSchema),
+  zoneSettings: CloudflareBlueprintZoneSettingsSchema.nullable(),
+  accessApps: z.array(CloudflareBlueprintAccessAppSchema),
+  firewallRules: z.array(CloudflareBlueprintFirewallRuleSchema),
+  wafRules: z.array(CloudflareBlueprintWafRuleSchema),
+  warnings: z.array(z.string()).default([]),
+});
+
+export const ExportCloudflareBlueprintBodySchema = z.object({
+  templatizeDomain: z.boolean().default(true),
+  anonymizeEmails: z.boolean().default(true),
+});
+
+export const ExportCloudflareBlueprintResponseSchema = z.object({
+  fileName: z.string(),
+  blueprint: CloudflareBlueprintSchema,
+});
+
+export const PreviewCloudflareBlueprintBodySchema = z.object({
+  blueprint: CloudflareBlueprintSchema,
+  targetDomain: z.string().trim().max(150).optional(),
+  ownerEmail: z.string().trim().email().optional(),
+});
+
+export const PreviewCloudflareBlueprintResponseSchema = z.object({
+  resolvedDomain: z.string(),
+  resolvedTunnelTarget: z.string(),
+  resolvedOwnerEmail: z.string(),
+  counts: z.object({
+    tunnelRoutes: z.number().int().nonnegative(),
+    dnsRecords: z.number().int().nonnegative(),
+    zoneSettingsFields: z.number().int().nonnegative(),
+    accessApps: z.number().int().nonnegative(),
+    firewallRules: z.number().int().nonnegative(),
+    wafRules: z.number().int().nonnegative(),
+  }),
+  tunnelRoutes: z.array(CloudflareBlueprintTunnelRouteSchema),
+  dnsRecords: z.array(CloudflareBlueprintDnsRecordSchema),
+  zoneSettings: CloudflareBlueprintZoneSettingsSchema.nullable(),
+  accessApps: z.array(CloudflareBlueprintAccessAppSchema),
+  firewallRules: z.array(CloudflareBlueprintFirewallRuleSchema),
+  wafRules: z.array(CloudflareBlueprintWafRuleSchema),
+  warnings: z.array(z.string()),
+});
+
+export const ImportCloudflareBlueprintBodySchema = z.object({
+  blueprint: CloudflareBlueprintSchema,
+  targetDomain: z.string().trim().max(150).optional(),
+  ownerEmail: z.string().trim().email().optional(),
+  mode: z.enum(['merge', 'replace']).default('merge'),
+  sections: z.array(CloudflareBlueprintSectionSchema).min(1),
+});
+
+export const ImportCloudflareBlueprintResultSchema = z.object({
+  ok: z.boolean(),
+  resolvedDomain: z.string(),
+  resolvedTunnelTarget: z.string(),
+  summary: z.object({
+    tunnelRoutesApplied: z.number().int().nonnegative(),
+    dnsCreated: z.number().int().nonnegative(),
+    dnsSkipped: z.number().int().nonnegative(),
+    zoneSettingsUpdated: z.number().int().nonnegative(),
+    accessAppsApplied: z.number().int().nonnegative(),
+    firewallCreated: z.number().int().nonnegative(),
+    firewallSkipped: z.number().int().nonnegative(),
+    wafApplied: z.number().int().nonnegative(),
+  }),
+  createdAccessAuds: z.array(
+    z.object({
+      name: z.string(),
+      domain: z.string(),
+      aud: z.string(),
+      isPanelApp: z.boolean(),
+    }),
+  ),
+  warnings: z.array(z.string()),
+  errors: z.array(z.string()),
+});
+
 export type DiskMount = z.infer<typeof DiskMountSchema>;
 export type DiskDirectoryUsage = z.infer<typeof DiskDirectoryUsageSchema>;
 export type ContainerImageItem = z.infer<typeof ContainerImageItemSchema>;
@@ -474,3 +627,17 @@ export type CloudflareFirewallRuleTarget = z.infer<typeof CloudflareFirewallRule
 export type CloudflareFirewallRule = z.infer<typeof CloudflareFirewallRuleSchema>;
 export type CloudflareFirewallRulesResponse = z.infer<typeof CloudflareFirewallRulesResponseSchema>;
 export type CreateCloudflareFirewallRuleBody = z.infer<typeof CreateCloudflareFirewallRuleBodySchema>;
+export type CloudflareBlueprintSection = z.infer<typeof CloudflareBlueprintSectionSchema>;
+export type CloudflareBlueprintTunnelRoute = z.infer<typeof CloudflareBlueprintTunnelRouteSchema>;
+export type CloudflareBlueprintDnsRecord = z.infer<typeof CloudflareBlueprintDnsRecordSchema>;
+export type CloudflareBlueprintZoneSettings = z.infer<typeof CloudflareBlueprintZoneSettingsSchema>;
+export type CloudflareBlueprintAccessApp = z.infer<typeof CloudflareBlueprintAccessAppSchema>;
+export type CloudflareBlueprintFirewallRule = z.infer<typeof CloudflareBlueprintFirewallRuleSchema>;
+export type CloudflareBlueprintWafRule = z.infer<typeof CloudflareBlueprintWafRuleSchema>;
+export type CloudflareBlueprint = z.infer<typeof CloudflareBlueprintSchema>;
+export type ExportCloudflareBlueprintBody = z.infer<typeof ExportCloudflareBlueprintBodySchema>;
+export type ExportCloudflareBlueprintResponse = z.infer<typeof ExportCloudflareBlueprintResponseSchema>;
+export type PreviewCloudflareBlueprintBody = z.infer<typeof PreviewCloudflareBlueprintBodySchema>;
+export type PreviewCloudflareBlueprintResponse = z.infer<typeof PreviewCloudflareBlueprintResponseSchema>;
+export type ImportCloudflareBlueprintBody = z.infer<typeof ImportCloudflareBlueprintBodySchema>;
+export type ImportCloudflareBlueprintResult = z.infer<typeof ImportCloudflareBlueprintResultSchema>;

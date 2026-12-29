@@ -353,4 +353,263 @@ describe('CloudflareApiService — Access (Account + Zone + Reusable Policies)',
       { email: { email: 'new@example.com' } },
     ]);
   });
+
+  it('exporta Blueprint JSON sanitizado com placeholders e tolera erro 403 parcial em Firewall/WAF', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith('/accounts/acc-111/cfd_tunnel/tun-222/configurations')) {
+          return cfJsonResponse(200, {
+            success: true,
+            result: {
+              config: {
+                ingress: [
+                  {
+                    hostname: 'status.example.com',
+                    service: 'http://vmcontrol:80',
+                    originRequest: { noTLSVerify: true },
+                  },
+                  { hostname: 'example.com', service: 'http://traefik:80' },
+                  { service: 'http_status:404' },
+                ],
+                'warp-routing': { enabled: true },
+              },
+            },
+          });
+        }
+        if (url.includes('/zones/zone-333/dns_records')) {
+          return cfJsonResponse(200, {
+            success: true,
+            result: [
+              {
+                id: 'dns-1',
+                type: 'CNAME',
+                name: 'status.example.com',
+                content: 'tun-222.cfargotunnel.com',
+                proxied: true,
+                ttl: 1,
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/zones/zone-333/settings')) {
+          return cfJsonResponse(200, {
+            success: true,
+            result: [
+              { id: 'ssl', value: 'strict' },
+              { id: 'always_use_https', value: 'on' },
+              { id: 'http3', value: 'on' },
+              { id: 'brotli', value: 'on' },
+              { id: 'min_tls_version', value: '1.2' },
+            ],
+          });
+        }
+        if (url.includes('/access/apps?per_page=100')) {
+          return cfJsonResponse(200, {
+            success: true,
+            result: [
+              {
+                id: 'app-1',
+                name: 'Painel Admin',
+                domain: 'panel.example.com',
+                aud: 'aud-segredo-123',
+                type: 'self_hosted',
+                session_duration: '24h',
+                policies: [
+                  {
+                    id: 'pol-1',
+                    decision: 'allow',
+                    include: [{ email: { email: 'dono@example.com' } }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        if (url.includes('/firewall/access_rules/rules')) {
+          return cfJsonResponse(403, {
+            success: false,
+            errors: [{ code: 10000, message: 'Authentication error' }],
+          });
+        }
+        if (url.includes('/rulesets/phases/http_request_firewall_custom/entrypoint')) {
+          return cfJsonResponse(403, {
+            success: false,
+            errors: [{ code: 10000, message: 'Authentication error' }],
+          });
+        }
+        return cfJsonResponse(404, { success: false, errors: [{ code: 404, message: 'not found' }] });
+      }),
+    );
+
+    const svc = new CloudflareApiService(createMockVault(BASE_CFG));
+    const res = await svc.exportBlueprint(
+      { templatizeDomain: true, anonymizeEmails: true },
+      'aud-segredo-123',
+      'https://panel.example.com',
+    );
+    const serialized = JSON.stringify(res.blueprint);
+    expect(serialized).not.toContain('cf-test-token-1234567890');
+    expect(serialized).not.toContain('acc-111');
+    expect(serialized).not.toContain('tun-222');
+    expect(serialized).not.toContain('zone-333');
+    expect(serialized).not.toContain('aud-segredo-123');
+    expect(serialized).not.toContain('dono@example.com');
+
+    expect(res.blueprint.tunnel.routes).toEqual([
+      {
+        hostname: 'status.{{DOMAIN}}',
+        service: 'http://vmcontrol:80',
+        originRequest: { noTLSVerify: true },
+      },
+      { hostname: '{{DOMAIN}}', service: 'http://traefik:80' },
+    ]);
+    expect(res.blueprint.tunnel.warpRoutingEnabled).toBe(true);
+    expect(res.blueprint.dnsRecords[0]).toMatchObject({
+      name: 'status.{{DOMAIN}}',
+      content: '{{TUNNEL_TARGET}}',
+      isTunnelCname: true,
+    });
+    expect(res.blueprint.zoneSettings).toMatchObject({
+      ssl: 'strict',
+      alwaysUseHttps: true,
+      http3: true,
+      brotli: true,
+    });
+    expect(res.blueprint.accessApps[0]).toMatchObject({
+      domain: 'panel.{{DOMAIN}}',
+      isPanelApp: true,
+      allowedEmails: ['{{OWNER_EMAIL}}'],
+    });
+    expect(res.blueprint.warnings.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('pré-visualiza e importa Blueprint resolvendo domínio, túnel e e-mail do destino', async () => {
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const body =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+        calls.push({ method, url, body });
+
+        if (method === 'GET' && url.endsWith('/cfd_tunnel/tun-222/configurations')) {
+          return cfJsonResponse(200, { success: true, result: { config: { ingress: [] } } });
+        }
+        if (method === 'PUT' && url.endsWith('/cfd_tunnel/tun-222/configurations')) {
+          return cfJsonResponse(200, { success: true, result: body });
+        }
+        if (method === 'GET' && url.includes('/dns_records')) {
+          return cfJsonResponse(200, { success: true, result: [] });
+        }
+        if (method === 'POST' && url.endsWith('/zones/zone-333/dns_records')) {
+          return cfJsonResponse(200, {
+            success: true,
+            result: { id: 'new-dns-1', ...body },
+          });
+        }
+        if (method === 'PATCH' && url.endsWith('/zones/zone-333/settings')) {
+          return cfJsonResponse(200, { success: true, result: [] });
+        }
+        if (method === 'GET' && url.includes('/access/apps?per_page=100')) {
+          return cfJsonResponse(200, { success: true, result: [] });
+        }
+        if (method === 'POST' && url.endsWith('/accounts/acc-111/access/apps')) {
+          return cfJsonResponse(200, {
+            success: true,
+            result: { id: 'app-new-1', aud: 'aud-new-xyz', ...body },
+          });
+        }
+        if (method === 'GET' && url.endsWith('/accounts/acc-111/access/apps/app-new-1/policies')) {
+          return cfJsonResponse(200, { success: true, result: [] });
+        }
+        if (method === 'POST' && url.endsWith('/accounts/acc-111/access/apps/app-new-1/policies')) {
+          return cfJsonResponse(200, { success: true, result: { id: 'pol-new-1' } });
+        }
+        if (method === 'GET' && url.endsWith('/accounts/acc-111/access/apps/app-new-1')) {
+          return cfJsonResponse(200, {
+            success: true,
+            result: { id: 'app-new-1', aud: 'aud-new-xyz', name: 'Painel Admin' },
+          });
+        }
+        return cfJsonResponse(404, { success: false, errors: [{ code: 404, message: 'not found' }] });
+      }),
+    );
+
+    const svc = new CloudflareApiService(createMockVault(BASE_CFG));
+    const blueprint = {
+      schemaVersion: 1 as const,
+      exportedAt: new Date().toISOString(),
+      templatized: true,
+      sourceDomainHint: null,
+      tunnel: {
+        routes: [{ hostname: 'status.{{DOMAIN}}', service: 'http://vmcontrol:80' }],
+        catchAllService: 'http_status:404',
+        warpRoutingEnabled: null,
+      },
+      dnsRecords: [
+        {
+          type: 'CNAME',
+          name: 'status.{{DOMAIN}}',
+          content: '{{TUNNEL_TARGET}}',
+          proxied: true,
+          ttl: 1,
+          isTunnelCname: true,
+        },
+      ],
+      zoneSettings: { ssl: 'strict' as const, alwaysUseHttps: true },
+      accessApps: [
+        {
+          name: 'Painel Admin',
+          domain: 'panel.{{DOMAIN}}',
+          type: 'self_hosted',
+          sessionDuration: '24h',
+          isPanelApp: true,
+          allowedEmails: ['{{OWNER_EMAIL}}'],
+          allowedEmailDomains: [],
+        },
+      ],
+      firewallRules: [],
+      wafRules: [],
+      warnings: [],
+    };
+
+    const preview = await svc.previewBlueprint({
+      blueprint,
+      targetDomain: 'amigo.org',
+      ownerEmail: 'amigo@email.com',
+    });
+    expect(preview.resolvedDomain).toBe('amigo.org');
+    expect(preview.tunnelRoutes[0]?.hostname).toBe('status.amigo.org');
+    expect(preview.dnsRecords[0]?.content).toBe('tun-222.cfargotunnel.com');
+    expect(preview.accessApps[0]?.allowedEmails).toEqual(['amigo@email.com']);
+
+    const imported = await svc.importBlueprint({
+      blueprint,
+      targetDomain: 'amigo.org',
+      ownerEmail: 'amigo@email.com',
+      mode: 'merge',
+      sections: ['tunnelRoutes', 'dnsRecords', 'zoneSettings', 'accessApps'],
+    });
+    expect(imported.ok).toBe(true);
+    expect(imported.summary).toMatchObject({
+      tunnelRoutesApplied: 1,
+      dnsCreated: 1,
+      zoneSettingsUpdated: 2,
+      accessAppsApplied: 1,
+    });
+    expect(imported.createdAccessAuds).toEqual([
+      {
+        name: 'Painel Admin',
+        domain: 'panel.amigo.org',
+        aud: 'aud-new-xyz',
+        isPanelApp: true,
+      },
+    ]);
+  });
 });

@@ -26,14 +26,20 @@ import type {
   DiskCleanupBody,
   DiskCleanupResult,
   DiskOverview,
+  ExportCloudflareBlueprintBody,
+  ExportCloudflareBlueprintResponse,
   HealthCheckDiscoverResponse,
   HealthCheckHistoryRange,
   HealthCheckHistoryResponse,
   HealthCheckListResponse,
   HealthCheckTargetView,
   ImageUpdatesOverview,
+  ImportCloudflareBlueprintBody,
+  ImportCloudflareBlueprintResult,
   MetricsHistoryResponse,
   MetricsRange,
+  PreviewCloudflareBlueprintBody,
+  PreviewCloudflareBlueprintResponse,
   PublishCloudflareAppBody,
   PublicStatusPageResponse,
   PurgeCloudflareCacheBody,
@@ -129,6 +135,21 @@ export const monitoringApi = {
   deleteCloudflareFirewallRule: (ruleId: string) =>
     apiClient.delete<{ ok: boolean }>(
       `/api/monitoring/cloudflare/api/firewall/rules/${encodeURIComponent(ruleId)}`,
+    ),
+  exportCloudflareBlueprint: (body: ExportCloudflareBlueprintBody) =>
+    apiClient.post<ExportCloudflareBlueprintResponse>(
+      '/api/monitoring/cloudflare/api/blueprint/export',
+      body,
+    ),
+  previewCloudflareBlueprint: (body: PreviewCloudflareBlueprintBody) =>
+    apiClient.post<PreviewCloudflareBlueprintResponse>(
+      '/api/monitoring/cloudflare/api/blueprint/preview',
+      body,
+    ),
+  importCloudflareBlueprint: (body: ImportCloudflareBlueprintBody) =>
+    apiClient.post<ImportCloudflareBlueprintResult>(
+      '/api/monitoring/cloudflare/api/blueprint/import',
+      body,
     ),
   getHealthChecks: () => apiClient.get<HealthCheckListResponse>('/api/monitoring/health-checks'),
   discoverHealthChecks: () =>

@@ -19,11 +19,17 @@ import {
   DiskCleanupBodySchema,
   DiskCleanupResultSchema,
   DiskOverviewSchema,
+  ExportCloudflareBlueprintBodySchema,
+  ExportCloudflareBlueprintResponseSchema,
   HealthCheckDiscoverResponseSchema,
   HealthCheckHistoryRangeSchema,
   HealthCheckHistoryResponseSchema,
   HealthCheckListResponseSchema,
   HealthCheckTargetViewSchema,
+  ImportCloudflareBlueprintBodySchema,
+  ImportCloudflareBlueprintResultSchema,
+  PreviewCloudflareBlueprintBodySchema,
+  PreviewCloudflareBlueprintResponseSchema,
   PublishCloudflareAppBodySchema,
   PublicStatusPageResponseSchema,
   PurgeCloudflareCacheBodySchema,
@@ -452,6 +458,83 @@ export async function registerMonitoringRoutes(
         ip: request.ip,
       });
       return { ok: true };
+    },
+  );
+
+  // --- CLOUDFLARE BLUEPRINT (EXPORT / PREVIEW / IMPORT JSON) ---
+  typed.post(
+    '/api/monitoring/cloudflare/api/blueprint/export',
+    {
+      schema: {
+        body: ExportCloudflareBlueprintBodySchema,
+        response: { 200: ExportCloudflareBlueprintResponseSchema },
+      },
+    },
+    async (request) => {
+      const exported = await deps.cloudflareApi.exportBlueprint(
+        request.body,
+        deps.env?.CF_ACCESS_AUD,
+        deps.env?.PUBLIC_ORIGIN,
+      );
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.blueprint.export',
+        resource: 'cloudflare-blueprint',
+        target: exported.fileName,
+        elevated: false,
+        status: 'success',
+        ip: request.ip,
+        metadata: {
+          templatized: exported.blueprint.templatized,
+          routes: exported.blueprint.tunnel.routes.length,
+          dns: exported.blueprint.dnsRecords.length,
+        },
+      });
+      return exported;
+    },
+  );
+
+  typed.post(
+    '/api/monitoring/cloudflare/api/blueprint/preview',
+    {
+      schema: {
+        body: PreviewCloudflareBlueprintBodySchema,
+        response: { 200: PreviewCloudflareBlueprintResponseSchema },
+      },
+    },
+    async (request) =>
+      deps.cloudflareApi.previewBlueprint(request.body, request.actor?.email ?? ''),
+  );
+
+  typed.post(
+    '/api/monitoring/cloudflare/api/blueprint/import',
+    {
+      preHandler: [requireOwnerMiddleware, requireSudoMiddleware],
+      schema: {
+        body: ImportCloudflareBlueprintBodySchema,
+        response: { 200: ImportCloudflareBlueprintResultSchema },
+      },
+    },
+    async (request) => {
+      const result = await deps.cloudflareApi.importBlueprint(
+        request.body,
+        request.actor?.email ?? '',
+      );
+      await deps.audit.record({
+        actorEmail: request.actor!.email,
+        action: 'cloudflare.blueprint.import',
+        resource: 'cloudflare-blueprint',
+        target: result.resolvedDomain,
+        elevated: true,
+        status: result.ok ? 'success' : 'error',
+        ip: request.ip,
+        metadata: {
+          mode: request.body.mode,
+          sections: request.body.sections,
+          summary: result.summary,
+        },
+      });
+      return result;
     },
   );
 
