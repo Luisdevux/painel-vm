@@ -12,9 +12,18 @@ import type {
   CloudflareApiConfigPublic,
   CloudflareBlueprint,
   CloudflareBlueprintAccessApp,
+  CloudflareBlueprintAccessPolicy,
+  CloudflareBlueprintCoverageItem,
   CloudflareBlueprintDnsRecord,
+  CloudflareBlueprintExtras,
   CloudflareBlueprintFirewallRule,
+  CloudflareBlueprintLockdown,
+  CloudflareBlueprintPageRule,
+  CloudflareBlueprintPrivateRoute,
+  CloudflareBlueprintRawZoneSetting,
+  CloudflareBlueprintRuleset,
   CloudflareBlueprintTunnelRoute,
+  CloudflareBlueprintUaRule,
   CloudflareBlueprintWafRule,
   CloudflareBlueprintZoneSettings,
   CloudflareDnsRecord,
@@ -1761,7 +1770,7 @@ export class CloudflareApiService {
     );
   }
 
-  // --- CLOUDFLARE BLUEPRINT (EXPORT / PREVIEW / IMPORT JSON) ---
+  // --- CLOUDFLARE BLUEPRINT (EXPORT / PREVIEW / IMPORT JSON — v2 FULL-COVERAGE) ---
   private async resolveSourceDomain(cfg: StoredCfConfig): Promise<string> {
     if (cfg.zoneName?.trim()) return cfg.zoneName.trim().toLowerCase();
     try {
@@ -1797,6 +1806,109 @@ export class CloudflareApiService {
     return out;
   }
 
+  private stripCloudflareIds(value: unknown): unknown {
+    const DROP_KEYS = new Set([
+      'id',
+      'uid',
+      'aud',
+      'ref',
+      'version',
+      'last_updated',
+      'created_at',
+      'updated_at',
+      'created_on',
+      'modified_on',
+      'zone_id',
+      'account_id',
+      'tunnel_id',
+    ]);
+    if (Array.isArray(value)) {
+      return value.map((item) => this.stripCloudflareIds(item));
+    }
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (DROP_KEYS.has(k)) continue;
+        out[k] = this.stripCloudflareIds(v);
+      }
+      return out;
+    }
+    return value;
+  }
+
+  private templatizeDeep<T>(
+    value: T,
+    sourceDomain: string,
+    shouldTemplatize: boolean,
+    anonymizeEmails: boolean,
+    myTunnelTarget: string,
+  ): T {
+    if (typeof value === 'string') {
+      let s: string = value;
+      if (shouldTemplatize && myTunnelTarget) {
+        const escTun = myTunnelTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        s = s.replace(new RegExp(escTun, 'gi'), '{{TUNNEL_TARGET}}');
+      }
+      if (shouldTemplatize && sourceDomain) {
+        s = this.templatizeDomainInText(s, sourceDomain);
+      }
+      return s as unknown as T;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) =>
+        this.templatizeDeep(item, sourceDomain, shouldTemplatize, anonymizeEmails, myTunnelTarget),
+      ) as unknown as T;
+    }
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (
+          anonymizeEmails &&
+          k === 'email' &&
+          v &&
+          typeof v === 'object' &&
+          'email' in (v as Record<string, unknown>)
+        ) {
+          out[k] = { email: '{{OWNER_EMAIL}}' };
+          continue;
+        }
+        out[k] = this.templatizeDeep(
+          v,
+          sourceDomain,
+          shouldTemplatize,
+          anonymizeEmails,
+          myTunnelTarget,
+        );
+      }
+      return out as T;
+    }
+    return value;
+  }
+
+  private resolveDeep<T>(
+    value: T,
+    targetDomain: string,
+    tunnelTarget: string,
+    ownerEmail: string,
+  ): T {
+    if (typeof value === 'string') {
+      return this.applyPlaceholders(value, targetDomain, tunnelTarget, ownerEmail) as unknown as T;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) =>
+        this.resolveDeep(item, targetDomain, tunnelTarget, ownerEmail),
+      ) as unknown as T;
+    }
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = this.resolveDeep(v, targetDomain, tunnelTarget, ownerEmail);
+      }
+      return out as T;
+    }
+    return value;
+  }
+
   private resolveBlueprintData(
     blueprint: CloudflareBlueprint,
     targetDomain: string,
@@ -1807,15 +1919,22 @@ export class CloudflareApiService {
     dnsRecords: CloudflareBlueprintDnsRecord[];
     accessApps: CloudflareBlueprintAccessApp[];
     firewallRules: CloudflareBlueprintFirewallRule[];
+    zoneLockdowns: CloudflareBlueprintLockdown[];
+    uaRules: CloudflareBlueprintUaRule[];
+    rulesets: CloudflareBlueprintRuleset[];
+    pageRules: CloudflareBlueprintPageRule[];
     wafRules: CloudflareBlueprintWafRule[];
+    extras: CloudflareBlueprintExtras | undefined;
   } {
     const r = (text: string) => this.applyPlaceholders(text, targetDomain, tunnelTarget, ownerEmail);
+    const rd = <T,>(v: T) => this.resolveDeep(v, targetDomain, tunnelTarget, ownerEmail);
+
     return {
       tunnelRoutes: blueprint.tunnel.routes.map((route) => ({
         hostname: r(route.hostname).trim().toLowerCase(),
         service: r(route.service).trim(),
         ...(route.path?.trim() ? { path: r(route.path).trim() } : {}),
-        ...(route.originRequest ? { originRequest: route.originRequest } : {}),
+        ...(route.originRequest ? { originRequest: rd(route.originRequest) } : {}),
       })),
       dnsRecords: blueprint.dnsRecords.map((rec) => ({
         type: rec.type.toUpperCase(),
@@ -1824,6 +1943,10 @@ export class CloudflareApiService {
         proxied: rec.proxied,
         ttl: rec.ttl,
         isTunnelCname: rec.isTunnelCname,
+        ...(rec.priority !== undefined ? { priority: rec.priority } : {}),
+        ...(rec.data ? { data: rd(rec.data) } : {}),
+        ...(rec.comment ? { comment: r(rec.comment) } : {}),
+        ...(rec.tags ? { tags: rec.tags } : {}),
       })),
       accessApps: blueprint.accessApps.map((app) => {
         const emails = Array.from(
@@ -1838,23 +1961,91 @@ export class CloudflareApiService {
           domain: r(app.domain).trim().toLowerCase(),
           allowedEmails: emails,
           allowedEmailDomains: app.allowedEmailDomains.map((d) => r(d).trim().toLowerCase()),
+          ...(app.selfHostedDomains
+            ? { selfHostedDomains: app.selfHostedDomains.map((d) => r(d).trim().toLowerCase()) }
+            : {}),
+          ...(app.options ? { options: rd(app.options) } : {}),
+          ...(app.policies
+            ? {
+                policies: app.policies.map((p) => ({
+                  ...p,
+                  include: rd(p.include),
+                  exclude: rd(p.exclude),
+                  require: rd(p.require),
+                })),
+              }
+            : {}),
         };
       }),
       firewallRules: blueprint.firewallRules.map((rule) => ({
         ...rule,
         notes: r(rule.notes),
       })),
+      zoneLockdowns: (blueprint.zoneLockdowns ?? []).map((l) => ({
+        ...l,
+        urls: l.urls.map((u) => r(u)),
+      })),
+      uaRules: blueprint.uaRules ?? [],
+      rulesets: (blueprint.rulesets ?? []).map((rs) => ({
+        ...rs,
+        rules: rd(rs.rules),
+      })),
+      pageRules: (blueprint.pageRules ?? []).map((pr) => ({
+        ...pr,
+        targets: rd(pr.targets),
+        actions: rd(pr.actions),
+      })),
       wafRules: blueprint.wafRules.map((rule) => ({
         ...rule,
         description: r(rule.description),
         expression: r(rule.expression),
       })),
+      extras: blueprint.extras ? rd(blueprint.extras) : undefined,
     };
   }
 
-  private countZoneSettingsFields(settings: CloudflareBlueprintZoneSettings | null): number {
-    if (!settings) return 0;
-    return Object.values(settings).filter((v) => v !== undefined).length;
+  private countZoneSettingsFields(blueprint: CloudflareBlueprint): number {
+    if (blueprint.zoneSettingsRaw && blueprint.zoneSettingsRaw.length > 0) {
+      return blueprint.zoneSettingsRaw.length;
+    }
+    if (!blueprint.zoneSettings) return 0;
+    return Object.values(blueprint.zoneSettings).filter((v) => v !== undefined).length;
+  }
+
+  private countExtras(extras: CloudflareBlueprintExtras | undefined): number {
+    if (!extras) return 0;
+    let total = 0;
+    if (extras.dnsSettings) total += 1;
+    if (extras.dnssecStatus) total += 1;
+    if (typeof extras.universalSslEnabled === 'boolean') total += 1;
+    if (extras.botManagement) total += 1;
+    if (extras.managedHeaders) {
+      total +=
+        extras.managedHeaders.requestHeaders.length +
+        extras.managedHeaders.responseHeaders.length;
+    }
+    if (extras.urlNormalization) total += 1;
+    total += extras.customPages?.length ?? 0;
+    if (extras.emailRouting) total += 1;
+    total += extras.workersRoutes?.length ?? 0;
+    total += extras.reusableAccessPolicies?.length ?? 0;
+    total += extras.accessGroups?.length ?? 0;
+    if (extras.zeroTrustOrg) total += 1;
+    return total;
+  }
+
+  private classifySettledError(
+    err: unknown,
+    requiredPermission: string,
+  ): { status: 'permission_missing' | 'not_available' | 'error'; note: string } {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (this.isPermissionError(err)) {
+      return { status: 'permission_missing', note: `Adicione "${requiredPermission}" no Token API` };
+    }
+    if (/HTTP 404|não encontrado|not found/i.test(msg)) {
+      return { status: 'not_available', note: 'Nenhuma configuração / recurso indisponível neste plano' };
+    }
+    return { status: 'error', note: msg };
   }
 
   async exportBlueprint(
@@ -1865,9 +2056,13 @@ export class CloudflareApiService {
     const cfg = await this.requireConfig();
     const sourceDomain = await this.resolveSourceDomain(cfg);
     const shouldTemplatize = Boolean(opts.templatizeDomain && sourceDomain);
+    const myTunnelTarget = `${cfg.tunnelId}.cfargotunnel.com`.toLowerCase();
     const t = (text: string) =>
       shouldTemplatize ? this.templatizeDomainInText(text, sourceDomain) : text;
+    const td = <T,>(val: T): T =>
+      this.templatizeDeep(val, sourceDomain, shouldTemplatize, opts.anonymizeEmails, myTunnelTarget);
     const warnings: string[] = [];
+    const coverage: CloudflareBlueprintCoverageItem[] = [];
 
     if (opts.templatizeDomain && !sourceDomain) {
       warnings.push(
@@ -1883,45 +2078,218 @@ export class CloudflareApiService {
           path?: string;
           originRequest?: Record<string, unknown>;
         }>;
+        originRequest?: Record<string, unknown>;
         'warp-routing'?: { enabled?: boolean };
       };
     };
-    type RawZoneSetting = { id: string; value: unknown };
-    type RawRuleset = {
-      rules?: Array<{
-        description?: string;
-        expression?: string;
-        action?: string;
-        enabled?: boolean;
-      }>;
+    type RawTeamnetRoute = {
+      network: string;
+      comment?: string;
+      tunnel_id?: string;
+      virtual_network_id?: string;
+    };
+    type RawDnsRecord = {
+      id: string;
+      type: string;
+      name: string;
+      content: string;
+      proxied?: boolean;
+      ttl: number;
+      priority?: number;
+      data?: Record<string, unknown>;
+      comment?: string;
+      tags?: string[];
+    };
+    type RawZoneSetting = { id: string; value: unknown; editable?: boolean };
+    type RawRulesetSummary = { id: string; kind?: string; phase?: string; name?: string; description?: string };
+    type RawRulesetDetail = {
+      phase?: string;
+      name?: string;
+      description?: string;
+      rules?: Array<Record<string, unknown>>;
+    };
+    type RawPageRule = {
+      targets?: Array<Record<string, unknown>>;
+      actions?: Array<Record<string, unknown>>;
+      priority?: number;
+      status?: string;
+    };
+    type RawLockdown = {
+      urls?: string[];
+      configurations?: Array<{ target: string; value: string }>;
+      description?: string;
+      paused?: boolean;
+    };
+    type RawUaRule = {
+      mode?: string;
+      configuration?: { value?: string };
+      description?: string;
+      paused?: boolean;
+    };
+    type RawManagedHeaders = {
+      managed_request_headers?: Array<{ id: string; enabled: boolean }>;
+      managed_response_headers?: Array<{ id: string; enabled: boolean }>;
+    };
+    type RawCustomPage = { id: string; url?: string | null; state?: string };
+    type RawEmailRouting = { enabled?: boolean };
+    type RawWorkerRoute = { pattern: string; script?: string };
+    type RawAccessGroup = {
+      name?: string;
+      include?: Array<Record<string, unknown>>;
+      exclude?: Array<Record<string, unknown>>;
+      require?: Array<Record<string, unknown>>;
     };
 
-    const [tunnelRes, dnsRes, settingsRes, accessRes, firewallRes, wafRes] =
-      await Promise.allSettled([
-        this.cfRequest<RawTunnelConfig>(
+    const fetchAllDnsRaw = async (): Promise<RawDnsRecord[]> => {
+      const all: RawDnsRecord[] = [];
+      for (let page = 1; page <= 10; page++) {
+        const items = await this.cfRequest<RawDnsRecord[]>(
           cfg,
           'GET',
-          `/accounts/${encodeURIComponent(cfg.accountId)}/cfd_tunnel/${encodeURIComponent(cfg.tunnelId)}/configurations`,
-        ),
-        this.listDnsRecords(),
-        this.cfRequest<RawZoneSetting[]>(
-          cfg,
-          'GET',
-          `/zones/${encodeURIComponent(cfg.zoneId)}/settings`,
-        ),
-        this.listAccessApps(panelAud, publicOrigin),
-        this.listFirewallRules(),
-        this.cfRequest<RawRuleset>(
-          cfg,
-          'GET',
-          `/zones/${encodeURIComponent(cfg.zoneId)}/rulesets/phases/http_request_firewall_custom/entrypoint`,
-        ),
-      ]);
+          `/zones/${encodeURIComponent(cfg.zoneId)}/dns_records?per_page=100&page=${page}`,
+        );
+        if (!Array.isArray(items) || items.length === 0) break;
+        all.push(...items);
+        if (items.length < 100) break;
+      }
+      return all;
+    };
 
-    // 1. Tunnel
+    const [
+      tunnelRes,
+      teamnetRes,
+      dnsRes,
+      dnsSettingsRes,
+      dnssecRes,
+      settingsRes,
+      universalSslRes,
+      rulesetsListRes,
+      pageRulesRes,
+      firewallRes,
+      lockdownsRes,
+      uaRulesRes,
+      accessRawRes,
+      reusablePoliciesRes,
+      accessGroupsRes,
+      ztOrgRes,
+      managedHeadersRes,
+      urlNormRes,
+      botMgmtRes,
+      customPagesRes,
+      emailRoutingRes,
+      emailRulesRes,
+      workersRoutesRes,
+    ] = await Promise.allSettled([
+      this.cfRequest<RawTunnelConfig>(
+        cfg,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/cfd_tunnel/${encodeURIComponent(cfg.tunnelId)}/configurations`,
+      ),
+      this.cfRequest<RawTeamnetRoute[]>(
+        cfg,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/teamnet/routes?per_page=100`,
+      ),
+      fetchAllDnsRaw(),
+      this.cfRequest<Record<string, unknown>>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/dns_settings`,
+      ),
+      this.cfRequest<{ status?: string }>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/dnssec`,
+      ),
+      this.cfRequest<RawZoneSetting[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/settings`,
+      ),
+      this.cfRequest<{ enabled?: boolean }>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/ssl/universal/settings`,
+      ),
+      this.cfRequest<RawRulesetSummary[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/rulesets`,
+      ),
+      this.cfRequest<RawPageRule[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/pagerules`,
+      ),
+      this.listFirewallRules(),
+      this.cfRequest<RawLockdown[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/firewall/lockdowns`,
+      ),
+      this.cfRequest<RawUaRule[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/firewall/ua_rules`,
+      ),
+      this.fetchAllAccessAppsRaw(cfg),
+      this.cfRequest<RawCfAccessPolicy[]>(
+        cfg,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/access/policies?per_page=100`,
+      ),
+      this.cfRequest<RawAccessGroup[]>(
+        cfg,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/access/groups?per_page=100`,
+      ),
+      this.cfRequest<Record<string, unknown>>(
+        cfg,
+        'GET',
+        `/accounts/${encodeURIComponent(cfg.accountId)}/access/organizations`,
+      ),
+      this.cfRequest<RawManagedHeaders>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/managed_headers`,
+      ),
+      this.cfRequest<Record<string, unknown>>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/url_normalization`,
+      ),
+      this.cfRequest<Record<string, unknown>>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/bot_management`,
+      ),
+      this.cfRequest<RawCustomPage[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/custom_pages`,
+      ),
+      this.cfRequest<RawEmailRouting>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/email/routing`,
+      ),
+      this.cfRequest<Array<Record<string, unknown>>>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/email/routing/rules`,
+      ),
+      this.cfRequest<RawWorkerRoute[]>(
+        cfg,
+        'GET',
+        `/zones/${encodeURIComponent(cfg.zoneId)}/workers/routes`,
+      ),
+    ]);
+
+    // 1. Tunnel config
     let tunnelRoutes: CloudflareBlueprintTunnelRoute[] = [];
     let catchAllService = 'http_status:404';
     let warpRoutingEnabled: boolean | null = null;
+    let globalOriginRequest: Record<string, unknown> | undefined;
     if (tunnelRes.status === 'fulfilled') {
       const ingress = tunnelRes.value?.config?.ingress ?? [];
       tunnelRoutes = ingress
@@ -1931,7 +2299,7 @@ export class CloudflareApiService {
           service: r.service.trim(),
           ...(r.path?.trim() ? { path: r.path.trim() } : {}),
           ...(r.originRequest && Object.keys(r.originRequest).length > 0
-            ? { originRequest: r.originRequest }
+            ? { originRequest: td(r.originRequest) }
             : {}),
         }));
       const catchAll = ingress.find((r) => !r.hostname);
@@ -1939,25 +2307,68 @@ export class CloudflareApiService {
       if (typeof tunnelRes.value?.config?.['warp-routing']?.enabled === 'boolean') {
         warpRoutingEnabled = tunnelRes.value.config['warp-routing']!.enabled!;
       }
+      if (
+        tunnelRes.value?.config?.originRequest &&
+        Object.keys(tunnelRes.value.config.originRequest).length > 0
+      ) {
+        globalOriginRequest = td(tunnelRes.value.config.originRequest);
+      }
+      coverage.push({
+        key: 'tunnel_config',
+        label: 'Rotas do Tunnel',
+        status: 'ok',
+        count: tunnelRoutes.length,
+      });
     } else {
-      warnings.push(
-        `Rotas do Tunnel não extraídas: ${tunnelRes.reason instanceof Error ? tunnelRes.reason.message : 'erro desconhecido'}`,
-      );
+      const info = this.classifySettledError(tunnelRes.reason, 'Account → Cloudflare Tunnel → Read');
+      coverage.push({
+        key: 'tunnel_config',
+        label: 'Rotas do Tunnel',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Account → Cloudflare Tunnel → Read',
+        note: info.note,
+      });
+      warnings.push(`Rotas do Tunnel: ${info.note}`);
     }
 
-    // 2. DNS
+    // 2. Private CIDR routes (teamnet)
+    let privateRoutes: CloudflareBlueprintPrivateRoute[] = [];
+    if (teamnetRes.status === 'fulfilled') {
+      privateRoutes = (teamnetRes.value ?? [])
+        .filter((r) => !r.tunnel_id || r.tunnel_id === cfg.tunnelId)
+        .map((r) => ({
+          network: r.network,
+          comment: r.comment ?? '',
+        }));
+      coverage.push({
+        key: 'teamnet_routes',
+        label: 'Rotas Privadas CIDR',
+        status: 'ok',
+        count: privateRoutes.length,
+      });
+    } else {
+      const info = this.classifySettledError(teamnetRes.reason, 'Account → Cloudflare Tunnel → Read');
+      coverage.push({
+        key: 'teamnet_routes',
+        label: 'Rotas Privadas CIDR',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Account → Cloudflare Tunnel → Read',
+        note: info.note,
+      });
+    }
+
+    // 3. DNS Records (todos os campos)
     let dnsRecords: CloudflareBlueprintDnsRecord[] = [];
     if (dnsRes.status === 'fulfilled') {
-      const myTunnelTarget = `${cfg.tunnelId}.cfargotunnel.com`.toLowerCase();
-      dnsRecords = dnsRes.value.records.map((rec) => {
+      dnsRecords = dnsRes.value.map((rec) => {
         const contentLower = rec.content.trim().toLowerCase();
         const isTunnelCname =
           rec.type.toUpperCase() === 'CNAME' &&
           (contentLower === myTunnelTarget || contentLower.endsWith('.cfargotunnel.com'));
         const content =
-          isTunnelCname && opts.templatizeDomain
-            ? '{{TUNNEL_TARGET}}'
-            : t(rec.content.trim());
+          isTunnelCname && opts.templatizeDomain ? '{{TUNNEL_TARGET}}' : t(rec.content.trim());
         return {
           type: rec.type.toUpperCase(),
           name: t(rec.name.trim().toLowerCase()),
@@ -1965,18 +2376,41 @@ export class CloudflareApiService {
           proxied: Boolean(rec.proxied),
           ttl: rec.ttl,
           isTunnelCname,
+          ...(rec.priority !== undefined ? { priority: rec.priority } : {}),
+          ...(rec.data && Object.keys(rec.data).length > 0 ? { data: td(rec.data) } : {}),
+          ...(rec.comment ? { comment: t(rec.comment) } : {}),
+          ...(rec.tags && rec.tags.length > 0 ? { tags: rec.tags } : {}),
         };
       });
+      coverage.push({
+        key: 'dns_records',
+        label: 'Registros DNS',
+        status: 'ok',
+        count: dnsRecords.length,
+      });
     } else {
-      warnings.push(
-        `Registros DNS não extraídos: ${dnsRes.reason instanceof Error ? dnsRes.reason.message : 'erro desconhecido'}`,
-      );
+      const info = this.classifySettledError(dnsRes.reason, 'Zone → DNS → Read');
+      coverage.push({
+        key: 'dns_records',
+        label: 'Registros DNS',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → DNS → Read',
+        note: info.note,
+      });
+      warnings.push(`DNS Records: ${info.note}`);
     }
 
-    // 3. Zone Settings
+    // 4. Zone Settings (TODAS as settings editáveis)
     let zoneSettings: CloudflareBlueprintZoneSettings | null = null;
+    let zoneSettingsRaw: CloudflareBlueprintRawZoneSetting[] = [];
     if (settingsRes.status === 'fulfilled') {
-      const byId = new Map((settingsRes.value ?? []).map((item) => [item.id, item.value]));
+      const items = settingsRes.value ?? [];
+      zoneSettingsRaw = items
+        .filter((item) => item.editable !== false && item.id !== 'development_mode')
+        .map((item) => ({ id: item.id, value: td(item.value) }));
+
+      const byId = new Map(items.map((item) => [item.id, item.value]));
       const validSsl: CloudflareSslMode[] = ['off', 'flexible', 'full', 'strict'];
       const validSec: CloudflareSecurityLevel[] = [
         'off',
@@ -2013,85 +2447,516 @@ export class CloudflareApiService {
           ? { browserCacheTtl: Math.round(cacheTtlRaw) }
           : {}),
       };
+      coverage.push({
+        key: 'zone_settings',
+        label: 'Zone Settings (todas editáveis)',
+        status: 'ok',
+        count: zoneSettingsRaw.length,
+      });
     } else {
-      warnings.push(
-        `Zone Settings não extraídos: ${settingsRes.reason instanceof Error ? settingsRes.reason.message : 'erro desconhecido'}`,
-      );
+      const info = this.classifySettledError(settingsRes.reason, 'Zone → Zone Settings → Read');
+      coverage.push({
+        key: 'zone_settings',
+        label: 'Zone Settings (todas editáveis)',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → Zone Settings → Read',
+        note: info.note,
+      });
+      warnings.push(`Zone Settings: ${info.note}`);
     }
 
-    // 4. Access Apps (nunca inclui AUD nem IDs da conta de origem)
-    let accessApps: CloudflareBlueprintAccessApp[] = [];
-    if (accessRes.status === 'fulfilled') {
-      if (accessRes.value.permissionError) {
-        warnings.push(`Access Zero Trust não extraído: ${accessRes.value.permissionError}`);
-      } else {
-        accessApps = accessRes.value.apps.map((app) => ({
-          name: app.name,
-          domain: t(app.domain.trim().toLowerCase()),
+    // 5. Universal SSL
+    let universalSslEnabled: boolean | null = null;
+    if (universalSslRes.status === 'fulfilled') {
+      universalSslEnabled =
+        typeof universalSslRes.value?.enabled === 'boolean'
+          ? universalSslRes.value.enabled
+          : null;
+      coverage.push({
+        key: 'universal_ssl',
+        label: 'Universal SSL',
+        status: 'ok',
+        count: universalSslEnabled === null ? 0 : 1,
+      });
+    } else {
+      const info = this.classifySettledError(
+        universalSslRes.reason,
+        'Zone → SSL and Certificates → Read',
+      );
+      coverage.push({
+        key: 'universal_ssl',
+        label: 'Universal SSL',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → SSL and Certificates → Read',
+        note: info.note,
+      });
+    }
+
+    // 6. Zone Rulesets (TODAS as fases: WAF, Redirect, Transform, Cache, Config, Rate Limit...)
+    const rulesets: CloudflareBlueprintRuleset[] = [];
+    let wafRules: CloudflareBlueprintWafRule[] = [];
+    if (rulesetsListRes.status === 'fulfilled') {
+      const zoneSets = (rulesetsListRes.value ?? []).filter((r) => r.kind === 'zone' && r.id);
+      const details = await Promise.allSettled(
+        zoneSets.map((rs) =>
+          this.cfRequest<RawRulesetDetail>(
+            cfg,
+            'GET',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/rulesets/${encodeURIComponent(rs.id)}`,
+          ),
+        ),
+      );
+      let totalRules = 0;
+      for (let i = 0; i < zoneSets.length; i++) {
+        const d = details[i]!;
+        if (d.status !== 'fulfilled') continue;
+        const phase = d.value?.phase || zoneSets[i]!.phase || '';
+        if (!phase) continue;
+        const cleanRules = (d.value?.rules ?? []).map((rule) =>
+          td(this.stripCloudflareIds(rule) as Record<string, unknown>),
+        );
+        totalRules += cleanRules.length;
+        if (cleanRules.length > 0) {
+          rulesets.push({
+            phase,
+            name: d.value?.name || zoneSets[i]!.name || phase,
+            description: d.value?.description || zoneSets[i]!.description || '',
+            rules: cleanRules,
+          });
+        }
+        if (phase === 'http_request_firewall_custom') {
+          wafRules = cleanRules
+            .filter((r) => Boolean(r.expression && r.action))
+            .map((r) => ({
+              description: String(r.description ?? ''),
+              expression: String(r.expression),
+              action: String(r.action),
+              enabled: r.enabled !== false,
+            }));
+        }
+      }
+      coverage.push({
+        key: 'rulesets',
+        label: 'Rulesets (WAF / Redirect / Cache / Transform)',
+        status: 'ok',
+        count: totalRules,
+        note: `${rulesets.length} fase(s) com regras`,
+      });
+    } else {
+      const info = this.classifySettledError(
+        rulesetsListRes.reason,
+        'Zone → Zone WAF / Config Rules / Dynamic Redirect → Read',
+      );
+      coverage.push({
+        key: 'rulesets',
+        label: 'Rulesets (WAF / Redirect / Cache / Transform)',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → Zone WAF / Config Rules / Transform Rules → Read',
+        note: info.note,
+      });
+      if (info.status !== 'not_available') {
+        warnings.push(`Rulesets: ${info.note}`);
+      }
+    }
+
+    // 7. Page Rules
+    let pageRules: CloudflareBlueprintPageRule[] = [];
+    if (pageRulesRes.status === 'fulfilled') {
+      pageRules = (pageRulesRes.value ?? []).map((pr) => ({
+        targets: td(this.stripCloudflareIds(pr.targets ?? []) as Array<Record<string, unknown>>),
+        actions: td(this.stripCloudflareIds(pr.actions ?? []) as Array<Record<string, unknown>>),
+        priority: pr.priority ?? 1,
+        status: pr.status || 'active',
+      }));
+      coverage.push({
+        key: 'page_rules',
+        label: 'Page Rules',
+        status: 'ok',
+        count: pageRules.length,
+      });
+    } else {
+      const info = this.classifySettledError(pageRulesRes.reason, 'Zone → Page Rules → Read');
+      coverage.push({
+        key: 'page_rules',
+        label: 'Page Rules',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → Page Rules → Read',
+        note: info.note,
+      });
+    }
+
+    // 8. Firewall (IP Access + Lockdowns + UA Rules)
+    let firewallRules: CloudflareBlueprintFirewallRule[] = [];
+    let zoneLockdowns: CloudflareBlueprintLockdown[] = [];
+    let uaRules: CloudflareBlueprintUaRule[] = [];
+    if (firewallRes.status === 'fulfilled' && !firewallRes.value.permissionError) {
+      firewallRules = firewallRes.value.rules.map((rule) => ({
+        mode: rule.mode,
+        target: rule.target,
+        value: rule.value,
+        notes: rule.notes,
+      }));
+      if (lockdownsRes.status === 'fulfilled') {
+        zoneLockdowns = (lockdownsRes.value ?? []).map((l) => ({
+          urls: (l.urls ?? []).map((u) => t(u)),
+          configurations: l.configurations ?? [],
+          description: l.description ?? '',
+          paused: Boolean(l.paused),
+        }));
+      }
+      if (uaRulesRes.status === 'fulfilled') {
+        uaRules = (uaRulesRes.value ?? []).map((u) => ({
+          mode: u.mode || 'block',
+          value: u.configuration?.value ?? '',
+          description: u.description ?? '',
+          paused: Boolean(u.paused),
+        }));
+      }
+      coverage.push({
+        key: 'firewall_rules',
+        label: 'Firewall (IP / Lockdown / UA)',
+        status: 'ok',
+        count: firewallRules.length + zoneLockdowns.length + uaRules.length,
+      });
+    } else {
+      const reason =
+        firewallRes.status === 'fulfilled' ? firewallRes.value.permissionError : firewallRes.reason;
+      const info = this.classifySettledError(reason, 'Zone → Firewall Services → Read');
+      coverage.push({
+        key: 'firewall_rules',
+        label: 'Firewall (IP / Lockdown / UA)',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → Firewall Services → Read',
+        note: info.note,
+      });
+      warnings.push(`Firewall: ${info.note}`);
+    }
+
+    // 9. Access Apps completos (options + todas as policies)
+    const accessApps: CloudflareBlueprintAccessApp[] = [];
+    const APP_OPTION_KEYS = [
+      'auto_redirect_to_identity',
+      'http_only_cookie_attribute',
+      'same_site_cookie_attribute',
+      'enable_binding_cookie',
+      'app_launcher_visible',
+      'skip_interstitial',
+      'cors_headers',
+      'options_preflight_bypass',
+      'path_cookie_attribute',
+      'custom_deny_message',
+      'custom_deny_url',
+      'logo_url',
+    ] as const;
+
+    if (accessRawRes.status === 'fulfilled') {
+      for (const { app, scope } of accessRawRes.value) {
+        if (app.type && app.type !== 'self_hosted' && !this.isPanelAccessAppMatch(app, panelAud, publicOrigin)) {
+          continue;
+        }
+        let rawPolicies = app.policies ?? [];
+        if (rawPolicies.length === 0) {
+          rawPolicies = await this.fetchAccessAppPolicies(cfg, app.id, scope).catch(() => []);
+        }
+        const { allowedEmails, allowedEmailDomains } = this.parseAccessPolicyRules(rawPolicies);
+        const options: Record<string, unknown> = {};
+        for (const k of APP_OPTION_KEYS) {
+          if (app[k] !== undefined) options[k] = td(app[k]);
+        }
+        const mappedPolicies: CloudflareBlueprintAccessPolicy[] = rawPolicies.map((p) => ({
+          name: p.name || 'Policy',
+          decision: p.decision || 'allow',
+          precedence: typeof p.precedence === 'number' ? p.precedence : 1,
+          reusable: Boolean(p.reusable),
+          include: td(p.include ?? []),
+          exclude: td(p.exclude ?? []),
+          require: td(p.require ?? []),
+        }));
+        const displayDomain = app.domain || app.self_hosted_domains?.[0] || '';
+        accessApps.push({
+          name: app.name || displayDomain,
+          domain: t(displayDomain.trim().toLowerCase()),
           type: app.type || 'self_hosted',
-          sessionDuration: app.sessionDuration || '24h',
-          isPanelApp: Boolean(app.isCurrentPanel),
+          sessionDuration: app.session_duration || '24h',
+          isPanelApp: this.isPanelAccessAppMatch(app, panelAud, publicOrigin),
           allowedEmails: opts.anonymizeEmails
-            ? app.allowedEmails.length > 0
+            ? allowedEmails.length > 0
               ? ['{{OWNER_EMAIL}}']
               : []
-            : app.allowedEmails,
-          allowedEmailDomains: app.allowedEmailDomains.map((d) => t(d)),
-        }));
+            : allowedEmails,
+          allowedEmailDomains: allowedEmailDomains.map((d) => t(d)),
+          ...(app.self_hosted_domains && app.self_hosted_domains.length > 0
+            ? { selfHostedDomains: app.self_hosted_domains.map((d) => t(d.toLowerCase())) }
+            : {}),
+          ...(Object.keys(options).length > 0 ? { options } : {}),
+          policies: mappedPolicies,
+        });
       }
+      coverage.push({
+        key: 'access_apps',
+        label: 'Access Apps & Políticas',
+        status: 'ok',
+        count: accessApps.length,
+      });
     } else {
-      warnings.push(
-        `Access Zero Trust não extraído: ${accessRes.reason instanceof Error ? accessRes.reason.message : 'erro desconhecido'}`,
+      const info = this.classifySettledError(
+        accessRawRes.reason,
+        'Account → Access: Apps and Policies → Read',
       );
+      coverage.push({
+        key: 'access_apps',
+        label: 'Access Apps & Políticas',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Account → Access: Apps and Policies → Read',
+        note: info.note,
+      });
+      warnings.push(`Access Zero Trust: ${info.note}`);
     }
 
-    // 5. Firewall IP Access Rules
-    let firewallRules: CloudflareBlueprintFirewallRule[] = [];
-    if (firewallRes.status === 'fulfilled') {
-      if (firewallRes.value.permissionError) {
-        warnings.push(`Firewall IP Access Rules não extraídas: ${firewallRes.value.permissionError}`);
-      } else {
-        firewallRules = firewallRes.value.rules.map((rule) => ({
-          mode: rule.mode,
-          target: rule.target,
-          value: rule.value,
-          notes: rule.notes,
-        }));
-      }
-    } else {
-      warnings.push(
-        `Firewall IP Access Rules não extraídas: ${firewallRes.reason instanceof Error ? firewallRes.reason.message : 'erro desconhecido'}`,
+    // 10–14. Extras (DNS Settings/DNSSEC, Managed Headers, URL Normalization, Bot, Custom Pages, Email, Workers, Access Groups/Org/Reusable Policies)
+    const reusableAccessPolicies: CloudflareBlueprintAccessPolicy[] =
+      reusablePoliciesRes.status === 'fulfilled'
+        ? (reusablePoliciesRes.value ?? []).map((p) => ({
+            name: p.name || 'Reusable Policy',
+            decision: p.decision || 'allow',
+            precedence: typeof p.precedence === 'number' ? p.precedence : 1,
+            reusable: true,
+            include: td(p.include ?? []),
+            exclude: td(p.exclude ?? []),
+            require: td(p.require ?? []),
+          }))
+        : [];
+
+    const accessGroups =
+      accessGroupsRes.status === 'fulfilled'
+        ? (accessGroupsRes.value ?? []).map((g) => ({
+            name: g.name || 'Group',
+            include: td(g.include ?? []),
+            exclude: td(g.exclude ?? []),
+            require: td(g.require ?? []),
+          }))
+        : [];
+
+    if (accessGroupsRes.status === 'rejected') {
+      const info = this.classifySettledError(
+        accessGroupsRes.reason,
+        'Account → Access: Apps and Policies → Read',
       );
+      coverage.push({
+        key: 'access_groups',
+        label: 'Access Groups',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Account → Access: Apps and Policies → Read',
+        note: info.note,
+      });
+    } else {
+      coverage.push({
+        key: 'access_groups',
+        label: 'Access Groups',
+        status: 'ok',
+        count: accessGroups.length,
+      });
     }
 
-    // 6. WAF Custom Rules (entrypoint ruleset)
-    let wafRules: CloudflareBlueprintWafRule[] = [];
-    if (wafRes.status === 'fulfilled') {
-      wafRules = (wafRes.value?.rules ?? [])
-        .filter((rule) => Boolean(rule.expression && rule.action))
-        .map((rule) => ({
-          description: rule.description ?? '',
-          expression: t(rule.expression!),
-          action: rule.action!,
-          enabled: rule.enabled !== false,
-        }));
+    const managedHeaders =
+      managedHeadersRes.status === 'fulfilled'
+        ? {
+            requestHeaders: (managedHeadersRes.value?.managed_request_headers ?? []).filter(
+              (h) => h.enabled,
+            ),
+            responseHeaders: (managedHeadersRes.value?.managed_response_headers ?? []).filter(
+              (h) => h.enabled,
+            ),
+          }
+        : null;
+    if (managedHeadersRes.status === 'rejected') {
+      const info = this.classifySettledError(
+        managedHeadersRes.reason,
+        'Zone → Transform Rules → Read',
+      );
+      coverage.push({
+        key: 'managed_headers',
+        label: 'Managed Transforms',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → Transform Rules → Read',
+        note: info.note,
+      });
     } else {
-      const msg = wafRes.reason instanceof Error ? wafRes.reason.message : String(wafRes.reason);
-      const isNotFound = /HTTP 404|não encontrado|not found/i.test(msg);
-      if (!isNotFound) {
-        warnings.push(
-          this.isPermissionError(wafRes.reason)
-            ? 'Regras WAF Customizadas não extraídas: adicione "Zone → Zone WAF → Read" ao token da Cloudflare.'
-            : `Regras WAF Customizadas não extraídas: ${msg}`,
-        );
-      }
+      coverage.push({
+        key: 'managed_headers',
+        label: 'Managed Transforms',
+        status: 'ok',
+        count:
+          (managedHeaders?.requestHeaders.length ?? 0) +
+          (managedHeaders?.responseHeaders.length ?? 0),
+      });
     }
+
+    const botManagement =
+      botMgmtRes.status === 'fulfilled' && botMgmtRes.value
+        ? (this.stripCloudflareIds(botMgmtRes.value) as Record<string, unknown>)
+        : null;
+    if (botMgmtRes.status === 'rejected') {
+      const info = this.classifySettledError(
+        botMgmtRes.reason,
+        'Zone → Bot Management → Read',
+      );
+      coverage.push({
+        key: 'bot_management',
+        label: 'Bot Fight Mode',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → Bot Management → Read',
+        note: info.note,
+      });
+    } else {
+      coverage.push({
+        key: 'bot_management',
+        label: 'Bot Fight Mode',
+        status: 'ok',
+        count: botManagement ? 1 : 0,
+      });
+    }
+
+    const urlNormalization =
+      urlNormRes.status === 'fulfilled' ? urlNormRes.value : null;
+    if (urlNormRes.status === 'rejected') {
+      const info = this.classifySettledError(
+        urlNormRes.reason,
+        'Zone → Transform Rules → Read',
+      );
+      coverage.push({
+        key: 'url_normalization',
+        label: 'URL Normalization',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Zone → Transform Rules → Read',
+        note: info.note,
+      });
+    } else {
+      coverage.push({
+        key: 'url_normalization',
+        label: 'URL Normalization',
+        status: 'ok',
+        count: urlNormalization ? 1 : 0,
+      });
+    }
+
+    const customPages =
+      customPagesRes.status === 'fulfilled'
+        ? (customPagesRes.value ?? [])
+            .filter((p) => Boolean(p.url))
+            .map((p) => ({
+              id: p.id,
+              url: p.url ? t(p.url) : null,
+              state: p.state || 'customized',
+            }))
+        : [];
+    coverage.push({
+      key: 'custom_pages',
+      label: 'Custom Pages',
+      status: customPagesRes.status === 'fulfilled' ? 'ok' : 'permission_missing',
+      count: customPages.length,
+    });
+
+    const emailRouting =
+      emailRoutingRes.status === 'fulfilled'
+        ? {
+            enabled: Boolean(emailRoutingRes.value?.enabled),
+            rules:
+              emailRulesRes.status === 'fulfilled'
+                ? td(
+                    this.stripCloudflareIds(emailRulesRes.value ?? []) as Array<
+                      Record<string, unknown>
+                    >,
+                  )
+                : [],
+          }
+        : null;
+    coverage.push({
+      key: 'email_routing',
+      label: 'Email Routing',
+      status: emailRoutingRes.status === 'fulfilled' ? 'ok' : 'permission_missing',
+      count: emailRouting ? emailRouting.rules.length : 0,
+      ...(emailRulesRes.status === 'rejected'
+        ? {
+            requiredPermission: 'Zone → Email Routing Rules → Read',
+            note: 'Adicione "Zone → Email Routing Rules → Read" para incluir regras de encaminhamento',
+          }
+        : {}),
+    });
+
+    const workersRoutes =
+      workersRoutesRes.status === 'fulfilled'
+        ? (workersRoutesRes.value ?? []).map((w) => ({
+            pattern: t(w.pattern),
+            ...(w.script ? { script: w.script } : {}),
+          }))
+        : [];
+    coverage.push({
+      key: 'workers_routes',
+      label: 'Workers Routes',
+      status: workersRoutesRes.status === 'fulfilled' ? 'ok' : 'permission_missing',
+      count: workersRoutes.length,
+    });
+
+    const zeroTrustOrg =
+      ztOrgRes.status === 'fulfilled' && ztOrgRes.value
+        ? td(this.stripCloudflareIds(ztOrgRes.value) as Record<string, unknown>)
+        : null;
+    if (ztOrgRes.status === 'rejected') {
+      const info = this.classifySettledError(
+        ztOrgRes.reason,
+        'Account → Access: Organizations, Identity Providers, and Groups → Read',
+      );
+      coverage.push({
+        key: 'zero_trust_org',
+        label: 'Zero Trust Org',
+        status: info.status,
+        count: 0,
+        requiredPermission: 'Account → Access: Organizations → Read',
+        note: info.note,
+      });
+    } else {
+      coverage.push({
+        key: 'zero_trust_org',
+        label: 'Zero Trust Org',
+        status: 'ok',
+        count: zeroTrustOrg ? 1 : 0,
+      });
+    }
+
+    const extras: CloudflareBlueprintExtras = {
+      dnsSettings:
+        dnsSettingsRes.status === 'fulfilled'
+          ? (this.stripCloudflareIds(dnsSettingsRes.value) as Record<string, unknown>)
+          : null,
+      dnssecStatus: dnssecRes.status === 'fulfilled' ? dnssecRes.value?.status ?? null : null,
+      universalSslEnabled,
+      botManagement,
+      managedHeaders,
+      urlNormalization,
+      customPages,
+      emailRouting,
+      workersRoutes,
+      reusableAccessPolicies,
+      accessGroups,
+      zeroTrustOrg,
+    };
 
     const stamp = new Date().toISOString().slice(0, 10);
     return {
       fileName: `cloudflare-blueprint-${stamp}.json`,
       blueprint: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         exportedAt: new Date().toISOString(),
         templatized: shouldTemplatize,
         sourceDomainHint: shouldTemplatize ? null : sourceDomain || null,
@@ -2099,12 +2964,21 @@ export class CloudflareApiService {
           routes: tunnelRoutes,
           catchAllService,
           warpRoutingEnabled,
+          ...(globalOriginRequest ? { globalOriginRequest } : {}),
+          privateRoutes,
         },
         dnsRecords,
         zoneSettings,
+        zoneSettingsRaw,
         accessApps,
         firewallRules,
+        zoneLockdowns,
+        uaRules,
+        rulesets,
+        pageRules,
         wafRules,
+        extras,
+        coverage,
         warnings,
       },
     };
@@ -2116,14 +2990,20 @@ export class CloudflareApiService {
   ): Promise<PreviewCloudflareBlueprintResponse> {
     const cfg = await this.getStored();
     const detectedDomain = cfg ? await this.resolveSourceDomain(cfg) : '';
-    const resolvedDomain = (body.targetDomain?.trim().toLowerCase() || detectedDomain || 'seudominio.com').replace(
-      /^https?:\/\//,
-      '',
-    ).replace(/\/.*$/, '');
+    const resolvedDomain = (
+      body.targetDomain?.trim().toLowerCase() ||
+      detectedDomain ||
+      'seudominio.com'
+    )
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '');
     const resolvedTunnelTarget = cfg?.tunnelId
       ? `${cfg.tunnelId}.cfargotunnel.com`
       : '<SEU_TUNNEL_ID>.cfargotunnel.com';
-    const resolvedOwnerEmail = (body.ownerEmail?.trim().toLowerCase() || fallbackOwnerEmail.trim().toLowerCase() || 'voce@exemplo.com');
+    const resolvedOwnerEmail =
+      body.ownerEmail?.trim().toLowerCase() ||
+      fallbackOwnerEmail.trim().toLowerCase() ||
+      'voce@exemplo.com';
 
     const resolved = this.resolveBlueprintData(
       body.blueprint,
@@ -2144,17 +3024,26 @@ export class CloudflareApiService {
       counts: {
         tunnelRoutes: resolved.tunnelRoutes.length,
         dnsRecords: resolved.dnsRecords.length,
-        zoneSettingsFields: this.countZoneSettingsFields(body.blueprint.zoneSettings),
+        zoneSettingsFields: this.countZoneSettingsFields(body.blueprint),
         accessApps: resolved.accessApps.length,
-        firewallRules: resolved.firewallRules.length,
+        firewallRules:
+          resolved.firewallRules.length +
+          resolved.zoneLockdowns.length +
+          resolved.uaRules.length,
+        rulesets: resolved.rulesets.reduce((sum, rs) => sum + rs.rules.length, 0),
+        pageRules: resolved.pageRules.length,
         wafRules: resolved.wafRules.length,
+        extrasCount: this.countExtras(resolved.extras),
       },
       tunnelRoutes: resolved.tunnelRoutes,
       dnsRecords: resolved.dnsRecords,
       zoneSettings: body.blueprint.zoneSettings,
       accessApps: resolved.accessApps,
       firewallRules: resolved.firewallRules,
+      rulesets: resolved.rulesets,
+      pageRules: resolved.pageRules,
       wafRules: resolved.wafRules,
+      coverage: body.blueprint.coverage ?? [],
       warnings,
     };
   }
@@ -2196,10 +3085,13 @@ export class CloudflareApiService {
       accessAppsApplied: 0,
       firewallCreated: 0,
       firewallSkipped: 0,
+      rulesetsApplied: 0,
+      pageRulesCreated: 0,
       wafApplied: 0,
+      extrasApplied: 0,
     };
 
-    // 1. Tunnel Routes (preserva originRequest, path, catchAllService e warp-routing)
+    // 1. Tunnel Routes + globalOriginRequest + warp-routing + privateRoutes
     if (selected.has('tunnelRoutes') && resolved.tunnelRoutes.length > 0) {
       try {
         await this.withTunnelLock(async () => {
@@ -2212,6 +3104,7 @@ export class CloudflareApiService {
                 originRequest?: Record<string, unknown>;
                 [k: string]: unknown;
               }>;
+              originRequest?: Record<string, unknown>;
               'warp-routing'?: { enabled?: boolean };
               [k: string]: unknown;
             };
@@ -2260,6 +3153,9 @@ export class CloudflareApiService {
                 : catchAll,
             ],
           };
+          if (body.blueprint.tunnel.globalOriginRequest) {
+            nextConfig.originRequest = body.blueprint.tunnel.globalOriginRequest;
+          }
           if (typeof body.blueprint.tunnel.warpRoutingEnabled === 'boolean') {
             nextConfig['warp-routing'] = { enabled: body.blueprint.tunnel.warpRoutingEnabled };
           }
@@ -2272,15 +3168,30 @@ export class CloudflareApiService {
           );
           summary.tunnelRoutesApplied = resolved.tunnelRoutes.length;
         });
+
+        for (const priv of body.blueprint.tunnel.privateRoutes ?? []) {
+          try {
+            await this.cfRequest(
+              cfg,
+              'POST',
+              `/accounts/${encodeURIComponent(cfg.accountId)}/teamnet/routes`,
+              { network: priv.network, tunnel_id: cfg.tunnelId, comment: priv.comment },
+            );
+          } catch (pErr) {
+            warnings.push(
+              `Rota privada ${priv.network}: ${pErr instanceof Error ? pErr.message : 'erro'}`,
+            );
+          }
+        }
       } catch (err) {
         errors.push(`Rotas Tunnel: ${err instanceof Error ? err.message : 'erro ao aplicar'}`);
       }
     }
 
-    // 2. DNS Records (evita duplicatas e ignora NS/SOA)
+    // 2. DNS Records (com priority, data, comment, tags)
     if (selected.has('dnsRecords') && resolved.dnsRecords.length > 0) {
       try {
-        const supportedTypes = new Set(['A', 'AAAA', 'CNAME', 'TXT', 'MX']);
+        const supportedTypes = new Set(['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'SRV', 'CAA']);
         const existing = await this.listDnsRecords();
         const exactSet = new Set(
           existing.records.map(
@@ -2306,13 +3217,26 @@ export class CloudflareApiService {
             continue;
           }
           try {
-            await this.createDnsRecord({
-              type: rec.type as 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX',
+            const payload: Record<string, unknown> = {
+              type: rec.type,
               name: rec.name,
               content: rec.content,
-              proxied: rec.type === 'TXT' || rec.type === 'MX' ? false : rec.proxied,
+              proxied:
+                rec.type === 'TXT' || rec.type === 'MX' || rec.type === 'SRV' || rec.type === 'CAA'
+                  ? false
+                  : rec.proxied,
               ttl: rec.ttl,
-            });
+            };
+            if (rec.priority !== undefined) payload.priority = rec.priority;
+            if (rec.data) payload.data = rec.data;
+            if (rec.comment) payload.comment = rec.comment;
+            if (rec.tags) payload.tags = rec.tags;
+            await this.cfRequest(
+              cfg,
+              'POST',
+              `/zones/${encodeURIComponent(cfg.zoneId)}/dns_records`,
+              payload,
+            );
             exactSet.add(exactKey);
             if (isSingleType) hostTypeSet.add(hostKey);
             summary.dnsCreated += 1;
@@ -2327,11 +3251,17 @@ export class CloudflareApiService {
       }
     }
 
-    // 3. Zone Settings
-    if (selected.has('zoneSettings') && body.blueprint.zoneSettings) {
-      try {
+    // 3. Zone Settings (todas editáveis em zoneSettingsRaw com fallback individual por plano)
+    if (selected.has('zoneSettings')) {
+      const items: Array<{ id: string; value: unknown }> = [];
+      if (body.blueprint.zoneSettingsRaw && body.blueprint.zoneSettingsRaw.length > 0) {
+        for (const entry of body.blueprint.zoneSettingsRaw) {
+          if (entry.id !== 'development_mode') {
+            items.push({ id: entry.id, value: entry.value });
+          }
+        }
+      } else if (body.blueprint.zoneSettings) {
         const s = body.blueprint.zoneSettings;
-        const items: Array<{ id: string; value: unknown }> = [];
         if (s.ssl !== undefined) items.push({ id: 'ssl', value: s.ssl });
         if (s.alwaysUseHttps !== undefined) {
           items.push({ id: 'always_use_https', value: s.alwaysUseHttps ? 'on' : 'off' });
@@ -2358,8 +3288,10 @@ export class CloudflareApiService {
         if (s.browserCacheTtl !== undefined) {
           items.push({ id: 'browser_cache_ttl', value: s.browserCacheTtl });
         }
+      }
 
-        if (items.length > 0) {
+      if (items.length > 0) {
+        try {
           await this.cfRequest(
             cfg,
             'PATCH',
@@ -2367,44 +3299,161 @@ export class CloudflareApiService {
             { items },
           );
           summary.zoneSettingsUpdated = items.length;
+        } catch {
+          // Fallback individual: aplica todas as settings aceitas pelo plano e avisa apenas as recusadas
+          for (const item of items) {
+            try {
+              await this.cfRequest(
+                cfg,
+                'PATCH',
+                `/zones/${encodeURIComponent(cfg.zoneId)}/settings/${encodeURIComponent(item.id)}`,
+                { value: item.value },
+              );
+              summary.zoneSettingsUpdated += 1;
+            } catch (itemErr) {
+              warnings.push(
+                `Zone Setting "${item.id}": ${itemErr instanceof Error ? itemErr.message : 'recusada pelo plano'}`,
+              );
+            }
+          }
         }
-      } catch (err) {
-        errors.push(`Zone Settings: ${err instanceof Error ? err.message : 'erro ao aplicar'}`);
       }
     }
 
-    // 4. Access Apps (Zero Trust) + retorno do AUD gerado
+    // 4. Access Apps (preservando options e múltiplas políticas Allow/Bypass/Deny)
     if (selected.has('accessApps') && resolved.accessApps.length > 0) {
       const validDurations = new Set(['1h', '6h', '12h', '24h', '72h', '168h', '720h']);
       for (const app of resolved.accessApps) {
         try {
-          if (app.allowedEmails.length === 0 && app.allowedEmailDomains.length === 0) {
-            warnings.push(
-              `Access "${app.name}" ignorado: informe um e-mail de proprietário para preencher a política.`,
-            );
-            continue;
-          }
           const duration = validDurations.has(app.sessionDuration)
             ? (app.sessionDuration as '1h' | '6h' | '12h' | '24h' | '72h' | '168h' | '720h')
             : '24h';
-          const saved = await this.createOrUpdateAccessApp({
-            name: app.name,
-            domain: app.domain,
-            sessionDuration: duration,
-            allowedEmails: app.allowedEmails,
-            allowedEmailDomains: app.allowedEmailDomains,
-          });
-          summary.accessAppsApplied += 1;
-          const resolvedRaw = await this.resolveAccessAppById(cfg, saved.id, saved.scope).catch(
-            () => null,
-          );
-          if (resolvedRaw?.app.aud) {
-            createdAccessAuds.push({
-              name: saved.name,
-              domain: saved.domain,
-              aud: resolvedRaw.app.aud,
-              isPanelApp: app.isPanelApp,
+
+          if (app.policies && app.policies.length > 0) {
+            const payload: Record<string, unknown> = {
+              ...(app.options ?? {}),
+              name: app.name,
+              domain: app.domain,
+              type: app.type || 'self_hosted',
+              session_duration: duration,
+              ...(app.selfHostedDomains && app.selfHostedDomains.length > 0
+                ? { self_hosted_domains: app.selfHostedDomains }
+                : {}),
+            };
+            let existingId: string | undefined;
+            let scope: CfAccessScope = 'account';
+            const allExisting = await this.fetchAllAccessAppsRaw(cfg).catch(() => []);
+            const match = allExisting.find(({ app: a }) =>
+              this.getAppDomains(a).includes(this.normalizeAccessDomain(app.domain)),
+            );
+            if (match) {
+              existingId = match.app.id;
+              scope = match.scope;
+            }
+
+            let savedApp: RawCfAccessApp;
+            if (existingId) {
+              savedApp = await this.cfRequest<RawCfAccessApp>(
+                cfg,
+                'PUT',
+                `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(existingId)}`,
+                payload,
+              );
+            } else {
+              try {
+                savedApp = await this.cfRequest<RawCfAccessApp>(
+                  cfg,
+                  'POST',
+                  `${this.accessScopePrefix(cfg, 'account')}/apps`,
+                  payload,
+                );
+                scope = 'account';
+              } catch (accErr) {
+                if (this.isPermissionError(accErr) && cfg.zoneId) {
+                  savedApp = await this.cfRequest<RawCfAccessApp>(
+                    cfg,
+                    'POST',
+                    `${this.accessScopePrefix(cfg, 'zone')}/apps`,
+                    payload,
+                  );
+                  scope = 'zone';
+                } else {
+                  throw accErr;
+                }
+              }
+            }
+
+            const existingPols = await this.fetchAccessAppPolicies(cfg, savedApp.id, scope).catch(
+              () => [],
+            );
+            for (const pol of app.policies) {
+              const cleanInclude = pol.include.filter((rule) => {
+                const em = (rule as { email?: { email?: string } }).email?.email;
+                return !em || (em.includes('@') && !em.includes('{{'));
+              });
+              const cleanBody = {
+                name: pol.name,
+                decision: pol.decision,
+                precedence: pol.precedence,
+                include: cleanInclude,
+                ...(pol.exclude.length > 0 ? { exclude: pol.exclude } : {}),
+                ...(pol.require.length > 0 ? { require: pol.require } : {}),
+              };
+              const existingPol = existingPols.find(
+                (p) => p.name?.toLowerCase() === pol.name.toLowerCase(),
+              );
+              if (existingPol) {
+                await this.cfRequest(
+                  cfg,
+                  'PUT',
+                  `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(savedApp.id)}/policies/${encodeURIComponent(existingPol.id)}`,
+                  cleanBody,
+                );
+              } else {
+                await this.cfRequest(
+                  cfg,
+                  'POST',
+                  `${this.accessScopePrefix(cfg, scope)}/apps/${encodeURIComponent(savedApp.id)}/policies`,
+                  cleanBody,
+                );
+              }
+            }
+            summary.accessAppsApplied += 1;
+            const aud = savedApp.aud || (await this.resolveAccessAppById(cfg, savedApp.id, scope).catch(() => null))?.app.aud;
+            if (aud) {
+              createdAccessAuds.push({
+                name: savedApp.name || app.name,
+                domain: savedApp.domain || app.domain,
+                aud,
+                isPanelApp: app.isPanelApp,
+              });
+            }
+          } else {
+            if (app.allowedEmails.length === 0 && app.allowedEmailDomains.length === 0) {
+              warnings.push(
+                `Access "${app.name}" ignorado: informe um e-mail de proprietário para preencher a política.`,
+              );
+              continue;
+            }
+            const saved = await this.createOrUpdateAccessApp({
+              name: app.name,
+              domain: app.domain,
+              sessionDuration: duration,
+              allowedEmails: app.allowedEmails,
+              allowedEmailDomains: app.allowedEmailDomains,
             });
+            summary.accessAppsApplied += 1;
+            const resolvedRaw = await this.resolveAccessAppById(cfg, saved.id, saved.scope).catch(
+              () => null,
+            );
+            if (resolvedRaw?.app.aud) {
+              createdAccessAuds.push({
+                name: saved.name,
+                domain: saved.domain,
+                aud: resolvedRaw.app.aud,
+                isPanelApp: app.isPanelApp,
+              });
+            }
           }
         } catch (err) {
           errors.push(
@@ -2414,8 +3463,13 @@ export class CloudflareApiService {
       }
     }
 
-    // 5. Firewall IP Access Rules
-    if (selected.has('firewallRules') && resolved.firewallRules.length > 0) {
+    // 5. Firewall (IP Access + Lockdowns + UA Rules)
+    if (
+      selected.has('firewallRules') &&
+      (resolved.firewallRules.length > 0 ||
+        resolved.zoneLockdowns.length > 0 ||
+        resolved.uaRules.length > 0)
+    ) {
       try {
         const existing = await this.listFirewallRules();
         if (existing.permissionError) {
@@ -2460,14 +3514,74 @@ export class CloudflareApiService {
               );
             }
           }
+          for (const ld of resolved.zoneLockdowns) {
+            try {
+              await this.cfRequest(
+                cfg,
+                'POST',
+                `/zones/${encodeURIComponent(cfg.zoneId)}/firewall/lockdowns`,
+                ld,
+              );
+              summary.firewallCreated += 1;
+            } catch (ldErr) {
+              warnings.push(`Lockdown: ${ldErr instanceof Error ? ldErr.message : 'erro'}`);
+            }
+          }
+          for (const ua of resolved.uaRules) {
+            try {
+              await this.cfRequest(
+                cfg,
+                'POST',
+                `/zones/${encodeURIComponent(cfg.zoneId)}/firewall/ua_rules`,
+                {
+                  mode: ua.mode,
+                  configuration: { target: 'ua', value: ua.value },
+                  description: ua.description,
+                  paused: ua.paused,
+                },
+              );
+              summary.firewallCreated += 1;
+            } catch (uaErr) {
+              warnings.push(`UA Rule: ${uaErr instanceof Error ? uaErr.message : 'erro'}`);
+            }
+          }
         }
       } catch (err) {
         errors.push(`Firewall: ${err instanceof Error ? err.message : 'erro ao aplicar'}`);
       }
     }
 
-    // 6. WAF Custom Rules
-    if (selected.has('wafRules') && resolved.wafRules.length > 0) {
+    // 6. Rulesets (todas as fases) + fallback legado wafRules
+    if (selected.has('rulesets') && resolved.rulesets.length > 0) {
+      for (const rs of resolved.rulesets) {
+        try {
+          let nextRules = rs.rules;
+          if (body.mode === 'merge') {
+            const current = await this.cfRequest<{ rules?: Array<Record<string, unknown>> }>(
+              cfg,
+              'GET',
+              `/zones/${encodeURIComponent(cfg.zoneId)}/rulesets/phases/${encodeURIComponent(rs.phase)}/entrypoint`,
+            ).catch(() => ({ rules: [] }));
+            const curClean = (current?.rules ?? []).map(
+              (r) => this.stripCloudflareIds(r) as Record<string, unknown>,
+            );
+            const seen = new Set(curClean.map((r) => JSON.stringify(r)));
+            nextRules = [...curClean, ...nextRules.filter((r) => !seen.has(JSON.stringify(r)))];
+          }
+          await this.cfRequest(
+            cfg,
+            'PUT',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/rulesets/phases/${encodeURIComponent(rs.phase)}/entrypoint`,
+            { rules: nextRules },
+          );
+          summary.rulesetsApplied += rs.rules.length;
+        } catch (err) {
+          errors.push(
+            `Ruleset "${rs.phase}": ${err instanceof Error ? err.message : 'erro ao aplicar'}`,
+          );
+        }
+      }
+    } else if (selected.has('wafRules') && resolved.wafRules.length > 0) {
       try {
         let nextRules = resolved.wafRules.map((r) => ({
           description: r.description,
@@ -2516,6 +3630,113 @@ export class CloudflareApiService {
         summary.wafApplied = resolved.wafRules.length;
       } catch (err) {
         errors.push(`WAF Custom Rules: ${err instanceof Error ? err.message : 'erro ao aplicar'}`);
+      }
+    }
+
+    // 7. Page Rules
+    if (selected.has('pageRules') && resolved.pageRules.length > 0) {
+      for (const pr of resolved.pageRules) {
+        try {
+          await this.cfRequest(
+            cfg,
+            'POST',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/pagerules`,
+            pr,
+          );
+          summary.pageRulesCreated += 1;
+        } catch (err) {
+          warnings.push(`Page Rule: ${err instanceof Error ? err.message : 'erro ao criar'}`);
+        }
+      }
+    }
+
+    // 8. Extras (Universal SSL, URL Normalization, Managed Transforms, Bot Fight Mode, Workers Routes, DNSSEC)
+    if (selected.has('extras') && resolved.extras) {
+      const ex = resolved.extras;
+      if (typeof ex.universalSslEnabled === 'boolean') {
+        try {
+          await this.cfRequest(
+            cfg,
+            'PATCH',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/ssl/universal/settings`,
+            { enabled: ex.universalSslEnabled },
+          );
+          summary.extrasApplied += 1;
+        } catch (err) {
+          warnings.push(`Universal SSL: ${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+      if (ex.urlNormalization) {
+        try {
+          await this.cfRequest(
+            cfg,
+            'PUT',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/url_normalization`,
+            ex.urlNormalization,
+          );
+          summary.extrasApplied += 1;
+        } catch (err) {
+          warnings.push(`URL Normalization: ${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+      if (
+        ex.managedHeaders &&
+        (ex.managedHeaders.requestHeaders.length > 0 ||
+          ex.managedHeaders.responseHeaders.length > 0)
+      ) {
+        try {
+          await this.cfRequest(
+            cfg,
+            'PATCH',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/managed_headers`,
+            {
+              managed_request_headers: ex.managedHeaders.requestHeaders,
+              managed_response_headers: ex.managedHeaders.responseHeaders,
+            },
+          );
+          summary.extrasApplied += 1;
+        } catch (err) {
+          warnings.push(`Managed Transforms: ${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+      if (ex.botManagement && typeof ex.botManagement.fight_mode === 'boolean') {
+        try {
+          await this.cfRequest(
+            cfg,
+            'PUT',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/bot_management`,
+            { fight_mode: ex.botManagement.fight_mode },
+          );
+          summary.extrasApplied += 1;
+        } catch (err) {
+          warnings.push(`Bot Fight Mode: ${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+      if (ex.dnssecStatus === 'active') {
+        try {
+          await this.cfRequest(
+            cfg,
+            'PATCH',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/dnssec`,
+            { status: 'active' },
+          );
+          summary.extrasApplied += 1;
+        } catch (err) {
+          warnings.push(`DNSSEC: ${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+      for (const wr of ex.workersRoutes ?? []) {
+        try {
+          await this.cfRequest(
+            cfg,
+            'POST',
+            `/zones/${encodeURIComponent(cfg.zoneId)}/workers/routes`,
+            wr,
+          );
+          summary.extrasApplied += 1;
+        } catch (err) {
+          warnings.push(`Workers Route ${wr.pattern}: ${err instanceof Error ? err.message : 'erro'}`);
+        }
       }
     }
 

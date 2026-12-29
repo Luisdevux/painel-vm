@@ -9,7 +9,7 @@ Em [Domínios & Cloudflare](/domains), você acompanha o daemon `cloudflared`, g
 - O tráfego sai da VPS para a Cloudflare de forma cifrada; portas web não precisam ficar expostas na internet.
 - Use Access (Zero Trust) para restringir o painel administrativo e ferramentas internas por e-mail.
 - A página pública de status pode ser publicada em um subdomínio dedicado e isolado do painel.
-- Use a aba **Blueprint / Clonar** para exportar em JSON rotas do Tunnel, DNS, Zone Settings, Access, Firewall e WAF com placeholders portáveis (`{{DOMAIN}}`, `{{TUNNEL_TARGET}}`, `{{OWNER_EMAIL}}`) e importar em outra conta Cloudflare.
+- Use a aba **Blueprint / Clonar** para exportar em JSON todas as configurações da Cloudflare (Tunnel, rotas CIDR, DNS completo, todas as ~44 Zone Settings editáveis, Rulesets de todas as fases, Page Rules, Access completo, Firewall, Universal SSL, Managed Transforms, Bot Fight, Email Routing e Workers) com matriz de cobertura e placeholders portáveis (`{{DOMAIN}}`, `{{TUNNEL_TARGET}}`, `{{OWNER_EMAIL}}`).
 
 ## Proxy Reverso (Caddy / Nginx)
 
