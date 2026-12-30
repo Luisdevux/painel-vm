@@ -2746,14 +2746,15 @@ export class CloudflareApiService {
     if (accessGroupsRes.status === 'rejected') {
       const info = this.classifySettledError(
         accessGroupsRes.reason,
-        'Account → Access: Apps and Policies → Read',
+        'Account → Access: Organizations, Identity Providers, and Groups → Read (ou Access: Groups → Read)',
       );
       coverage.push({
         key: 'access_groups',
         label: 'Access Groups',
         status: info.status,
         count: 0,
-        requiredPermission: 'Account → Access: Apps and Policies → Read',
+        requiredPermission:
+          'Account → Access: Organizations, Identity Providers, and Groups → Read (ou Access: Groups → Read)',
         note: info.note,
       });
     } else {
@@ -2779,14 +2780,14 @@ export class CloudflareApiService {
     if (managedHeadersRes.status === 'rejected') {
       const info = this.classifySettledError(
         managedHeadersRes.reason,
-        'Zone → Transform Rules → Read',
+        'Zone → Managed Headers → Read',
       );
       coverage.push({
         key: 'managed_headers',
         label: 'Managed Transforms',
         status: info.status,
         count: 0,
-        requiredPermission: 'Zone → Transform Rules → Read',
+        requiredPermission: 'Zone → Managed Headers → Read',
         note: info.note,
       });
     } else {
@@ -2831,14 +2832,14 @@ export class CloudflareApiService {
     if (urlNormRes.status === 'rejected') {
       const info = this.classifySettledError(
         urlNormRes.reason,
-        'Zone → Transform Rules → Read',
+        'Zone → Sanitize → Read',
       );
       coverage.push({
         key: 'url_normalization',
         label: 'URL Normalization',
         status: info.status,
         count: 0,
-        requiredPermission: 'Zone → Transform Rules → Read',
+        requiredPermission: 'Zone → Sanitize → Read',
         note: info.note,
       });
     } else {
